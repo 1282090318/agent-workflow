@@ -39,3 +39,5 @@ Status: implemented
 ## Verification
 
 `npm test` 中的 `tests/workflow-primitives.test.ts` 使用假模型和内存存储检查流式拼接、路由映射、工具授权与重放、并行与问答、持久化失败和取消。真实模型、业务发布和工作区接入不在单元测试的覆盖范围。
+
+通用图的调度与版本边界见[子图调度](2026-12-16-graph-scheduling.md)。

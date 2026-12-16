@@ -6,6 +6,7 @@
 
 | 要解决的问题 | 参考文档 |
 |---|---|
+| 端口、依赖、并发和恢复 | [图引擎](../packages/workflow/README.md) |
 | 单个 Agent 的模板、调用、完成和恢复 | [Agent 包](../packages/agent-node/README.md) |
 | 输入估算、注入与摘要切换 | [上下文包](../packages/context/README.md) |
 | 诊断轮转、敏感值和请求用量 | [日志包](../packages/log/README.md) |

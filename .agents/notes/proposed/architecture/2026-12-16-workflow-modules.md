@@ -29,3 +29,5 @@ Status: proposed
 ## Risks
 
 模块内部无法直接拖拽编辑。用可配置参数和逐次调用轨迹补足可见性。若多个模块都需要用户重排同一组步骤，再提取可编辑子图。
+
+图层职责见[子图调度](../../implemented/architecture/2026-12-16-graph-scheduling.md)。
