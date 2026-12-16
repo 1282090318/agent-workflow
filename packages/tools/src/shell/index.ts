@@ -37,6 +37,7 @@ type Owner = { id: string; notify: (exit: Partial<Status>) => void };
 type Options = {
   cwd: string;
   owner?: Owner;
+  onExit?: (outcome: Status) => void;
   executable?: string;
   env?: Record<string, string>;
   timeout?: number;
@@ -111,6 +112,7 @@ function timer(ms: number, fn: () => void) {
 }
 export function createShellTools(o: Options) {
   const processes = new Map<string, Managed>();
+  let closing = false;
   async function plan(input: Input) {
     if (!input.command.trim() || input.command.includes('\0')) throw Error('INVALID_COMMAND');
     if (input.background && !o.owner) throw Error('OWNER_REQUIRED');
@@ -130,6 +132,7 @@ export function createShellTools(o: Options) {
   }
   async function execute(input: Input, ctx: ToolContext): Promise<Result> {
     const effective = await plan(input);
+    if (closing) return fail('SHELL_CLOSED');
     if (JSON.stringify(effective) !== ctx.target) return fail('TARGET_CHANGED');
     const { cwd, command, background, timeout } = effective;
     const id = randomUUID();
@@ -192,6 +195,7 @@ export function createShellTools(o: Options) {
         child.stderr.destroy();
         child.unref();
       }
+      o.onExit?.(row);
       if (background) {
         const { stdout, stderr, ...info } = row;
         o.owner!.notify({
@@ -240,6 +244,7 @@ export function createShellTools(o: Options) {
     });
     processes.set(id, record);
     ctx.emit?.({ type: 'shell.started', process_id: id, cwd, background });
+    if (closing) void stop('disposed');
     if (background) return ok({ process_id: id, status: 'started', cwd });
     timeoutCancel = timer(timeout!, () => void stop('timeout'));
     ctx.signal.addEventListener('abort', abort, { once: true });
@@ -292,6 +297,7 @@ export function createShellTools(o: Options) {
   return {
     tools: o.owner ? [shell, stop] : [shell],
     async close() {
+      closing = true;
       const outcomes = await Promise.all([...processes.values()].map((p) => p.stop('disposed')));
       return outcomes.every((x) => x.confirmed);
     },

@@ -1,0 +1,160 @@
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
+import { join } from 'node:path';
+import { Service, defaultGrants } from '@weave/core';
+import type { Graph } from '@weave/core/public';
+import { answer, call } from '../fixtures/model';
+import { environment, reply } from '../fixtures/business';
+const graph: Graph = {
+  nodes: [
+    { id: 'in', type: 'start', config: { outputs: { task: 'String' } } },
+    {
+      id: 'a',
+      type: 'agent',
+      config: { definition: { name: '本机验证', systemPrompt: '测试', tools: ['shell', 'ask_user'] } },
+    },
+    { id: 'out', type: 'end', config: { inputs: { text: 'String' } } },
+  ],
+  edges: [
+    { kind: 'data', from: ['in', 'task'], to: ['a', 'task'] },
+    { kind: 'data', from: ['a', 'text'], to: ['out', 'text'] },
+  ],
+};
+function start(s: Service, id: string) {
+  const w = s.library.current('workspaces', id);
+  s.library.publish(
+    'workspaces',
+    { ...w.value, grants: { ...defaultGrants, shell: 'allow' } },
+    id,
+    w.version,
+  );
+  const f = s.library.publish('workflows', { name: '验证', graph });
+  return s.start({ workspaceId: id, workflowId: f.id, inputs: { task: '验证' } }).runId;
+}
+test('正常关闭清理待答实例的后台进程，退出通知在恢复后只投递一次', async (t) => {
+  const { s, workspaceId, create, requests } = environment(t, [
+    answer(
+      '',
+      call('shell', {
+        command: process.platform === 'win32' ? 'Start-Sleep 60' : 'sleep 60',
+        background: true,
+      }),
+      call('ask_user', { questions: [{ type: 'text', question: '继续？' }] }),
+    ),
+    answer('好'),
+  ]);
+  const id = start(s, workspaceId);
+  await s.idle();
+  const v = s.snapshot(id);
+  assert.equal(v.status, 'waiting', v.reason);
+  assert.equal(v.operations[0].status, 'unknown');
+  await s.close();
+  const next = create();
+  t.after(() => next.close());
+  next.recover();
+  const restored = next.snapshot(id);
+  assert.equal(restored.operations[0].exit?.confirmed, true);
+  assert.equal(restored.operations[0].status, 'confirmed');
+  reply(next, restored.interactions[0], '好');
+  await next.idle();
+  assert.equal(next.snapshot(id).status, 'completed');
+  assert.equal(requests.length, 2);
+  assert.equal(Object.values(next.load(id).agents)[0].injections.length, 1);
+});
+test('丢失前台工具结果时只使用同一进程的退出凭证，不重跑命令', async (t) => {
+  const { s, workspaceId, dir, create } = environment(t, [
+    answer('', call('shell', { command: 'echo test >> count.txt' })),
+    answer('好'),
+  ]);
+  const save = s.db.save.bind(s.db);
+  let cut = false;
+  s.db.save = (w) => {
+    if (cut) throw Error('POWER_LOSS');
+    const result = save(w);
+    if (w.type === 'agent.injection' && JSON.stringify(w.snapshot).includes('"confirmed":true')) cut = true;
+    return result;
+  };
+  const id = start(s, workspaceId);
+  await s.idle();
+  assert.ok(cut);
+  await s.close();
+  const next = create();
+  t.after(() => next.close());
+  next.recover();
+  await next.idle();
+  const v = next.snapshot(id);
+  assert.equal(v.status, 'completed', v.reason);
+  assert.equal(v.operations[0].status, 'confirmed');
+  assert.equal(readFileSync(join(dir, 'count.txt'), 'utf8').match(/test/g)?.length, 1);
+});
+test('服务关闭中断模型后等待明确重发，恢复不自动消耗额外请求', async (t) => {
+  let signal!: () => void;
+  const began = new Promise<void>((r) => (signal = r));
+  const { s, workspaceId, create, requests } = environment(t, [
+    (req) =>
+      new Promise((resolve) => {
+        signal();
+        req.signal!.addEventListener(
+          'abort',
+          () => resolve({ status: 'cancelled', code: 'CANCELLED', text: '部分', blocks: [] }),
+          { once: true },
+        );
+      }),
+    answer('重发完成'),
+  ]);
+  const id = start(s, workspaceId);
+  await began;
+  await s.close();
+  const next = create();
+  t.after(() => next.close());
+  next.recover();
+  await next.idle();
+  const v = next.snapshot(id);
+  assert.equal(v.status, 'waiting', v.reason);
+  assert.equal(v.interactions[0].kind, 'model_interrupted');
+  assert.equal(requests.length, 1);
+  reply(next, v.interactions[0], '重新请求');
+  await next.idle();
+  assert.equal(next.snapshot(id).status, 'completed');
+  assert.equal(requests.length, 2);
+});
+
+test('异常退出时只有后台启动记录，转入未知状态并禁止重跑及删除', async (t) => {
+  const { s, workspaceId, create, requests } = environment(t, [
+    answer(
+      '',
+      call('shell', {
+        command: process.platform === 'win32' ? 'Start-Sleep 60' : 'sleep 60',
+        background: true,
+      }),
+      call('ask_user', { questions: [{ type: 'text', question: '继续？' }] }),
+    ),
+  ]);
+  const id = start(s, workspaceId);
+  await s.idle();
+  const before = s.load(id);
+  await s.close();
+  // Restore a copy of the last checkpoint before the exit notification, after cleaning up the real process.
+  const next = create();
+  t.after(() => next.close());
+  const entry = next.db.load(id)!;
+  const snapshot = { ...before, version: entry.version + 1, seq: entry.seq + 1 };
+  next.db.save({
+    id,
+    expectedVersion: entry.version,
+    status: 'waiting',
+    summary: { id, status: 'waiting' },
+    snapshot,
+    ready: [],
+    type: 'test.crash',
+  });
+  next.recover();
+  await next.idle();
+  const v = next.snapshot(id);
+  assert.equal(v.reason, 'BACKGROUND_EXIT_UNKNOWN');
+  assert.equal(v.operations[0].status, 'unknown');
+  assert.equal(v.actions.length, 0);
+  assert.equal(requests.length, 1);
+  assert.throws(() => next.remove(id, v.version));
+});

@@ -132,6 +132,7 @@ function frame(graph: Graph, input: Values, limit?: number): Frame {
 type Options = {
   handlers: Registry;
   store?: Store;
+  stopping?: () => boolean;
   afterCommit?: (notify: () => void) => void;
   concurrency?: number;
   feedbackLimit?: number;
@@ -203,7 +204,12 @@ export function createWorkflow(opts: Options) {
   function restore(run: Run) {
     for (const f of frames(run.root)) {
       check(f.graph, f.input);
-      for (const s of slots(f)) if (s.status === 'running') s.status = 'pending';
+      for (const s of slots(f))
+        if (
+          s.status === 'running' ||
+          (s.status === 'paused' && run.status === 'running' && f.status === 'running')
+        )
+          s.status = 'pending';
     }
     return run;
   }
@@ -256,7 +262,11 @@ export function createWorkflow(opts: Options) {
       input: s.input!,
       signal,
       save: (e = 'node.checkpoint') => save(run, e, s),
-      paused: () => run.status === 'pausing' || run.status === 'paused' || f.status !== 'running',
+      paused: () =>
+        !!opts.stopping?.() ||
+        run.status === 'pausing' ||
+        run.status === 'paused' ||
+        f.status !== 'running',
     };
     try {
       const result = await handlers(n).execute(ctx);
@@ -378,9 +388,18 @@ export function createWorkflow(opts: Options) {
     }
     try {
       while (true) {
-        while (run.status === 'running' && run.root.status === 'running' && schedule(run.root)) {}
+        while (
+          !opts.stopping?.() &&
+          run.status === 'running' &&
+          run.root.status === 'running' &&
+          schedule(run.root)
+        ) {}
         if (!active.size) break;
         await Promise.race(active.values());
+      }
+      if (opts.stopping?.() && run.status === 'running' && run.root.status === 'running') {
+        save(run, 'run.suspended');
+        return run;
       }
       if (run.status === 'cancelling') {
         for (const f of frames(run.root)) {

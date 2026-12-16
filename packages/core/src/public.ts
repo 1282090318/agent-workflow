@@ -63,6 +63,9 @@ export type Operation = {
   id: string;
   kind: string;
   intent: Values;
+  exit?: Values;
+  source?: string;
+  cwd?: string;
   status: 'unknown' | 'confirmed' | 'partial' | 'absent';
   evidence?: unknown;
   version: number;

@@ -50,3 +50,5 @@ const run = await engine.start(
 ## 导入边界
 
 图对象只接受 `nodes` 和 `edges`。节点由 `id`、`type`、`config` 和可选 `label` 构成，反馈边才接受 `map`。布局与运行实例单独保存。嵌套错误沿父节点路径返回。
+
+宿主可在 `stopping` 返回真时停止新派发。在途节点到达安全点后保存 `run.suspended`，保留运行资格，重启时仅恢复运行中图的在途节点。用户显式暂停与阻塞中的子图保持原控制规则。

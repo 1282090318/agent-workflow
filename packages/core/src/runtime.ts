@@ -82,6 +82,7 @@ export type Config = {
   events: Events;
   client?: (model: Model) => Client;
   limit: Limiter;
+  shutdown: AbortSignal;
   locks: WriteCoordinator;
   worktrees?: string;
 };
@@ -139,6 +140,13 @@ function paths(intent: Values) {
   return (intent.paths ?? []) as string[];
 }
 export function evidence(op: Operation, workspace: Workspace): Finished | undefined {
+  if (op.kind === 'shell' && op.exit?.confirmed && op.exit.process_id === op.intent.process_id) {
+    if (op.intent.background)
+      return ok({ process_id: op.exit.process_id, cwd: op.exit.cwd, status: 'exited', exit: op.exit });
+    return op.exit.reason === 'exit' && op.exit.code === 0
+      ? ok(op.exit)
+      : fail(op.exit.reason === 'timeout' ? 'TIMEOUT' : 'COMMAND_FAILED', op.exit);
+  }
   if (op.kind !== 'files') return;
   const changes = op.intent.changes as { path: string; dest: string; before?: string; after?: string }[];
   const inspect = (path: string) => {
@@ -219,7 +227,12 @@ export class Runtime {
         this.checkModel(model);
         const client =
           fixture ?? createClient(model, { apiKey: this.config.library.credential(id, provider) });
-        return client[stream ? 'stream' : 'complete'](r);
+        const stop = this.config.shutdown;
+        const signal = r.signal ? AbortSignal.any([r.signal, stop]) : stop;
+        const reply = await client[stream ? 'stream' : 'complete']({ ...r, signal });
+        if (stop.aborted && !r.signal?.aborted && reply.status === 'cancelled')
+          return { ...reply, status: 'incomplete' as const, code: 'SERVICE_STOPPED' };
+        return reply;
       });
     return { model, stream: (r: Request) => run(r, true), complete: (r: Request) => run(r, false) };
   }
@@ -246,13 +259,23 @@ export class Runtime {
       shell = createShellTools({
         cwd,
         stream: this.redact.stream,
+        onExit: (exit) => {
+          const op = Object.values(this.job.operations).find(
+            (o) => o.kind === 'shell' && o.intent.process_id === exit.process_id,
+          );
+          if (!op) return;
+          op.exit = { ...exit };
+          if (op.intent.background && exit.confirmed && op.evidence) op.status = 'confirmed';
+          op.version++;
+          if (!op.intent.background) this.recordExit();
+        },
         owner: agent
           ? {
               id: agent.id,
               notify: (exit) => {
                 if (agent.state === 'disposed') return;
                 enqueue(agent, { id: exit.process_id!, source: 'shell.exit', text: JSON.stringify(exit) });
-                this.flush?.();
+                this.recordExit();
               },
             }
           : undefined,
@@ -264,6 +287,30 @@ export class Runtime {
       this.config.locks,
     );
     return new Registry([...files, askUser(), ...shell.tools, ...extra]);
+  }
+  private recordExit() {
+    // An exit event runs outside dispatch. Keep the in-memory evidence for the next checkpoint on I/O failure.
+    try {
+      this.flush?.();
+    } catch {
+      this.job.cleanup = [...new Set([...(this.job.cleanup ?? []), 'EXIT_CHECKPOINT_FAILED'])];
+    }
+  }
+  private proof(op: Operation, cwd: string) {
+    const ws = this.current();
+    if (cwd === ws.path) return evidence(op, ws);
+    if (
+      cwd !== op.cwd ||
+      !Object.values(this.job.operations).some(
+        (x) =>
+          x.kind === 'git' &&
+          x.status === 'confirmed' &&
+          x.intent.step === 'create' &&
+          (x.intent.tree as Values)?.path === cwd,
+      )
+    )
+      return;
+    return evidence(op, { ...ws, path: cwd, roots: [] });
   }
   log(slot: Slot, type: string, detail: unknown) {
     this.job.trace.push({
@@ -318,7 +365,7 @@ export class Runtime {
     }
     return { status: 'waiting', waits: ids, reason: items[0]?.kind };
   }
-  private settle(ctx: Execution, wait: Wait, entry: Entry): Settlement | undefined {
+  private settle(ctx: Execution, wait: Wait, entry: Entry, cwd: string): Settlement | undefined {
     if (wait.kind === 'childInvocation') return;
     if (wait.kind === 'reconciliation') {
       const op = this.job.operations[wait.id];
@@ -329,13 +376,15 @@ export class Runtime {
         op.evidence = answer[1];
         op.version++;
       }
-      const result = evidence(op, this.current());
+      const result = this.proof(op, cwd);
       if (result) {
         op.status =
           result.status === 'success' ? 'confirmed' : result.code === 'NOT_APPLIED' ? 'absent' : 'partial';
         op.evidence = result;
-        this.config.locks.clear(paths(op.intent));
+        op.version++;
+        entry.result = result;
         ctx.save('operation.reconciled');
+        this.config.locks.clear(paths(op.intent));
       }
       return result;
     }
@@ -361,12 +410,14 @@ export class Runtime {
           type: 'stream.delta',
           payload: filter.clean({ invocationId, payload }),
         }),
-      settle: (wait, entry) => settle?.(wait) ?? this.settle(ctx, wait, entry),
+      settle: (wait, entry) => settle?.(wait) ?? this.settle(ctx, wait, entry, cwd),
       save: (entry) => {
         if (entry?.intent !== undefined) {
           const intent = entry.intent as Values;
           const op = (this.job.operations[entry.key] ??= {
             id: entry.key,
+            source: ctx.slot.id,
+            cwd,
             kind: String(intent.kind),
             intent,
             status: 'unknown',
@@ -384,6 +435,13 @@ export class Runtime {
                 : entry.result.code === 'SPAWN_FAILED'
                   ? 'absent'
                   : 'partial';
+            if (
+              op.kind === 'shell' &&
+              op.intent.background &&
+              entry.result.status === 'success' &&
+              !op.exit?.confirmed
+            )
+              op.status = 'unknown';
             op.evidence = entry.result;
             op.version++;
           }
@@ -545,11 +603,7 @@ export class Runtime {
           },
         });
       await advanceOnce();
-      if (
-        waits(inv).some(
-          (w) => w.kind === 'reconciliation' && evidence(this.job.operations[w.id], this.current()),
-        )
-      )
+      if (waits(inv).some((w) => w.kind === 'reconciliation' && this.proof(this.job.operations[w.id], cwd)))
         await advanceOnce();
       for (const [key, s] of streams) {
         const text = s.end();
@@ -573,6 +627,9 @@ export class Runtime {
   }
   async release(a: Instance, scope: string) {
     return dispose(a, scope, this.shells.get(a.id)?.close);
+  }
+  async stopProcesses() {
+    await Promise.all([...this.shells.values()].map((s) => s.close()));
   }
   async close(final: boolean) {
     const failed: string[] = [];

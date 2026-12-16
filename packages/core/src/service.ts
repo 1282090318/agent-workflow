@@ -56,6 +56,7 @@ export class Service {
   private pending = new Set<string>();
   private active = new Map<string, Promise<void>>();
   private stopping = false;
+  private shutdown = new AbortController();
   constructor(private options: Options = {}) {
     this.db = new Database(options.filename);
     this.library = new Library(this.db, options.defaults);
@@ -65,6 +66,7 @@ export class Service {
     this.config = {
       library: this.library,
       events: this.events,
+      shutdown: this.shutdown.signal,
       limit: new Limiter(options.models),
       client: options.client,
       locks: new WriteCoordinator(),
@@ -150,6 +152,7 @@ export class Service {
       records: this.ext.records,
       concurrency: this.options.nodes,
       feedbackLimit: this.options.feedbackLimit,
+      stopping: () => this.stopping,
       afterCommit: (fn) => this.db.afterCommit(fn),
       store: { save: (_, event, s) => this.persist(job, event, s) },
       onEnd: async () => {
@@ -187,6 +190,21 @@ export class Service {
       if (terminal(row.status)) continue;
       try {
         const { job, engine } = this.session(row.id);
+        if (
+          Object.values(job.operations).some(
+            (o) =>
+              o.kind === 'shell' &&
+              o.intent.background &&
+              o.status === 'unknown' &&
+              (o.evidence as Values)?.status === 'success',
+          )
+        ) {
+          job.run.status = 'failed';
+          job.run.reason = 'BACKGROUND_EXIT_UNKNOWN';
+          this.persist(job, 'run.failed');
+          this.live.delete(row.id);
+          continue;
+        }
         for (const q of Object.values(job.interactions))
           if (q.status === 'Answered') engine.wake(job.run, q.id);
         if (job.run.status !== 'paused' && job.run.status !== 'waiting') this.schedule(row.id);
@@ -422,6 +440,9 @@ export class Service {
   async close() {
     this.stopping = true;
     this.events.close();
+    this.shutdown.abort();
+    this.pending.clear();
+    await Promise.all([...this.live.values()].map(({ rt }) => rt.stopProcesses()));
     await Promise.all([...this.active.values()]);
     for (const { rt } of this.live.values()) await rt.close(false);
     await this.documents.idle();
