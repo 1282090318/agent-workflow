@@ -6,6 +6,7 @@
 
 | 要解决的问题 | 参考文档 |
 |---|---|
+| 诊断轮转、敏感值和请求用量 | [日志包](../packages/log/README.md) |
 | 授权、等待、模型结果额度与内置操作 | [执行器](../packages/tool/README.md) · [工具工厂](../packages/tools/README.md) |
 | 双协议请求、用量与流式终态 | [模型包](../packages/llm-api/README.md) |
 | 复现工作台的桌面与窄屏视觉样本，了解浏览器和数据条件 | [工作台视觉基线](../tests/e2e/README.md) |
