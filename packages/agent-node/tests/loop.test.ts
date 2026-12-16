@@ -27,17 +27,20 @@ test('混合完成报错但有效提交保留，中断后显式重发计新步�
   assert.equal(i.requests[2].retryOf, i.requests[1].requestId);
   assert.deepEqual((await advance(a, i.id, { client, tools })).output, { text: '', data: { spec: 1 } });
 });
-test('连续超窗只允许一次有进展的新业务请求', async () => {
+test('连续超窗只自动压缩一次，随后可降低输出预留并从检查点重试', async () => {
   const a = createInstance('test', { name: 'a', systemPrompt: 'x' }, model);
   const tools = new Registry();
   const rejected = { status: 'failed' as const, code: 'CONTEXT_LENGTH_EXCEEDED', text: '', blocks: [] };
-  const { client } = scripted(answer('很长'.repeat(5000)), rejected, answer('摘要'), rejected);
+  const { client, requests } = scripted(answer('很长'.repeat(5000)), rejected, answer('摘要'), rejected, answer('结果'));
   await advance(a, invoke(a, '初次').id, { client, tools });
   const i = await advance(a, invoke(a, '接续').id, { client, tools });
-  assert.equal(i.status, 'failed');
-  assert.equal(i.reason, 'CONTEXT_CAPACITY');
+  assert.equal(i.status, 'waiting');
+  assert.equal((i.control?.prompt.details as { code: string }).code, 'CONTEXT_CAPACITY');
   assert.equal(i.steps, 2);
   assert.equal(i.requests.filter((s) => s.kind === 'summary').length, 1);
+  const resumed = await advance(a, i.id, { client, tools, decide: () => ({ output: 4000 }) });
+  assert.equal(resumed.status, 'completed');
+  assert.equal(requests.at(-1)?.maxOutput, 4000);
 });
 test('取消时中止未派发工具，实例不继承半步', async () => {
   const a = createInstance('test', { name: 'a', systemPrompt: 'x' }, model);

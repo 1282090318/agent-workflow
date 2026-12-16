@@ -395,6 +395,7 @@ async function run(a: Instance, i: Invocation, b: Bindings): Promise<Invocation>
         const prior = i.pending?.requestId ?? i.requests.at(-1)?.requestId;
         if (prior) i.retryOf = prior;
         i.exceeded = false;
+        i.force = false;
         delete i.pending;
       } else throw Error('INVALID_DECISION');
       delete i.control;
@@ -445,7 +446,7 @@ async function run(a: Instance, i: Invocation, b: Bindings): Promise<Invocation>
       );
       if (signal?.aborted || reply.status === 'cancelled') return stop();
       if (reply.status === 'failed' && reply.code === 'CONTEXT_LENGTH_EXCEEDED') {
-        if (i.exceeded) return end(a, i, 'failed', 'CONTEXT_CAPACITY');
+        if (i.exceeded) return interrupted(a, i, 'CONTEXT_CAPACITY', i.requests.at(-1));
         i.force = true;
         i.exceeded = true;
         i.retryOf = i.requests.at(-1)!.requestId;
