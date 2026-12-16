@@ -19,3 +19,9 @@ Status: implemented
 ## Consequences
 
 工作上下文可序列化并按调用复用。代价是总结有损、需要保留原轨迹，估计仍可能被供应商拒绝。`packages/context/tests/context.test.ts` 覆盖差量、错误 ID、注入与候选回退。
+
+## 实例复用与调用边界
+
+[Agent 循环](../../../../packages/agent-node/README.md)按实例串行，等待保留调用和步骤。工具显式完成只结束调用，业务提交必须由专门工具写入命名槽。按模板名称复用实例会让并行任务读到彼此的历史，按每轮新建则会丢失连续讨论。故实例只在所有者作用域内复用。代价是模块需要负责回收并保留故障状态。
+
+`tests/integration/agent.test.ts` 在临时笔记目录组合读、问、写和命令。`packages/agent-node/tests/loop.test.ts` 检查显式完成、超窗恢复与新请求计步。

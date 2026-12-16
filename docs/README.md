@@ -6,6 +6,7 @@
 
 | 要解决的问题 | 参考文档 |
 |---|---|
+| 单个 Agent 的模板、调用、完成和恢复 | [Agent 包](../packages/agent-node/README.md) |
 | 输入估算、注入与摘要切换 | [上下文包](../packages/context/README.md) |
 | 诊断轮转、敏感值和请求用量 | [日志包](../packages/log/README.md) |
 | 授权、等待、模型结果额度与内置操作 | [执行器](../packages/tool/README.md) · [工具工厂](../packages/tools/README.md) |
