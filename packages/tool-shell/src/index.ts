@@ -5,6 +5,7 @@ import { resolve } from 'node:path';
 import { setTimeout as sleep } from 'node:timers/promises';
 import {
   define,
+  choose,
   schema,
   ok,
   fail,
@@ -133,6 +134,7 @@ export function createShellTools(o: Options) {
   async function execute(input: Input, ctx: ToolContext): Promise<Result> {
     const effective = await plan(input);
     if (closing) return fail('SHELL_CLOSED');
+    if (ctx.permission && !ctx.permission()) return fail('POLICY_CHANGED');
     if (JSON.stringify(effective) !== ctx.target) return fail('TARGET_CHANGED');
     const { cwd, command, background, timeout } = effective;
     const id = randomUUID();
@@ -278,7 +280,12 @@ export function createShellTools(o: Options) {
       ['command'],
     ),
     execute,
-    { presenter, policy: 'ask', preflight: async (input) => JSON.stringify(await plan(input)) },
+    {
+      presenter,
+      policy: 'ask',
+      preflight: async (input) => JSON.stringify(await plan(input)),
+      approval: (target) => choose('shell_approval', '需要执行终端命令', ['允许', '拒绝'], JSON.parse(target)),
+    },
   );
   const stop = define<{ process_id: string }>(
     'shell_stop',

@@ -4,6 +4,17 @@ import type { Interaction, Answer, Policy } from '@weave/tool';
 import type { Model } from '@weave/llm-api';
 export type { Graph, Values, Kind, Ports, Answer, Interaction, AgentDefinition, Model, Policy };
 export type { Node, Edge, Shape } from '@weave/workflow';
+export type ShellPolicy = 'ask' | 'allow' | 'workspace';
+export type ShellDecision = 'approve' | 'reject' | 'approve_run';
+export type ShellApprovalDetails = {
+  command: string;
+  cwd: string;
+  interpreter: string;
+  background: boolean;
+  timeout: number | null;
+  role?: string;
+  node?: string;
+};
 export type Workspace = {
   name: string;
   path: string;
@@ -94,6 +105,7 @@ export type PublicFrame = {
 };
 export type Handoff = { workflowId: string; version: number; output: string; input: string };
 export type Snapshot = Summary & {
+  shell?: { override: ShellPolicy; effective: Policy };
   usage: {
     input: number;
     output: number;

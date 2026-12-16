@@ -22,7 +22,7 @@ import { handlers, checkGraph, type Extensions } from './handlers';
 import { canReconcile, summary, trace, snapshot } from './projection';
 import { Events } from './events';
 import { install, business } from './templates';
-import type { Summary, Handoff } from './public';
+import type { Summary, Handoff, Workspace, ShellPolicy, ShellDecision } from './public';
 
 export type Options = {
   filename?: string;
@@ -360,7 +360,16 @@ export class Service {
     await this.documents.idle();
   }
   snapshot(id: string) {
-    const view = snapshot(this.load(id));
+    const job = this.load(id);
+    const view = snapshot(job);
+    const workspace = this.db.resource<Workspace>('workspaces', job.workspaceId);
+    const mode = !workspace || workspace.deleted || workspace.value.path !== view.workspace.path
+      ? 'deny' : workspace.value.grants.shell ?? 'ask';
+    const override = job.shellPolicy ?? 'workspace';
+    view.shell = {
+      override,
+      effective: !terminal(job.run.status) && mode !== 'deny' && override !== 'workspace' ? override : mode,
+    };
     view.artifacts = this.db.list<Values>('artifacts').filter((a) => a.value.runId === id);
     return this.filter.clean(view);
   }
@@ -391,10 +400,11 @@ export class Service {
       const fields = { version: job.version, seq: job.seq, updatedAt: job.updatedAt };
       const runFields = { status: run.status, revision: run.revision, feedbackLimit: run.feedbackLimit };
       const states = allSlots(job).map((s) => [s, { status: s.status, revision: s.revision }] as const);
+      const shellPolicy = job.shellPolicy;
       const interactions = structuredClone(job.interactions);
       const operations = { ...job.operations };
       this.db.afterRollback(() => {
-        Object.assign(job, fields, { interactions, operations });
+        Object.assign(job, fields, { interactions, operations, shellPolicy });
         Object.assign(run, runFields);
         for (const [s, prev] of states) Object.assign(s, prev);
       });
@@ -409,10 +419,29 @@ export class Service {
       return summary(job);
     });
   }
-  answer(id: string, expected: number, answer: Answer, draft = false) {
+  workspacePolicyChanged(id: string) {
+    this.db.afterCommit(() => {
+      for (const { job } of this.live.values()) {
+        if (job.workspaceId === id && !terminal(job.run.status))
+          this.events.publish({ runId: job.run.id, type: 'workspace.policy', payload: {} });
+      }
+    });
+  }
+  setShellPolicy(id: string, expected: number, mode: ShellPolicy) {
+    return this.change(id, ({ job, rt }) => {
+      if (job.version !== expected) throw new Conflict('VERSION_CONFLICT', job.version);
+      if (!['ask', 'allow', 'workspace'].includes(mode)) throw Error('INVALID_SHELL_POLICY');
+      if (terminal(job.run.status) || job.run.status === 'cancelling') throw Error('RUN_TERMINAL');
+      if (mode === 'allow' && rt.current().grants.shell === 'deny') throw Error('SHELL_FORBIDDEN');
+      job.shellPolicy = mode;
+      this.persist(job, 'run.updated');
+      return { ...summary(job), shell: rt.shellPolicy() };
+    });
+  }
+  answer(id: string, expected: number, answer: Answer, draft = false, decision?: ShellDecision) {
     const runId = this.db.lookup('interaction', id);
     if (!runId) throw Error('INTERACTION_NOT_FOUND');
-    return this.change(runId, ({ job, engine }) => {
+    return this.change(runId, ({ job, engine, rt }) => {
       const item = job.interactions[id];
       if (
         !item ||
@@ -433,6 +462,15 @@ export class Service {
         !slot.waits?.includes(id)
       )
         throw new Conflict('STALE_INTERACTION');
+      if (decision !== undefined) {
+        if (draft || item.kind !== 'shell_approval' || !['approve', 'reject', 'approve_run'].includes(decision))
+          throw Error('INVALID_SHELL_DECISION');
+        if (decision !== 'reject' && rt.current().grants.shell === 'deny') throw Error('SHELL_FORBIDDEN');
+        const question = item.questions[0];
+        const option = question.options.find((o) => o.label === (decision === 'reject' ? '拒绝' : '允许'))!;
+        answer = { [question.id]: { selected: [option.id] } };
+        if (decision === 'approve_run') job.shellPolicy = 'allow';
+      } else if (item.kind === 'shell_approval') throw Error('SHELL_DECISION_REQUIRED');
       if (item.kind === 'model_interrupted' && item.questions[1]) {
         const raw = answer?.[item.questions[1].id]?.text?.trim();
         const maximum = Number((item.details as Values)?.maxOutput);

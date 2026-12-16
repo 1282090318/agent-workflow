@@ -48,7 +48,7 @@ import {
   type Values,
   type Outcome,
 } from '@weave/workflow';
-import type { Catalog, Interaction, Operation, Workspace, Workflow, Trace } from './public';
+import type { Catalog, Interaction, Operation, Workspace, Workflow, Trace, ShellPolicy } from './public';
 import { Library, item, resolveModel, builtins } from './catalog';
 import type { Events } from './events';
 
@@ -70,6 +70,7 @@ export type Job = {
   trace: Trace[];
   title: string;
   startInputs?: Values;
+  shellPolicy?: ShellPolicy;
   handoff?: import('./public').Snapshot['handoff'];
   cleanup?: string[];
 };
@@ -203,7 +204,16 @@ export class Runtime {
     if (w.path !== this.ws.path || realpathSync(w.path) !== w.path) throw Error('WORKSPACE_REVOKED');
     return w;
   }
+  shellPolicy() {
+    const current = this.current().grants.shell ?? 'ask';
+    const override = this.job.shellPolicy ?? 'workspace';
+    return {
+      override,
+      effective: current === 'deny' ? 'deny' as const : override === 'workspace' ? current : override,
+    };
+  }
   policy(name: string) {
+    if (name === 'shell') return this.shellPolicy().effective;
     if (!builtins.includes(name)) return 'allow';
     if (
       ['write_file', 'apply_patch'].includes(name) &&
@@ -336,7 +346,7 @@ export class Runtime {
     if (item.status === 'Consumed') return labels(item);
     return consume(item);
   }
-  waiting(ctx: Execution, items: Wait[]): Outcome {
+  waiting(ctx: Execution, items: Wait[], role?: string): Outcome {
     const ids: string[] = [];
     for (const wait of items) {
       if (wait.kind === 'childInvocation') {
@@ -344,7 +354,15 @@ export class Runtime {
         continue;
       }
       if (wait.kind === 'interaction') {
-        this.prompt(ctx.slot, wait.id, wait.prompt);
+        const prompt = wait.prompt.kind === 'shell_approval' ? {
+          ...wait.prompt,
+          details: {
+            ...(wait.prompt.details as Values),
+            node: ctx.node.id,
+            role,
+          },
+        } : wait.prompt;
+        this.prompt(ctx.slot, wait.id, prompt);
         ids.push(wait.id);
       } else {
         const op = this.job.operations[wait.id];
@@ -624,7 +642,7 @@ export class Runtime {
     let outcome: Outcome;
     if (inv.status === 'completed')
       outcome = { status: 'completed', output: { text: inv.output!.text, data: inv.output!.data ?? {} } };
-    else if (inv.status === 'waiting') outcome = this.waiting(ctx, waits(inv));
+    else if (inv.status === 'waiting') outcome = this.waiting(ctx, waits(inv), agent.definition.name);
     else if (inv.status === 'paused') outcome = { status: 'paused' };
     else
       outcome = {

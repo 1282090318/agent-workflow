@@ -165,26 +165,23 @@ export function createHttp(service: Service) {
           if (method === 'POST' && !id) {
             if (key === 'workflows') service.validate((body.value as Workflow).graph);
             const row = library.publish(key, body.value, body.id, version);
+            if (key === 'workspaces') service.workspacePolicyChanged(row.id);
             return { reply: row, owner: key + '/' + row.id };
-          }
-          if (id && method === 'POST' && verb === 'rerun') {
-            const result = service.rerun(id, version);
-            return { reply: result, owner: 'runs/' + result.id };
           }
           if (id && method === 'DELETE' && !verb) {
             const current = library.current(key, id);
             if ('builtIn' in current.value && current.value.builtIn) throw Error('BUILTIN_READ_ONLY');
             db.publish(key, id, version, null, true);
+            if (key === 'workspaces') service.workspacePolicyChanged(id);
             return { reply: { id, deleted: true } };
           }
           if (method === 'PUT' && id && key === 'providers' && verb === 'credential')
             return { reply: library.setCredential(id, version, body.key), owner: key + '/' + id };
           if (method === 'PUT' && id && key === 'workspaces' && verb === 'grants') {
             const w = library.current('workspaces', id);
-            return {
-              reply: library.publish('workspaces', { ...w.value, grants: body.grants }, id, version),
-              owner: key + '/' + id,
-            };
+            const reply = library.publish('workspaces', { ...w.value, grants: body.grants }, id, version);
+            service.workspacePolicyChanged(id);
+            return { reply, owner: key + '/' + id };
           }
         }
         if (name === 'runs') {
@@ -192,6 +189,8 @@ export function createHttp(service: Service) {
             const result = service.start(body);
             return { reply: result, owner: 'runs/' + result.id };
           }
+          if (id && method === 'PUT' && verb === 'shell-policy')
+            return { reply: service.setShellPolicy(id, version, body.mode), owner: 'runs/' + id };
           if (id && method === 'POST' && verb === 'rerun') {
             const result = service.rerun(id, version);
             return { reply: result, owner: 'runs/' + result.id };
@@ -210,7 +209,7 @@ export function createHttp(service: Service) {
           ((method === 'PUT' && verb === 'draft') || (method === 'POST' && verb === 'answer'))
         ) {
           return {
-            reply: service.answer(id, version, parseAnswers(body.answers), verb === 'draft'),
+            reply: service.answer(id, version, parseAnswers(body.answers), verb === 'draft', body.decision),
             owner: 'runs/' + db.lookup('interaction', id),
           };
         }

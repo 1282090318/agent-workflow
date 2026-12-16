@@ -2,7 +2,7 @@ import type { Response } from 'express';
 import type { Database, Event } from '@weave/dao';
 
 type Notice =
-  Event | { runId: string; type: 'stream.delta' | 'stream.gap' | 'artifact.changed'; payload: unknown };
+  Event | { runId: string; type: 'stream.delta' | 'stream.gap' | 'artifact.changed' | 'workspace.policy'; payload: unknown };
 function encode(e: Notice) {
   return (
     ('seq' in e ? 'id: ' + e.seq + '\n' : '') + 'event: ' + e.type + '\ndata: ' + JSON.stringify(e) + '\n\n'

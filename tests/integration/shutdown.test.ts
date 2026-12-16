@@ -158,3 +158,43 @@ test('异常退出时只有后台启动记录，转入未知状态并禁止重�
   assert.equal(requests.length, 1);
   assert.throws(() => next.remove(id, v.version));
 });
+
+test('Shell 待办重启恢复，仅一次消费，运行免审批可撤销且工作区禁止优先', async (t) => {
+  const { s, workspaceId, dir, create } = environment(t, [
+    answer('', call('shell', { command: 'echo before >> count.txt' })),
+    answer('', call('shell', { command: 'echo automatic >> count.txt' })),
+    answer('', call('ask_user', { questions: [{ type: 'text', question: '继续执行？' }] })),
+    answer('', call('shell', { command: 'echo rejected >> count.txt' })),
+    answer('', call('shell', { command: 'echo denied >> count.txt' })),
+  ]);
+  const flow = s.library.publish('workflows', { name: '验证 Shell 审批策略', graph });
+  const id = s.start({ workspaceId, workflowId: flow.id, inputs: { task: '验证' } }).runId;
+  await s.idle();
+  const first = s.snapshot(id).interactions[0];
+  assert.equal(first.kind, 'shell_approval');
+  assert.match(JSON.stringify(first.details), /before >> count/);
+  await s.close();
+
+  const next = create();
+  t.after(() => next.close());
+  next.recover();
+  assert.equal(next.snapshot(id).interactions[0].id, first.id);
+  next.answer(first.id, first.revision, {}, false, 'approve_run');
+  assert.throws(() => next.answer(first.id, first.revision, {}, false, 'approve_run'), /INTERACTION_CONFLICT/);
+  await next.idle();
+  const waiting = next.snapshot(id);
+  assert.equal(waiting.shell?.effective, 'allow');
+  assert.match(readFileSync(join(dir, 'count.txt'), 'utf8'), /^before\s+automatic\s+$/);
+  next.setShellPolicy(id, waiting.version, 'ask');
+  reply(next, waiting.interactions.find((item) => item.kind === 'business')!, '继续');
+  await next.idle();
+  const second = next.snapshot(id).interactions.find((item) => item.status === 'Pending')!;
+  assert.equal(second.kind, 'shell_approval');
+  const workspace = next.library.current('workspaces', workspaceId);
+  next.library.publish('workspaces', { ...workspace.value, grants: { ...workspace.value.grants, shell: 'deny' } }, workspaceId, workspace.version);
+  assert.throws(() => next.answer(second.id, second.revision, {}, false, 'approve'), /SHELL_FORBIDDEN/);
+  next.answer(second.id, second.revision, {}, false, 'reject');
+  await next.idle();
+  assert.match(readFileSync(join(dir, 'count.txt'), 'utf8'), /^before\s+automatic\s+$/);
+  assert.equal(next.snapshot(id).shell?.effective, 'deny');
+});

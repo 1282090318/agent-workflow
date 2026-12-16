@@ -34,6 +34,7 @@ export type ToolContext = {
   cwd?: string;
   emit?: (event: unknown) => void;
   target?: string;
+  permission?: () => boolean;
   afterSave: (release: (uncertain: boolean) => void) => void;
   intent: (operation: unknown) => void;
 };
@@ -51,6 +52,7 @@ export type Tool<I = any> = {
   validate?: (input: I) => void;
   preflight?: (input: I) => Promise<string>;
   authorize?: (input: I) => boolean | Promise<boolean>;
+  approval?: (target: string) => Prompt;
   execute: (input: I, ctx: ToolContext) => Result | Promise<Result>;
 };
 export function schema(properties: Record<string, unknown>, required = Object.keys(properties)) {
@@ -201,9 +203,9 @@ async function execute(
   } catch (err) {
     return fail('INVALID_ARGUMENTS', err instanceof Error ? err.message : undefined);
   }
-  const policy = host.policy?.(call) ?? tool.policy ?? 'allow';
+  const policy = () => host.policy?.(call) ?? tool.policy ?? 'allow';
   try {
-    if (policy === 'deny' || tool.policy === 'deny' || (tool.authorize && !(await tool.authorize(args))))
+    if (policy() === 'deny' || tool.policy === 'deny' || (tool.authorize && !(await tool.authorize(args))))
       return fail('FORBIDDEN');
   } catch {
     return fail('FORBIDDEN');
@@ -217,13 +219,16 @@ async function execute(
       return fail(error instanceof Error ? error.message : 'PREFLIGHT_FAILED');
     }
   }
+  if (policy() === 'deny') return fail('FORBIDDEN');
+  let approved = false;
   if (previous) {
     const answer = host.settle?.(previous, e);
     if (!answer) return e.result!;
     if (!('approved' in answer) || !answer.approved) return fail('DENIED');
-  } else if (policy === 'ask')
+    approved = true;
+  } else if (policy() === 'ask')
     return ask(
-      choose('approval', '允许执行 ' + call.name + '？', ['允许', '拒绝'], {
+      (e.target && tool.approval?.(e.target)) || choose('approval', '允许执行 ' + call.name + '？', ['允许', '拒绝'], {
         arguments: args,
         target: e.target,
         cwd: host.cwd,
@@ -240,6 +245,7 @@ async function execute(
       cwd: host.cwd,
       emit: host.emit,
       target: e.target,
+      permission: () => policy() === 'allow' || (policy() === 'ask' && approved),
       afterSave: (fn) => releases.push(fn),
       intent(operation) {
         if (operation === undefined || e.intent !== undefined) throw Error('INVALID_INTENT');

@@ -3,6 +3,7 @@ import type {
   Answer,
   Interaction,
   Snapshot,
+  ShellPolicy,
   PublicFrame,
   Trace,
   Values,
@@ -11,6 +12,7 @@ import type {
 import { api, prefix, request, status, toText, type NodeCatalog } from '../api/index';
 import Canvas, { layerLayout } from '../workflow/Canvas';
 import { Delivery, type Transfer } from '../delivery/Delivery';
+import { ShellApproval } from '../approval/ShellApproval';
 import { Todo, responses } from '../approval/Todo';
 import { Report } from '../conversation/Report';
 import { Discussion } from '../conversation/Discussion';
@@ -40,6 +42,7 @@ export default function Run({
   copy: (value: Workflow) => void;
   openRun: (id: string) => void;
 }) {
+  const [dismissedShell, dismissShell] = useState<string>();
   const [edits, remember] = useState<Record<string, Answer>>({});
   function edit(key: string, a?: Answer) {
     remember((old) => {
@@ -124,6 +127,7 @@ export default function Run({
                 [invocationId]: ((old[invocationId] ?? '') + payload.text).slice(-4096),
               }));
           });
+          source.addEventListener('workspace.policy', () => void load());
           source.onopen = () => {
             connect(true);
             problem('');
@@ -236,7 +240,23 @@ export default function Run({
     .flatMap((parent) => parent.slots)
     .find((s) => s.past?.some((p) => p.id === f.id))?.version;
   const slot = f.slots.find((s) => s.node === selected);
-  const todoItems = v.interactions.filter((x) => x.status === 'Pending');
+  const waiting = v.interactions.filter((x) => x.status === 'Pending');
+  const shellQueue = waiting.filter((x) => x.kind === 'shell_approval');
+  const shellRequest = shellQueue[0];
+  const todoItems = waiting.filter((x) => x.kind !== 'shell_approval');
+  async function setShellPolicy(mode: ShellPolicy) {
+    if (mode === 'allow' && !confirm('允许本次运行后续命令直接在本机执行？此模式无系统级隔离。')) return;
+    pending(true);
+    problem('');
+    try {
+      await request('runs/' + id + '/shell-policy', { mode, expectedVersion: v.version }, 'PUT');
+    } catch (error) {
+      problem((error as Error).message);
+    } finally {
+      pending(false);
+      refresh();
+    }
+  }
   const conflicts = v.interactions.filter(
     (x) =>
       x.status !== 'Pending' &&
@@ -308,6 +328,23 @@ export default function Run({
             {actions[name]}
           </button>
         ))}
+        {v.shell && (
+          <label className="row">
+            Shell · {{ ask: '每次询问', allow: '免审批', deny: '禁止执行' }[v.shell.effective]}
+            <select aria-label="本次运行 Shell 权限" value={v.shell.override}
+              disabled={!online || busy || v.actions.every((name) => ['delete', 'rerun'].includes(name))}
+              onChange={(event) => setShellPolicy(event.target.value as ShellPolicy)}>
+              <option value="workspace">沿用工作区设置</option>
+              <option value="ask">每次询问</option>
+              <option value="allow" disabled={v.shell.effective === 'deny'}>本次运行免审批</option>
+            </select>
+          </label>
+        )}
+        {shellRequest && (
+          <button className="pending" onClick={() => dismissShell(undefined)}>
+            {shellQueue.length} 条 Shell 审批
+          </button>
+        )}
         <button onClick={() => copy(v.workflow)}>另存为模板</button>
         {!!todoItems.length && (
           <button className="pending" onClick={() => pick(current ? undefined : todoItems[0].id)}>
@@ -557,6 +594,11 @@ export default function Run({
           evidence={report.evidence}
           close={() => open(undefined)}
         />
+      )}
+      {shellRequest && shellRequest.id !== dismissedShell && (
+        <ShellApproval key={shellRequest.id} item={shellRequest} queued={shellQueue.length}
+          online={online} forbidden={v.shell?.effective === 'deny'}
+          dismiss={() => dismissShell(shellRequest.id)} refresh={refresh} />
       )}
     </div>
   );
