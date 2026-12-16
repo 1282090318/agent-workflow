@@ -28,3 +28,7 @@ const reply = await client.stream({
 ## 验证
 
 在根目录运行 `node --import tsx --test packages/llm-api/tests/*.ts`。四种组合直接使用 SDK 与固定网络响应，不连接外部模型。
+
+## 真实模型测试
+
+在仓库根目录显式执行 `WEAVE_LIVE=1 node --import tsx tests/live/provider.ts`。此操作会向 `.env` 指定的默认供应商发送虚构标题并产生用量。脚本先流式获取一个工具调用，在内存中去除首尾空白，再通过非流式请求回填原调用 ID。单次输出最多 1024 Token，关闭自动重试，输出仅含时间、协议、模型、用量和结果状态。离线套件不会执行此脚本。验证范围见[实测记录](../../tests/live/README.md)。
