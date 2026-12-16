@@ -116,6 +116,33 @@ function View(props: Props) {
     previous.current = selected;
   }, [selected, frame]);
   const flow = useReactFlow();
+  const surface = useRef<HTMLDivElement>(null);
+  const manual = useRef(!!memory.viewport);
+  const fit = () => {
+    manual.current = false;
+    remember({ viewport: undefined });
+    return flow.fitView({ maxZoom: 1, padding: 0.08 });
+  };
+  function focusNode(id: string) {
+    manual.current = true;
+    void flow.fitView({ nodes: [{ id }], maxZoom: 1.25, padding: 0.15 });
+  }
+  useEffect(() => {
+    const el = surface.current;
+    if (!el || list) return;
+    let pending = 0;
+    const observer = new ResizeObserver(() => {
+      cancelAnimationFrame(pending);
+      pending = requestAnimationFrame(() => {
+        if (!manual.current) void flow.fitView({ maxZoom: 1, padding: 0.08 });
+      });
+    });
+    observer.observe(el);
+    return () => {
+      cancelAnimationFrame(pending);
+      observer.disconnect();
+    };
+  }, [flow, list]);
   const positions = useMemo(() => place(g, types, !!frame), [g, types, !!frame]);
   const picked = (id: string) => props.selection?.includes(id) ?? selected === id;
   const chosen = edge !== undefined ? g.edges[edge] : undefined;
@@ -189,7 +216,7 @@ function View(props: Props) {
         labelStyle: { fill: 'var(--ink-2)' },
         labelBgStyle: { fill: 'var(--surface)' },
         label:
-          frame && e.kind === 'data' && e.when === undefined
+          e.kind === 'data' && e.when === undefined
             ? ''
             : (e.kind === 'data' ? e.from[1] : e.kind === 'feedback' ? '反馈' : '控制') +
               (e.when === undefined ? '' : e.when ? ' · 是' : ' · 否'),
@@ -238,7 +265,7 @@ function View(props: Props) {
       }
       if (token !== request.current) return;
       move(next);
-      requestAnimationFrame(() => void flow.fitView({ maxZoom: 1 }));
+      requestAnimationFrame(() => void fit());
     } catch {
       if (token === request.current) fail('布局失败，已保留当前坐标。');
     } finally {
@@ -264,21 +291,12 @@ function View(props: Props) {
           {!list && <small className="graph-key">实线 数据　虚线 控制</small>}
           {!list && (
             <div className="row">
-              {selected && (
-                <button
-                  onClick={() => flow.fitView({ nodes: [{ id: selected }], maxZoom: 1.25, padding: 0.15 })}
-                >
-                  定位
-                </button>
-              )}
+              {selected && <button onClick={() => focusNode(selected)}>定位</button>}
               {active && active.node !== selected && (
                 <button
                   onClick={() => {
                     onSelect(active.node);
-                    requestAnimationFrame(
-                      () =>
-                        void flow.fitView({ nodes: [{ id: active.node }], maxZoom: 1.25, padding: 0.15 }),
-                    );
+                    requestAnimationFrame(() => focusNode(active.node));
                   }}
                 >
                   定位当前
@@ -287,7 +305,7 @@ function View(props: Props) {
               <button disabled={busy} onClick={relayout}>
                 {busy ? '布局中…' : '重新布局'}
               </button>
-              <button onClick={() => flow.fitView({ maxZoom: 1 })}>适应</button>
+              <button onClick={fit}>适应</button>
             </div>
           )}
         </div>
@@ -331,6 +349,7 @@ function View(props: Props) {
         ) : (
           <div
             className="flow"
+            ref={surface}
             onDoubleClick={(e) => {
               if ((e.target as HTMLElement).classList.contains('react-flow__pane'))
                 props.onSearch?.(flow.screenToFlowPosition({ x: e.clientX, y: e.clientY }));
@@ -356,7 +375,12 @@ function View(props: Props) {
               edgeTypes={edgeTypes}
               fitView={!memory.viewport}
               defaultViewport={memory.viewport}
-              onMoveEnd={(_, viewport) => remember({ viewport })}
+              onMoveStart={(event) => {
+                if (event) manual.current = true;
+              }}
+              onMoveEnd={(_, viewport) => {
+                if (manual.current) remember({ viewport });
+              }}
               zoomOnDoubleClick={!props.onSearch}
               onPaneContextMenu={
                 props.onSearch
@@ -369,7 +393,7 @@ function View(props: Props) {
               selectionMode={SelectionMode.Partial}
               multiSelectionKeyCode={frame ? null : ['Control', 'Meta']}
               selectionKeyCode={frame ? null : 'Shift'}
-              fitViewOptions={{ maxZoom: 1, padding: 0.2 }}
+              fitViewOptions={{ maxZoom: 1, padding: 0.08 }}
               minZoom={0.1}
               maxZoom={2}
               nodesConnectable={!!onLink}
@@ -434,6 +458,17 @@ function View(props: Props) {
               <Controls
                 position={frame ? 'bottom-right' : 'bottom-left'}
                 orientation={frame ? 'horizontal' : 'vertical'}
+                onZoomIn={() => {
+                  manual.current = true;
+                }}
+                onZoomOut={() => {
+                  manual.current = true;
+                }}
+                onFitView={() => {
+                  manual.current = false;
+                  remember({ viewport: undefined });
+                }}
+                fitViewOptions={{ maxZoom: 1, padding: 0.08 }}
                 showInteractive={false}
               />
             </ReactFlow>

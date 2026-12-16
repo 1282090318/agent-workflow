@@ -18,6 +18,17 @@ export function useRunSnapshot(id: string, changed: () => void) {
       retry = 0,
       timer = 0,
       request = 0;
+    // Invalidate in-flight reads and pending event batches before replacing the stream.
+    function disconnect() {
+      request++;
+      clearTimeout(timer);
+      clearTimeout(retry);
+      timer = 0;
+      connect(false);
+      stream({});
+      source?.close();
+      source = undefined;
+    }
     async function load() {
       const current = ++request;
       try {
@@ -44,10 +55,7 @@ export function useRunSnapshot(id: string, changed: () => void) {
           source.onerror = () => {
             if (removed) return;
             notify('实时预览可能有缺口，请以调用报告为准。');
-            connect(false);
-            stream({});
-            source?.close();
-            source = undefined;
+            disconnect();
             retry = window.setTimeout(load, 1200);
           };
           const event = (e: MessageEvent) => {
@@ -57,10 +65,7 @@ export function useRunSnapshot(id: string, changed: () => void) {
               return;
             }
             if (e.type === 'snapshot.required') {
-              connect(false);
-              stream({});
-              source?.close();
-              source = undefined;
+              disconnect();
               void load();
               return;
             }
@@ -69,7 +74,7 @@ export function useRunSnapshot(id: string, changed: () => void) {
             last = seq;
             if (!timer)
               timer = window.setTimeout(() => {
-                ((timer = 0), (request = 0));
+                timer = 0;
                 void load();
               }, 80);
           };
@@ -129,12 +134,8 @@ export function useRunSnapshot(id: string, changed: () => void) {
         }
       } catch (e) {
         if (!removed && current === request) {
-          source?.close();
-          source = undefined;
+          disconnect();
           setLoadingError((e as Error).message);
-          connect(false);
-          stream({});
-          clearTimeout(retry);
           retry = window.setTimeout(load, 3000);
         }
       }
