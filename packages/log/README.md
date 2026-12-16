@@ -11,3 +11,22 @@
 ## 诊断文件
 
 `diagnostics(directory, options)` 返回同步写入函数，按级别、事件名和标量字段追加 JSON 行。默认 INFO，单文件 20 MiB，总计 500 MiB，轮转时清理超过 14 天的诊断文件。超大单条仅写入省略标记。调用方仅传必要标识、耗时、结果和错误码，禁止将完整模型载荷或文件作为字段。
+
+## 按请求使用
+
+```ts
+import { redactor, usage } from '@weave/log';
+
+const filter = redactor(['demo-value']);
+const preview = filter.stream();
+const safe = preview.write('demo-') + preview.write('value\n') + preview.end();
+const totals = usage([{ usage: { input: 120, output: 24 } }, {}]);
+```
+
+这里 `safe` 只含替换标记与换行。第二次请求缺少用量，因此 `totals.incomplete` 为真。每次请求的正文、推理摘要、命令输出分别创建流，不能混合不同来源的半行。配置变化后新建过滤器，已有对象不会自动读取后续凭据。
+
+## 运行与维护
+
+`maxFile` 和 `maxTotal` 按字节计，`days` 按修改时间计算。`level` 从低到高为 DEBUG、INFO、WARN、ERROR。文件名为 `diagnostic-时间戳-随机标识.log`，轮转只匹配本模块的命名格式，并为当前文件预留空间。上限小到无法写入省略记录时抛出 `LOG_LIMIT_TOO_SMALL`。写入同步进行，宿主应处理路径权限及磁盘空间错误。
+
+可用 `node --import tsx --test packages/log/tests/*.ts` 单独验证跨块过滤、请求统计及旧文件清理。

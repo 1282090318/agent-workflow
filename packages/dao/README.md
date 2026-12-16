@@ -17,3 +17,31 @@
 ## 回滚和保存点
 
 事务内可用 `afterRollback(fn)` 按登记的逆序撤销内存变更。`savepoint(fn)` 在现有事务内隔离可单独失败的写入，局部回滚会撤销该段内存变更并丢弃该段提交通知。保存点成功后仍须等待最外层提交。数据库事务内禁止异步回调。
+
+## 幂等发布示例
+
+```ts
+import { Database } from '@weave/dao';
+
+const db = new Database();
+try {
+  const body = { title: '笔记' };
+  const command = { subject: 'local', command: 'create', target: 'notes', key: 'example-1', body };
+  const send = () =>
+    db.command(command, () => ({
+      reply: db.publish('notes', 'note-1', 0, body),
+      owner: 'notes/note-1',
+    }));
+  const first = send();
+  const again = send();
+  console.assert(first.version === 1 && again.version === 1);
+} finally {
+  db.close();
+}
+```
+
+`owner` 关联回执到对应资源。一次命令的载荷变化需要换键，修改资源还需要读取当前版本。`VERSION_CONFLICT` 表示目标已变化，`IDEMPOTENCY_CONFLICT` 表示同键绑定了不同载荷，`TARGET_DELETED` 表示原回执已退役。
+
+## 存储检查
+
+使用完整备份时关闭写入进程，避免只复制仍在 WAL 写入的主文件。遇到 `INCOMPATIBLE_DATABASE` 时保留原文件并检查版本和数据库路径。重启恢复的工作由 [Core](../core/README.md#运行与恢复)负责，数据库只提供已提交的记录。
