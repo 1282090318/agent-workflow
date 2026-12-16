@@ -1,3 +1,4 @@
+import CopyButton from '../primitives/CopyButton';
 import { useEffect, useRef, useState } from 'react';
 import type { Trace, Values } from '@weave/core/public';
 import { api, status, toText } from '../api/index';
@@ -79,15 +80,20 @@ export function Report({
   const modal = useRef<HTMLDialogElement>(null);
   const [rows, set] = useState<Trace[]>([]),
     [more, next] = useState(false),
+    [busy, wait] = useState(true),
     [filter, search] = useState(''),
     [error, problem] = useState('');
   async function load(offset: number) {
+    wait(true);
+    problem('');
     try {
       const r = await api.trace(id, offset, node, invocation, evidence);
       set((prev) => (offset ? [...prev, ...r.entries] : r.entries));
       next(r.more);
     } catch (e) {
       problem((e as Error).message);
+    } finally {
+      wait(false);
     }
   }
   useEffect(() => {
@@ -96,42 +102,50 @@ export function Report({
     void load(0);
     return () => el.close();
   }, []);
+  const matches = rows.filter((r) => JSON.stringify(r).toLowerCase().includes(filter.toLowerCase()));
   return (
-    <dialog className="report" ref={modal} onCancel={close}>
+    <dialog className="report" ref={modal} aria-label="调用报告" onCancel={close}>
       <header>
         <h2>调用报告</h2>
         <button onClick={close}>关闭</button>
       </header>
       <input
         type="search"
-        placeholder="按调用、角色或内容查找"
+        aria-label="搜索当前已读取的记录"
+        placeholder="按调用、角色或内容查找已读取的记录"
         value={filter}
         onChange={(e) => search(e.target.value)}
       />
-      {rows
-        .filter((r) => JSON.stringify(r).includes(filter))
-        .map((r) => (
-          <details key={r.id}>
-            <summary>
-              {r.type === 'business'
-                ? '第 ' + String((r.detail as Values).step) + ' 步'
-                : r.type === 'summary'
-                  ? '上下文摘要'
-                  : r.type === 'invocation'
-                    ? '角色调用'
-                    : r.type}{' '}
-              · {String((r.detail as Values).agent ?? r.id)} · {new Date(r.time).toLocaleTimeString()}
-            </summary>
-            <TraceDetail row={r} />
-            <details>
-              <summary>完整记录</summary>
-              <pre>{toText(r.detail)}</pre>
-            </details>
-            <button onClick={() => navigator.clipboard.writeText(r.id)}>复制标识</button>
+      {matches.map((r) => (
+        <details key={r.id}>
+          <summary>
+            {r.type === 'business'
+              ? '第 ' + String((r.detail as Values).step) + ' 步'
+              : r.type === 'summary'
+                ? '上下文摘要'
+                : r.type === 'invocation'
+                  ? '角色调用'
+                  : r.type}{' '}
+            · {String((r.detail as Values).agent ?? r.id)} · {new Date(r.time).toLocaleTimeString()}
+          </summary>
+          <TraceDetail row={r} />
+          <details>
+            <summary>完整记录</summary>
+            <pre>{toText(r.detail)}</pre>
           </details>
-        ))}
-      {more && <button onClick={() => load(rows.length)}>继续读取</button>}
-      {!rows.length && <p>{error || '没有可用的调用记录。'}</p>}
+          <CopyButton label="复制标识" value={r.id} />
+        </details>
+      ))}
+      {busy && <p role="status">正在读取调用记录…</p>}
+      {error && <p role="alert">{error}</p>}
+      {!busy && !matches.length && !error && (
+        <p>{filter ? '已读取的记录中没有匹配结果。' : '没有可用的调用记录。'}</p>
+      )}
+      {(more || error) && (
+        <button disabled={busy} onClick={() => load(rows.length)}>
+          {error ? '重试读取' : '继续读取'}
+        </button>
+      )}
     </dialog>
   );
 }

@@ -1,12 +1,12 @@
 .pending-panel {
   position: absolute;
-  bottom: calc(14px + env(safe-area-inset-bottom));
+  bottom: calc(42px + env(safe-area-inset-bottom));
   left: 50%;
   transform: translateX(-50%);
   width: min(760px, 100% - 40px);
   z-index: 10;
   max-height: 72dvh;
-  background: #fff;
+  background: var(--surface);
   border: 1px solid var(--amber-line);
   border-radius: 16px;
   padding: 10px;
@@ -45,12 +45,69 @@
   color: var(--ink);
   background: var(--surface, white);
 }
-.shell-approval::backdrop { background: rgb(20 25 29 / 42%); }
+.shell-approval::backdrop {
+  background: rgb(20 25 29 / 42%);
+}
 .shell-approval header,
-.shell-approval footer { display: flex; align-items: center; gap: 10px; }
-.shell-approval header { justify-content: space-between; }
-.shell-approval footer { justify-content: flex-end; margin-top: 18px; }
-.shell-approval h2 { margin: 0; font-size: 18px; }
-.shell-approval pre { margin-top: 16px; }
-.shell-approval dl { display: grid; grid-template-columns: max-content 1fr; gap: 6px 14px; }
-.shell-approval dd { margin: 0; overflow-wrap: anywhere; }
+.shell-approval footer {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+.shell-approval header {
+  justify-content: space-between;
+}
+.shell-approval footer {
+  justify-content: flex-end;
+  margin-top: 18px;
+}
+.shell-approval h2 {
+  margin: 0;
+  font-size: 18px;
+}
+.shell-approval pre {
+  margin-top: 16px;
+}
+.shell-approval dl {
+  display: grid;
+  grid-template-columns: max-content 1fr;
+  gap: 6px 14px;
+}
+.shell-approval dd {
+  margin: 0;
+  overflow-wrap: anywhere;
+}
+.pending-panel > .row .pending[aria-expanded='true'] {
+  background: var(--amber);
+  color: var(--surface);
+}
+.run-shell:has(.pending-panel) .discussion {
+  padding-bottom: 90px;
+}
+.shell-approval {
+  max-height: 90dvh;
+  overflow: auto;
+}
+.shell-approval pre {
+  max-height: 32dvh;
+}
+.shell-approval .choice {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+.shell-approval dl {
+  margin-block: 16px;
+}
+.shell-approval dt {
+  color: var(--muted);
+}
+.shell-approval p {
+  margin-block: 12px;
+}
+.shell-approval footer {
+  position: sticky;
+  bottom: -22px;
+  background: var(--surface);
+  padding-block: 10px;
+}

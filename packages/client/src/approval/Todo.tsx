@@ -3,6 +3,20 @@ import type { Answer, Interaction } from '@weave/core/public';
 import { request, toText } from '../api/index';
 import PromptDetails from './PromptDetails';
 
+const titles: Record<string, string> = {
+  business: '业务问题',
+  plan: '任务计划',
+  approval: '操作审批',
+  arbitration: '议题裁决',
+  baseline: '工作区基线',
+  model_interrupted: '模型中断',
+  step_limit: '步骤上限',
+  feedback_limit: '反馈轮次',
+  revision: '修订确认',
+  freeze: '执行暂停',
+  repair: '修复额度',
+  reconciliation: '操作核对',
+};
 export function responses(item: Interaction, values: Answer) {
   return item.questions
     .map((q) => {
@@ -67,7 +81,7 @@ export function Todo({
       <header>
         <strong>{item.title}</strong>
         <small>
-          {item.kind} · v{version}
+          {titles[item.kind] ?? item.kind} · v{version}
         </small>
       </header>
       <div className="todo-body stack">

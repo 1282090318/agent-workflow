@@ -2,7 +2,14 @@ import { useEffect, useRef, useState } from 'react';
 import type { Interaction, ShellApprovalDetails, ShellDecision } from '@weave/core/public';
 import { request } from '../api/index';
 
-export function ShellApproval({ item, queued, online, forbidden, dismiss, refresh }: {
+export function ShellApproval({
+  item,
+  queued,
+  online,
+  forbidden,
+  dismiss,
+  refresh,
+}: {
   item: Interaction;
   queued: number;
   online: boolean;
@@ -43,33 +50,70 @@ export function ShellApproval({ item, queued, online, forbidden, dismiss, refres
       className="shell-approval"
       aria-labelledby="shell-approval-title"
       ref={dialog}
-      onCancel={(event) => { event.preventDefault(); dismiss(); }}
+      onCancel={(event) => {
+        event.preventDefault();
+        dismiss();
+      }}
     >
       <header>
         <h2 id="shell-approval-title">需要执行终端命令</h2>
-        <button type="button" autoFocus onClick={dismiss}>暂时收起</button>
+        <button type="button" autoFocus onClick={dismiss}>
+          暂时收起
+        </button>
       </header>
       <small>{[details.role, details.node, queued + ' 条待审批'].filter(Boolean).join(' · ')}</small>
       <pre>{details.command}</pre>
       <dl>
-        <dt>工作目录</dt><dd>{details.cwd}</dd>
-        <dt>执行方式</dt><dd>{details.interpreter} · {details.background ? '后台' : '前台'}运行</dd>
-        {!details.background && details.timeout != null && <>
-          <dt>超时时间</dt><dd>{details.timeout / 1000} 秒</dd>
-        </>}
+        <dt>工作目录</dt>
+        <dd>{details.cwd}</dd>
+        <dt>执行方式</dt>
+        <dd>
+          {details.interpreter} · {details.background ? '后台' : '前台'}运行
+        </dd>
+        {details.background && (
+          <>
+            <dt>超时时间</dt>
+            <dd>后台运行，无自动超时</dd>
+          </>
+        )}
+        {!details.background && details.timeout != null && (
+          <>
+            <dt>超时时间</dt>
+            <dd>{details.timeout / 1000} 秒</dd>
+          </>
+        )}
       </dl>
       <p>Shell 在本机执行。免审批模式无系统级隔离。</p>
+      {!online && <p role="status">正在重新连接，恢复后可继续审批。</p>}
+      {queued > 1 && <p>队列中的其他命令仍需要逐条审批。</p>}
       {forbidden && <p role="alert">此工作区禁止执行 Shell。</p>}
       {error && <p role="alert">{error}</p>}
       <label className="choice">
-        <input type="checkbox" checked={allowRun} disabled={busy || forbidden}
-          onChange={(event) => setAllowRun(event.target.checked)} />
+        <input
+          type="checkbox"
+          checked={allowRun}
+          disabled={busy || forbidden}
+          onChange={(event) => setAllowRun(event.target.checked)}
+        />
         本次运行后续 Shell 命令无需审批
       </label>
       <footer>
-        <button type="button" disabled={!online || busy} onClick={() => answer('reject')}>拒绝</button>
-        <button type="button" className="primary" disabled={!online || busy || forbidden}
-          onClick={() => answer(allowRun ? 'approve_run' : 'approve')}>允许执行</button>
+        <button
+          type="button"
+          className="danger"
+          disabled={!online || busy}
+          onClick={() => answer('reject')}
+        >
+          拒绝
+        </button>
+        <button
+          type="button"
+          className="primary"
+          disabled={!online || busy || forbidden}
+          onClick={() => answer(allowRun ? 'approve_run' : 'approve')}
+        >
+          允许执行
+        </button>
       </footer>
     </dialog>
   );

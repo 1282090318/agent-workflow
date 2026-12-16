@@ -71,15 +71,26 @@ export default function PromptDetails({ item }: { item: Interaction }) {
         <strong>{reasons[code] || (code ? '模型服务返回错误' : '模型响应中断')}</strong>
         <small>{[data.role, data.model, code].filter(Boolean).map(String).join(' · ')}</small>
         {data.output != null && <small>请求输出额度 {String(data.output)} Token</small>}
-        {usage && <small>已上报输入 {String(usage.input ?? '未知')} · 输出 {String(usage.output ?? '未知')} Token</small>}
+        {usage && (
+          <small>
+            已上报输入 {String(usage.input ?? '未知')} · 输出 {String(usage.output ?? '未知')} Token
+          </small>
+        )}
         {data.maxOutput != null && <small>可重试额度 1–{String(data.maxOutput)} Token</small>}
-        {!!data.fragment && <details><summary>中断前正文</summary><pre>{String(data.fragment)}</pre></details>}
+        <p>重新请求会从完整检查点开始，可能产生新的 Token 用量。中断片段只供查阅。</p>
+        {!!data.fragment && (
+          <details>
+            <summary>中断前正文</summary>
+            <pre>{String(data.fragment)}</pre>
+          </details>
+        )}
       </div>
     );
   }
   if (item.kind === 'plan' && data.plan)
     return (
       <>
+        <strong>任务计划 v{String((data.plan as Plan).version)}</strong>
         <Changes plan={data.plan as Plan} previous={data.previous as Plan | undefined} />
         <small>
           基线 <code>{String(data.base)}</code>

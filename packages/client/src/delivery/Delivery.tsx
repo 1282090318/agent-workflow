@@ -1,4 +1,6 @@
+import CopyButton from '../primitives/CopyButton';
 import { useState } from 'react';
+import { ReviewedFiles } from './ReviewedFiles';
 import type { Snapshot, Values } from '@weave/core/public';
 import { request, toText } from '../api/index';
 import type { targets } from './Specifications';
@@ -47,7 +49,14 @@ export function Delivery({
   online,
   refresh,
   inspect,
-}: { inspect: (ref: string) => void; v: Snapshot; online: boolean; refresh: () => void } & Transfer) {
+  revision,
+}: {
+  revision: number;
+  inspect: (ref: string) => void;
+  v: Snapshot;
+  online: boolean;
+  refresh: () => void;
+} & Transfer) {
   const [busy, wait] = useState(false),
     [error, problem] = useState('');
   async function act(id: string, expectedVersion: number, action: string) {
@@ -68,38 +77,41 @@ export function Delivery({
   return (
     <>
       {d?.sha && d.review?.candidate === d.sha && d.review.passed && Array.isArray(d.review.checks) && (
-        <article className="stack outcome">
-          <h2>独立审查通过</h2>
-          <p>
-            设计 v{String(d.review.design?.version)} · 返工 {Number(d.repairs)} 次
-          </p>
-          <code>{String(d.branch)}</code>
-          <div className="row">
-            <code>{String(d.sha)}</code>
-            <button onClick={() => navigator.clipboard.writeText(d.sha)}>复制提交</button>
-          </div>
-          <MarkdownText text={String(d.summary)} />
-          <h3>验收证据</h3>
-          {d.review.checks.map((c) => (
-            <details key={c.criterion}>
-              <summary>
-                {String(c.criterion)} · {c.passed ? '通过' : '未通过'} · {String(c.summary)}
-              </summary>
-              {c.evidenceRefs.map((ref, i) => (
-                <button key={ref} onClick={() => inspect(ref)}>
-                  查看证据 {i + 1}
-                </button>
-              ))}
-            </details>
-          ))}
-          {!!d.review.issues?.length && <pre>{toText(d.review.issues)}</pre>}
-          {!!d.retained?.length && (
-            <>
-              <h3>保留的工作树</h3>
-              <pre>{toText(d.retained)}</pre>
-            </>
-          )}
-        </article>
+        <>
+          <ReviewedFiles key={d.sha} id={v.id} sha={d.sha} online={online} revision={revision} />
+          <article className="stack outcome">
+            <h2>独立审查通过</h2>
+            <p>
+              设计 v{String(d.review.design?.version)} · 返工 {Number(d.repairs)} 次
+            </p>
+            <code>{String(d.branch)}</code>
+            <div className="row">
+              <code>{String(d.sha)}</code>
+              <CopyButton label="复制提交" value={d.sha} />
+            </div>
+            <MarkdownText text={String(d.summary)} />
+            <h3>验收证据</h3>
+            {d.review.checks.map((c) => (
+              <details key={c.criterion}>
+                <summary>
+                  {String(c.criterion)} · {c.passed ? '通过' : '未通过'} · {String(c.summary)}
+                </summary>
+                {c.evidenceRefs.map((ref, i) => (
+                  <button key={ref} onClick={() => inspect(ref)}>
+                    查看证据 {i + 1}
+                  </button>
+                ))}
+              </details>
+            ))}
+            {!!d.review.issues?.length && <pre>{toText(d.review.issues)}</pre>}
+            {!!d.retained?.length && (
+              <>
+                <h3>保留的工作树</h3>
+                <pre>{toText(d.retained)}</pre>
+              </>
+            )}
+          </article>
+        </>
       )}
       {papers.map((p) => (
         <article className="outcome stack" key={p.id}>

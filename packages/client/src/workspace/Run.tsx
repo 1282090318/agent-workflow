@@ -1,16 +1,11 @@
-import { useEffect, useRef, useState } from 'react';
-import type {
-  Answer,
-  Interaction,
-  Snapshot,
-  ShellPolicy,
-  PublicFrame,
-  Trace,
-  Values,
-  Workflow,
-} from '@weave/core/public';
-import { api, prefix, request, status, toText, type NodeCatalog } from '../api/index';
+import Icon from '../primitives/Icon';
+import CopyButton from '../primitives/CopyButton';
+import { useEffect, useState } from 'react';
+import { useRunSnapshot } from './useRunSnapshot';
+import type { Answer, PublicFrame, ShellPolicy, Values, Workflow } from '@weave/core/public';
+import { request, status, toText, type NodeCatalog } from '../api/index';
 import Canvas, { layerLayout } from '../workflow/Canvas';
+import { nodeTitle } from '../workflow/graph';
 import { Delivery, type Transfer } from '../delivery/Delivery';
 import { ShellApproval } from '../approval/ShellApproval';
 import { Todo, responses } from '../approval/Todo';
@@ -52,24 +47,53 @@ export default function Run({
       return next;
     });
   }
-  const [view, set] = useState<Snapshot>(),
-    [online, connect] = useState(false),
-    [error, problem] = useState(''),
+  const { view, online, notice, notify, live, deliveryRevision, refresh, loadingError } = useRunSnapshot(
+    id,
+    changed,
+  );
+  const [error, problem] = useState(''),
     [busy, pending] = useState(false);
   const [tab, selectTab] = useState('执行画布'),
     [report, setReport] = useState<{ node: string; invocation?: string; evidence?: string }>(),
     [selected, select] = useState<string>(),
     [level, go] = useState<string>(),
     [todo, pick] = useState<string>();
-  const [notice, notify] = useState(''),
-    [refreshToken, bump] = useState(0);
   const open = (node?: string, invocation?: string) =>
     setReport(node === undefined ? undefined : { node, invocation });
-  const [live, stream] = useState<Record<string, string>>({});
   const [started, init] = useState(false);
+  const discussionAvailable =
+    view &&
+    (view.discussion.length > 0 ||
+      view.workflow.graph.nodes.some((n) =>
+        types.nodes.some(
+          (t) => t.name === n.config.name && (t.outputs.requirement || t.outputs.discussion),
+        ),
+      ));
+  const deliveryAvailable =
+    view &&
+    (view.delivery ||
+      view.specifications.length ||
+      view.output ||
+      view.cleanup?.length ||
+      view.artifacts.length ||
+      view.operations.some((o) => o.status === 'unknown'));
+  const tabs = [
+    ...(discussionAvailable ? ['讨论'] : []),
+    '执行画布',
+    '调用轨迹',
+    ...(deliveryAvailable ? ['交付'] : []),
+  ];
+  const activeTab = tabs.includes(tab) ? tab : '执行画布';
   useEffect(() => {
     if (started || !view) return;
-    const saved = history.state?.weave;
+    let saved = history.state?.weave;
+    if (saved?.id !== id) {
+      try {
+        saved = JSON.parse(sessionStorage.getItem('weave.run.' + id) ?? 'null');
+      } catch {
+        /* A new history entry can always fall back to the current snapshot. */
+      }
+    }
     if (saved?.id === id) {
       const frame = all(view.graph).find((f) => f.id === saved.frame);
       if (!frame) notify('原展开版本不可用，已返回根图。');
@@ -81,158 +105,27 @@ export default function Run({
           else notify('原节点调用已经结束，可在调用轨迹查看历史。');
         }
         if (saved.report) setReport(saved.report);
-        selectTab(saved.tab);
+        if (tabs.includes(saved.tab)) selectTab(saved.tab);
+        else notify('原页面已经不可用，已返回执行画布。');
       }
     } else if (view.status === 'completed' && (view.delivery || view.specifications.length))
       selectTab('交付');
-    else if (
-      view.discussion.length ||
-      view.workflow.graph.nodes.some((n) =>
-        types.nodes.some(
-          (t) => t.name === n.config.name && (t.outputs.requirement || t.outputs.discussion),
-        ),
-      )
-    )
-      selectTab('讨论');
+    else if (discussionAvailable) selectTab('讨论');
     init(true);
   }, [view, started]);
   useEffect(() => {
     if (!started || !view || location.hash !== '#run/' + id) return;
     const frame = all(view.graph).find((f) => f.id === level) ?? view.graph;
     const node = frame.slots.find((s) => s.node === selected)?.id;
-    history.replaceState({ ...history.state, weave: { id, frame: frame.id, node, tab, report } }, '');
-  }, [started, view, level, selected, tab, report, id]);
-  const refresh = () => bump((v) => v + 1);
-  useEffect(() => {
-    let source: EventSource | undefined,
-      removed = false,
-      retry = 0,
-      timer = 0;
-    async function load() {
-      try {
-        const snap = await api.snapshot(id);
-        if (removed) return;
-        set((old) => (old && old.version > snap.version ? old : snap));
-        if (source?.readyState === EventSource.OPEN) connect(true);
-        changed();
-        if (!source) {
-          let last = snap.lastEventSeq;
-          source = new EventSource(prefix + 'runs/' + id + '/events?after=' + last);
-          source.addEventListener('artifact.changed', () => void load());
-          source.addEventListener('stream.delta', (e) => {
-            const { invocationId, payload } = JSON.parse((e as MessageEvent).data).payload;
-            if (payload.type === 'text' && payload.text)
-              stream((old) => ({
-                ...old,
-                [invocationId]: ((old[invocationId] ?? '') + payload.text).slice(-4096),
-              }));
-          });
-          source.addEventListener('workspace.policy', () => void load());
-          source.onopen = () => {
-            connect(true);
-            problem('');
-          };
-          source.onerror = () => {
-            if (removed) return;
-            notify('实时预览可能有缺口，请以调用报告为准。');
-            connect(false);
-            source?.close();
-            source = undefined;
-            retry = window.setTimeout(load, 1200);
-          };
-          const event = (e: MessageEvent) => {
-            if (e.type === 'stream.gap') {
-              notify('部分实时内容未能显示，请以最终报告为准。');
-              return;
-            }
-            if (e.type === 'snapshot.required') {
-              source?.close();
-              source = undefined;
-              void load();
-              return;
-            }
-            const seq = Number(e.lastEventId);
-            if (seq <= last) return;
-            last = seq;
-            if (!timer)
-              timer = window.setTimeout(() => {
-                timer = 0;
-                void load();
-              }, 80);
-          };
-          for (const name of [
-            'snapshot.required',
-            'stream.gap',
-            'run.updated',
-            'agent.created',
-            'agent.injection',
-            'node.ready',
-            'node.completed',
-            'node.waiting',
-            'node.running',
-            'node.failed',
-            'node.checkpoint',
-            'node.claimed',
-            'node.expanded',
-            'run.completed',
-            'run.waiting',
-            'run.running',
-            'run.pausing',
-            'run.paused',
-            'run.cancelling',
-            'run.cancelled',
-            'run.failed',
-            'run.blocked',
-            'interaction.answered',
-            'interaction.draft',
-            'tool.checkpoint',
-            'operation.intent',
-            'operation.reconciled',
-            'artifact.exported',
-            'artifact.failed',
-            'module.progress',
-            'discussion.spoken',
-            'requirements.proposed',
-            'requirements.reviewed',
-            'requirements.decision',
-            'document.published',
-            'integration.completed',
-            'execution.reviewed',
-            'execution.repair',
-            'plan.approved',
-            'plan.revised',
-            'plan.amendment',
-            'plan.repair',
-            'git.cleanup',
-            'git.resolved',
-            'operation.confirmed',
-            'node.blocked',
-            'node.paused',
-            'node.cancelled',
-            'node.skipped',
-            'subgraph.completed',
-          ])
-            source.addEventListener(name, event as EventListener);
-        }
-      } catch (e) {
-        if (!removed) {
-          source?.close();
-          source = undefined;
-          if (!view) problem((e as Error).message);
-          connect(false);
-          retry = window.setTimeout(load, 3000);
-        }
-      }
+    const position = { id, frame: frame.id, node, tab: activeTab };
+    history.replaceState({ ...history.state, weave: { ...position, report } }, '');
+    try {
+      sessionStorage.setItem('weave.run.' + id, JSON.stringify(position));
+    } catch {
+      /* Same-entry navigation still works without browser storage. */
     }
-    void load();
-    return () => {
-      removed = true;
-      source?.close();
-      clearTimeout(retry);
-      clearTimeout(timer);
-    };
-  }, [id, refreshToken]);
-  if (!view) return <p className="notice">{error || '正在读取运行…'}</p>;
+  }, [started, view, level, selected, tab, report, id]);
+  if (!view) return <p className="notice">{loadingError || '正在读取运行…'}</p>;
   const v = view;
   const frames = all(v.graph),
     f = frames.find((f) => f.id === level) ?? v.graph;
@@ -240,6 +133,32 @@ export default function Run({
     .flatMap((parent) => parent.slots)
     .find((s) => s.past?.some((p) => p.id === f.id))?.version;
   const slot = f.slots.find((s) => s.node === selected);
+  function enter(frame?: string) {
+    if (!frame) return;
+    go(frame);
+    select(undefined);
+  }
+  function locate(invocation: string) {
+    for (const frame of frames) {
+      const node = frame.slots.find((s) => s.id === invocation);
+      if (node) {
+        go(frame.id);
+        select(node.node);
+        selectTab('执行画布');
+        return;
+      }
+    }
+    notify('原调用已经结束，已打开当次报告。');
+    open(invocation);
+  }
+  function label(frame: PublicFrame, id: string) {
+    const node = frame.graph.nodes.find((n) => n.id === id);
+    return node ? nodeTitle(node, types) : id;
+  }
+  const active = frames.flatMap((frame) =>
+    frame.slots.filter((s) => ['running', 'waiting'].includes(s.status)).map((s) => label(frame, s.node)),
+  );
+  const phase = active.length ? active.join('、') : v.workflow.name;
   const waiting = v.interactions.filter((x) => x.status === 'Pending');
   const shellQueue = waiting.filter((x) => x.kind === 'shell_approval');
   const shellRequest = shellQueue[0];
@@ -264,22 +183,6 @@ export default function Run({
       (!x.answer || responses(x, x.answer) !== responses(x, edits[x.id])),
   );
   const current = todoItems.find((x) => x.id === todo);
-  const tabs = [
-    ...(v.discussion.length ||
-    v.workflow.graph.nodes.some((n) =>
-      types.nodes.some((t) => t.name === n.config.name && (t.outputs.requirement || t.outputs.discussion)),
-    )
-      ? ['讨论']
-      : []),
-    '执行画布',
-    '调用轨迹',
-    ...(v.output ||
-    v.cleanup?.length ||
-    v.artifacts.length ||
-    v.operations.some((o) => o.status === 'unknown')
-      ? ['交付']
-      : []),
-  ];
   async function action(name: string) {
     if (
       (name === 'delete' || name === 'cancel') &&
@@ -309,35 +212,36 @@ export default function Run({
     <div className="run-shell">
       <div className="toolbar">
         <span className={'state ' + v.status} role="status">
+          <Icon name="circle-fill" size={8} />
           {online ? status(v.status) : '正在重新连接'}
-          {v.usage && (
-            <small title={v.usage.incomplete ? '部分请求没有上报完整用量' : undefined}>
-              {' · '}输入 {v.usage.input.toLocaleString()} · 输出 {v.usage.output.toLocaleString()}
-              {' · '}缓存 {v.usage.cachedInput.toLocaleString()}{v.usage.cacheUnknown ? '（部分未知）' : ''}
-              {v.usage.context && ' · 最近上下文估算 ' + Math.round(v.usage.context.occupancy * 100) + '%'}
-            </small>
-          )}
         </span>
-        {v.actions.map((name) => (
-          <button
-            className={['cancel', 'delete'].includes(name) ? 'danger' : ''}
-            key={name}
-            disabled={!online || busy}
-            onClick={() => action(name)}
-          >
-            {actions[name]}
-          </button>
-        ))}
+        <span className="run-phase" title={phase}>
+          {phase}
+        </span>
+        {v.actions
+          .filter((name) => !['cancel', 'delete'].includes(name))
+          .map((name) => (
+            <button key={name} disabled={!online || busy} onClick={() => action(name)}>
+              {actions[name]}
+            </button>
+          ))}
         {v.shell && (
-          <label className="row">
+          <label className="row run-policy">
             Shell · {{ ask: '每次询问', allow: '免审批', deny: '禁止执行' }[v.shell.effective]}
-            <select aria-label="本次运行 Shell 权限" value={v.shell.override}
-              disabled={!online || busy || v.actions.every((name) => ['delete', 'rerun'].includes(name))}
-              onChange={(event) => setShellPolicy(event.target.value as ShellPolicy)}>
-              <option value="workspace">沿用工作区设置</option>
-              <option value="ask">每次询问</option>
-              <option value="allow" disabled={v.shell.effective === 'deny'}>本次运行免审批</option>
-            </select>
+            {v.actions.some((name) => !['delete', 'rerun'].includes(name)) && (
+              <select
+                aria-label="本次运行 Shell 权限"
+                value={v.shell.override}
+                disabled={!online || busy}
+                onChange={(event) => setShellPolicy(event.target.value as ShellPolicy)}
+              >
+                <option value="workspace">沿用工作区设置</option>
+                <option value="ask">每次询问</option>
+                <option value="allow" disabled={v.shell.effective === 'deny'}>
+                  本次运行免审批
+                </option>
+              </select>
+            )}
           </label>
         )}
         {shellRequest && (
@@ -345,19 +249,56 @@ export default function Run({
             {shellQueue.length} 条 Shell 审批
           </button>
         )}
-        <button onClick={() => copy(v.workflow)}>另存为模板</button>
         {!!todoItems.length && (
           <button className="pending" onClick={() => pick(current ? undefined : todoItems[0].id)}>
             {todoItems.length} 待处理
           </button>
         )}
+        <details
+          className="run-options"
+          onKeyDown={(e) => {
+            if (e.key === 'Escape') {
+              e.currentTarget.open = false;
+              e.currentTarget.querySelector('summary')?.focus();
+            }
+          }}
+          onBlur={(e) => {
+            if (!e.currentTarget.contains(e.relatedTarget)) e.currentTarget.open = false;
+          }}
+        >
+          <summary aria-label="更多运行操作">
+            <Icon name="three-dots" size={18} />
+          </summary>
+          <div
+            className="stack"
+            onClick={(e) => {
+              e.currentTarget.closest('details')!.open = false;
+            }}
+          >
+            <button onClick={() => copy(v.workflow)}>另存为模板</button>
+            {v.actions
+              .filter((name) => ['cancel', 'delete'].includes(name))
+              .map((name) => (
+                <button
+                  className="danger"
+                  key={name}
+                  disabled={!online || busy}
+                  onClick={() => action(name)}
+                >
+                  {actions[name]}
+                </button>
+              ))}
+          </div>
+        </details>
       </div>
       <div
         className="tab-list"
         role="tablist"
         onKeyDown={(e) => {
           if (!['ArrowLeft', 'ArrowRight'].includes(e.key)) return;
-          const pos = (tabs.indexOf(tab) + (e.key === 'ArrowRight' ? 1 : -1) + tabs.length) % tabs.length;
+          e.preventDefault();
+          const pos =
+            (tabs.indexOf(activeTab) + (e.key === 'ArrowRight' ? 1 : -1) + tabs.length) % tabs.length;
           selectTab(tabs[pos]);
           (e.currentTarget.children[pos] as HTMLElement).focus();
         }}
@@ -365,8 +306,9 @@ export default function Run({
         {tabs.map((name) => (
           <button
             role="tab"
-            aria-selected={tab === name}
-            className={'tab ' + (name === tab ? 'is-active' : '')}
+            tabIndex={activeTab === name ? 0 : -1}
+            aria-selected={activeTab === name}
+            className={'tab ' + (name === activeTab ? 'is-active' : '')}
             key={name}
             onClick={() => selectTab(name)}
           >
@@ -377,6 +319,15 @@ export default function Run({
       {(v.reason || error || notice) && (
         <p role="alert" className="notice">
           {error || v.reason || notice}
+          {(error || (!v.reason && notice)) && (
+            <button
+              className="quiet"
+              aria-label="关闭通知"
+              onClick={() => (error ? problem('') : notify(''))}
+            >
+              <Icon name="x-lg" size={12} />
+            </button>
+          )}
         </p>
       )}
       {!!conflicts.length && (
@@ -394,26 +345,17 @@ export default function Run({
               )}
               <h4>本窗口未提交的内容</h4>
               <pre>{responses(q, edits[q.id])}</pre>
-              <button onClick={() => navigator.clipboard.writeText(responses(q, edits[q.id]))}>
-                复制我的内容
-              </button>
+              <CopyButton label="复制我的内容" value={() => responses(q, edits[q.id])} />
               <button onClick={() => edit(q.id)}>关闭提示</button>
             </details>
           ))}
         </section>
       )}
       {v.interactions.some((x) => x.status === 'Answered') && <small className="notice">已答待消费</small>}
-      {tab === '执行画布' && (
+      {activeTab === '执行画布' && (
         <>
           {frames.length > 1 && (
-            <select
-              aria-label="展开版本"
-              value={f.id}
-              onChange={(e) => {
-                go(e.target.value);
-                select(undefined);
-              }}
-            >
+            <select aria-label="展开版本" value={f.id} onChange={(e) => enter(e.target.value)}>
               {frames.map((f, i) => (
                 <option key={f.id} value={f.id}>
                   {i
@@ -438,28 +380,23 @@ export default function Run({
             types={types}
             selected={selected}
             onSelect={select}
+            onEnter={(node) => enter(f.slots.find((s) => s.node === node)?.child?.id)}
             layout={layerLayout(v.workflow.layout, layerPath(v.graph, f.id) ?? [])}
           >
             {slot && (
               <div className="stack">
                 <div className="row">
-                  <h3>{f.graph.nodes.find((n) => n.id === slot.node)?.label ?? slot.node}</h3>
+                  <h3>{label(f, slot.node)}</h3>
                   <button onClick={() => select(undefined)}>关闭</button>
                 </div>
+                <small>
+                  节点 <code>{slot.node}</code>
+                </small>
                 <b>
                   {status(slot.status)} · 第 {slot.round} 轮
                 </b>
                 {slot.reason && <p>{slot.reason}</p>}
-                {slot.child && (
-                  <button
-                    onClick={() => {
-                      go(slot.child?.id);
-                      select(undefined);
-                    }}
-                  >
-                    展开子图
-                  </button>
-                )}
+                {slot.child && <button onClick={() => enter(slot.child?.id)}>展开子图</button>}
                 <button onClick={() => open(slot.id)}>读取报告</button>
                 <h4>输入</h4>
                 <pre>{toText(slot.input ?? {})}</pre>
@@ -470,13 +407,13 @@ export default function Run({
           </Canvas>
         </>
       )}
-      {tab === '调用轨迹' && (
+      {activeTab === '调用轨迹' && (
         <section className="page stack">
           <h2>节点调用</h2>
           {v.status === 'running' &&
             Object.entries(live)
               .slice(-4)
-              .map(([key, text]) => (
+              .map(([key, { text }]) => (
                 <details key={key}>
                   <summary>实时正文片段 · {key.slice(0, 8)}</summary>
                   <pre>{text}</pre>
@@ -486,22 +423,29 @@ export default function Run({
           {frames.flatMap((f) =>
             [...f.history, ...f.slots].map((s) => (
               <button key={s.id} className="resource-row" onClick={() => open(s.id)}>
-                {s.node} · {status(s.status)}
+                {label(f, s.node)} · 第 {s.round} 轮 · {status(s.status)}
                 <small>{s.id}</small>
               </button>
             )),
           )}
         </section>
       )}
-      {tab === '讨论' && (
-        <section className="page discussion">
-          <Discussion entries={v.discussion} open={open} />
-        </section>
+      {activeTab === '讨论' && (
+        <Discussion
+          id={id}
+          entries={v.discussion}
+          open={open}
+          locate={locate}
+          phase={phase}
+          live={live}
+          running={v.status === 'running' && online}
+        />
       )}
-      {tab === '交付' && (
+      {activeTab === '交付' && (
         <section className="page stack">
-          <h2>运行结果</h2>
+          {!v.delivery && <h2>运行结果</h2>}
           <Delivery
+            revision={deliveryRevision}
             inspect={(evidence) => setReport({ node: '', evidence })}
             v={v}
             online={online}
@@ -554,6 +498,24 @@ export default function Run({
             ))}
         </section>
       )}
+      {v.usage && (
+        <footer className="run-usage" aria-label="运行用量">
+          <span>
+            输入 {v.usage.input.toLocaleString()} · 输出 {v.usage.output.toLocaleString()} Token
+            {v.usage.incomplete && '（部分未知）'}
+          </span>
+          <span>
+            缓存命中 {v.usage.cachedInput.toLocaleString()}
+            {v.usage.cacheUnknown && '（部分未知）'}
+          </span>
+          {v.usage.context && (
+            <span>
+              最近上下文估算 {v.usage.context.value.toLocaleString()} /{' '}
+              {v.usage.context.window.toLocaleString()}（{(v.usage.context.occupancy * 100).toFixed(1)}%）
+            </span>
+          )}
+        </footer>
+      )}
       <div className="sr-only" aria-live="polite">
         {todoItems.length} 项待办 · {status(v.status)}
       </div>
@@ -596,9 +558,15 @@ export default function Run({
         />
       )}
       {shellRequest && shellRequest.id !== dismissedShell && (
-        <ShellApproval key={shellRequest.id} item={shellRequest} queued={shellQueue.length}
-          online={online} forbidden={v.shell?.effective === 'deny'}
-          dismiss={() => dismissShell(shellRequest.id)} refresh={refresh} />
+        <ShellApproval
+          key={shellRequest.id}
+          item={shellRequest}
+          queued={shellQueue.length}
+          online={online}
+          forbidden={v.shell?.effective === 'deny'}
+          dismiss={() => dismissShell(shellRequest.id)}
+          refresh={refresh}
+        />
       )}
     </div>
   );
