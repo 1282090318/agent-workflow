@@ -56,6 +56,7 @@ export class Service {
   private pending = new Set<string>();
   private active = new Map<string, Promise<void>>();
   private stopping = false;
+  private broken = new WeakSet<Job>();
   private shutdown = new AbortController();
   constructor(private options: Options = {}) {
     this.db = new Database(options.filename);
@@ -80,6 +81,7 @@ export class Service {
     return redactor(this.library.secrets());
   }
   private persist(job: Job, event: string, slot?: Slot) {
+    if (this.broken.has(job)) throw Error('CHECKPOINT_FAILED');
     const { run } = job;
     if (slot?.reason === 'feedback_limit' && slot.status === 'waiting' && !job.interactions[slot.id]) {
       this.live
@@ -155,6 +157,7 @@ export class Service {
       stopping: () => this.stopping,
       afterCommit: (fn) => this.db.afterCommit(fn),
       store: { save: (_, event, s) => this.persist(job, event, s) },
+      onCheckpointFailure: () => this.broken.add(job),
       onEnd: async () => {
         job.cleanup = await rt.close(true);
       },
@@ -178,7 +181,6 @@ export class Service {
     return row.snapshot;
   }
   recover() {
-    this.documents.recover();
     const rows = this.db.runs<Summary>();
     for (const { id } of rows) {
       const j = this.load(id);
@@ -186,6 +188,7 @@ export class Service {
         if (op.status === 'unknown' && op.kind === 'files')
           this.config.locks.hold(op.intent.paths as string[]);
     }
+    this.documents.recover();
     for (const row of rows) {
       if (terminal(row.status)) continue;
       try {
@@ -314,7 +317,9 @@ export class Service {
               if (q.status === 'Answered' && engine.wake(job.run, q.id)) this.schedule(id);
           }
         })
-        .catch((error) => {
+        .catch(async (error) => {
+          this.broken.add(job);
+          await current.rt.close(false);
           this.options.log?.('scheduler.error', { run: id, code: String((error as Error).message) });
           this.live.delete(id);
         })

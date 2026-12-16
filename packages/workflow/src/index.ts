@@ -138,6 +138,7 @@ type Options = {
   feedbackLimit?: number;
   records?: Record<string, (v: unknown) => boolean>;
   onEnd?: (run: Run) => Promise<void>;
+  onCheckpointFailure?: (cause: Error) => void;
 };
 function dependencies(f: Frame, s: Slot) {
   if (s.input || s.feedback) return s.input ?? s.feedback;
@@ -253,7 +254,14 @@ export function createWorkflow(opts: Options) {
     s.child = frame(result.graph, result.input, result.limit);
     s.status = 'expanded';
   }
-  async function perform(run: Run, f: Frame, n: Node, s: Slot, signal: AbortSignal) {
+  async function perform(
+    run: Run,
+    f: Frame,
+    n: Node,
+    s: Slot,
+    signal: AbortSignal,
+    checkpoint: typeof save,
+  ) {
     const ctx: Execution = {
       run,
       frame: f,
@@ -261,7 +269,7 @@ export function createWorkflow(opts: Options) {
       node: n,
       input: s.input!,
       signal,
-      save: (e = 'node.checkpoint') => save(run, e, s),
+      save: (e = 'node.checkpoint') => checkpoint(run, e, s),
       paused: () =>
         !!opts.stopping?.() ||
         run.status === 'pausing' ||
@@ -277,7 +285,7 @@ export function createWorkflow(opts: Options) {
         s.status = 'waiting';
         s.waits = result.waits;
         s.reason = result.reason;
-      } else if (result.status === 'cancelled') command(run, 'cancel');
+      } else if (result.status === 'cancelled') control(run, 'cancel', checkpoint);
       else if (result.status === 'paused') s.status = 'paused';
       else if (result.status === 'drain') {
         if (
@@ -295,16 +303,30 @@ export function createWorkflow(opts: Options) {
       if (signal.aborted) s.status = 'cancelled';
       else fail(run, f, s, (error as Error).message);
     }
-    save(run, 'node.' + s.status, s);
+    checkpoint(run, 'node.' + s.status, s);
   }
   async function drain(run: Run) {
     const controller = new AbortController();
     controllers.set(run.id, controller);
     const active = new Map<string, Promise<void>>();
+    let fault: Error | undefined;
+    // Stop every branch of this drain before another checkpoint can publish the failed mutation.
+    function checkpoint(run: Run, event: string, slot?: Slot) {
+      if (fault) throw fault;
+      try {
+        save(run, event, slot);
+      } catch (cause) {
+        fault = cause instanceof Error ? cause : new Error('CHECKPOINT_FAILED', { cause });
+        controller.abort(fault);
+        opts.onCheckpointFailure?.(fault);
+        throw fault;
+      }
+    }
     function schedule(f: Frame): boolean {
       let changed = false;
       if (f.status !== 'running') return false;
       for (const n of f.graph.nodes) {
+        if (fault) throw fault;
         if (run.status !== 'running' || run.root.status !== 'running' || f.status !== 'running') break;
         const s = f.slots[n.id];
         if (f.draining && !f.draining.includes(n.id)) continue;
@@ -315,7 +337,7 @@ export function createWorkflow(opts: Options) {
             if (n.type === 'subgraph') {
               if (s.child.status === 'completed') publish(run, f, n, s, s.child.output!);
               else fail(run, f, s, s.child.reason ?? 'CHILD_FAILED', s.child.status === 'blocked');
-              save(run, 'subgraph.' + s.status, s);
+              checkpoint(run, 'subgraph.' + s.status, s);
               changed = true;
               continue;
             }
@@ -332,7 +354,7 @@ export function createWorkflow(opts: Options) {
           changed = true;
           if (input === null) {
             s.status = 'skipped';
-            save(run, 'node.skipped', s);
+            checkpoint(run, 'node.skipped', s);
             continue;
           }
           checkValues(shape(n, handlers).inputs, input, false, records);
@@ -354,17 +376,23 @@ export function createWorkflow(opts: Options) {
               break;
             default: {
               s.status = 'running';
-              save(run, 'node.claimed', s);
-              const work = perform(run, f, n, s, controller.signal).finally(() => active.delete(s.id));
+              checkpoint(run, 'node.claimed', s);
+              const work = perform(run, f, n, s, controller.signal, checkpoint)
+                .catch((e) => {
+                  fault ??= e;
+                  controller.abort(fault);
+                })
+                .finally(() => active.delete(s.id));
               active.set(s.id, work);
               continue;
             }
           }
         } catch (e) {
+          if (fault) throw fault;
           fail(run, f, s, (e as Error).message);
           changed = true;
         }
-        save(run, 'node.' + s.status, s);
+        checkpoint(run, 'node.' + s.status, s);
       }
       if (f.status === 'running' && f.draining && f.draining.every((id) => terminal(f.slots[id].status))) {
         delete f.draining;
@@ -388,6 +416,7 @@ export function createWorkflow(opts: Options) {
     }
     try {
       while (true) {
+        if (fault) throw fault;
         while (
           !opts.stopping?.() &&
           run.status === 'running' &&
@@ -398,7 +427,7 @@ export function createWorkflow(opts: Options) {
         await Promise.race(active.values());
       }
       if (opts.stopping?.() && run.status === 'running' && run.root.status === 'running') {
-        save(run, 'run.suspended');
+        checkpoint(run, 'run.suspended');
         return run;
       }
       if (run.status === 'cancelling') {
@@ -419,8 +448,12 @@ export function createWorkflow(opts: Options) {
         run.reason = 'NO_PROGRESS';
       }
       if (terminal(run.status)) await opts.onEnd?.(run);
-      save(run, 'run.' + run.status);
+      checkpoint(run, 'run.' + run.status);
       return run;
+    } catch (error) {
+      controller.abort(error);
+      await Promise.allSettled(active.values());
+      throw fault ?? error;
     } finally {
       controllers.delete(run.id);
     }
@@ -455,7 +488,7 @@ export function createWorkflow(opts: Options) {
         }
     return false;
   }
-  function command(run: Run, action: 'pause' | 'resume' | 'cancel') {
+  function control(run: Run, action: 'pause' | 'resume' | 'cancel', persist: typeof save) {
     if (terminal(run.status) || run.status === 'cancelling') throw Error('INVALID_STATE');
     if (action === 'resume') {
       if (run.status !== 'paused') throw Error('NOT_PAUSED');
@@ -471,14 +504,16 @@ export function createWorkflow(opts: Options) {
       if (opts.afterCommit) opts.afterCommit(() => controller?.abort());
       else controller?.abort();
     }
-    save(run, 'run.' + run.status);
+    persist(run, 'run.' + run.status);
   }
   return {
     create,
     restore,
     pump,
     wake,
-    command,
+    command(run: Run, action: 'pause' | 'resume' | 'cancel') {
+      control(run, action, save);
+    },
     async start(graph: Graph, input: Values) {
       const run = create(graph, input);
       save(run, 'run.created');

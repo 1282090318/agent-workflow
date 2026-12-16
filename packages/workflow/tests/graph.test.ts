@@ -188,3 +188,42 @@ test('取消传给活动处理器，迟到答案不能推进', async () => {
   assert.equal(run.status, 'cancelled');
   assert.equal(engine.wake(run, 'answer'), false);
 });
+
+test('单次检查点写入失败中断同根并发分支并等待退出，恢复时重读最后提交', async () => {
+  const store = memoryStore();
+  let once = true,
+    stopped = false;
+  const engine = createWorkflow({
+    store: {
+      save(run, event) {
+        if (event === 'uncommitted' && once) {
+          once = false;
+          throw Error('STORE_OFFLINE');
+        }
+        store.save(run);
+      },
+    },
+    handlers: handler(async ({ node, signal, save, slot, input }) => {
+      if (node.id === 'save') {
+        await new Promise((r) => setImmediate(r));
+        slot.state.bad = true;
+        save('uncommitted');
+      } else if (node.id === 'display') {
+        await new Promise((r) => signal.addEventListener('abort', r, { once: true }));
+        await new Promise((r) => setImmediate(r));
+        stopped = true;
+        save('late');
+      }
+      return { status: 'completed', output: input };
+    }),
+  });
+  const run = engine.create(base(), input);
+  await assert.rejects(engine.pump(run), /STORE_OFFLINE/);
+  assert.ok(stopped);
+  const snapshot = store.load(run.id)!;
+  assert.equal(snapshot.status, 'running');
+  assert.equal(snapshot.root.slots.save.state.bad, undefined);
+  assert.equal(snapshot.root.slots.display.status, 'running');
+  const restart = createWorkflow({ handlers: pass, store });
+  assert.equal((await restart.pump(restart.restore(snapshot))).status, 'completed');
+});
