@@ -2,9 +2,17 @@ import { useState } from 'react';
 import type { Edge, Graph } from '@weave/core/public';
 import type { NodeCatalog } from '../api/index';
 import { JsonField } from '../primitives/JsonField';
-import { checkEdge, ports } from './Canvas';
+import { checkEdge, ports } from './graph';
 
-export function LinkForm({ graph, types, add }: { graph: Graph; types: NodeCatalog; add: (edge: Edge) => void }) {
+export function LinkForm({
+  graph,
+  types,
+  add,
+}: {
+  graph: Graph;
+  types: NodeCatalog;
+  add: (edge: Edge) => void;
+}) {
   const [a, setA] = useState(''),
     [b, setB] = useState(''),
     [kind, setKind] = useState('data'),

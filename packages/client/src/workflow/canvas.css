@@ -38,15 +38,15 @@
   background: transparent;
 }
 .main .switch button[aria-pressed='true'] {
-  background: white;
+  background: var(--surface);
   color: var(--accent);
 }
 .flow {
   background: var(--paper);
 }
 .node-card {
-  background: #fff;
-  border: 1px solid #cdd8d7;
+  background: var(--surface);
+  border: 1px solid var(--line-strong);
   width: 252px;
   border-radius: 12px;
   padding: 12px;
@@ -81,7 +81,7 @@
 }
 .port-grid {
   display: grid;
-  grid-template-columns: 1fr 1fr;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
   gap: 12px;
   margin-top: 8px;
 }
@@ -100,11 +100,11 @@
   width: 10px;
   height: 10px;
   background: var(--accent);
-  border: 1px solid #fff;
+  border: 1px solid var(--surface);
 }
 .node-card .control-port {
   border-radius: 2px;
-  background: #666;
+  background: var(--muted);
 }
 .node-card .react-flow__handle-left {
   left: -12px;
@@ -155,4 +155,111 @@
   padding: 8px 0;
   border-bottom: 1px solid var(--line);
   overflow-wrap: anywhere;
+}
+.flow {
+  --canvas-dot: #d6e1df;
+  --port-json: #8059bf;
+  --port-number: #366fc2;
+  --port-record: #b34579;
+  --xy-controls-button-background-color: var(--surface);
+  --xy-controls-button-background-color-hover: var(--accent-soft);
+  --xy-controls-button-color: var(--ink-2);
+  --xy-controls-button-color-hover: var(--accent);
+  --xy-controls-button-border-color: var(--line);
+  --xy-minimap-background-color: var(--surface);
+  --xy-minimap-mask-background-color: color-mix(in srgb, var(--surface-fill) 75%, transparent);
+  --xy-minimap-mask-stroke-color: var(--accent);
+  --xy-selection-background-color: color-mix(in srgb, var(--accent) 10%, transparent);
+  --xy-selection-border: 1px solid var(--accent);
+}
+html[data-theme='dark'] .flow {
+  --canvas-dot: #3d514f;
+  --port-json: #b99be8;
+  --port-number: #7eb2ff;
+  --port-record: #f48fb8;
+}
+.flow .react-flow__controls,
+.flow .react-flow__minimap {
+  overflow: hidden;
+  border: 1px solid var(--line-strong);
+  border-radius: 10px;
+  box-shadow: var(--shadow-card);
+}
+.flow .react-flow__minimap {
+  margin-bottom: 26px;
+}
+.flow .react-flow__attribution {
+  background: var(--surface);
+  color: var(--muted);
+}
+.node-card .node-kind {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+  white-space: nowrap;
+  overflow: hidden;
+}
+.node-kind i {
+  color: var(--accent);
+  font-size: 14px;
+}
+.node-card header small {
+  flex: none;
+}
+.node-card strong {
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.node-card.running,
+.node-card.expanded {
+  border-color: var(--accent);
+  box-shadow: 0 0 0 3px var(--accent-soft);
+}
+.node-card.running > small,
+.node-card.expanded > small {
+  color: var(--accent);
+}
+.node-card.waiting,
+.node-card.blocked {
+  border-color: var(--amber);
+  background: linear-gradient(var(--amber-soft), var(--surface));
+}
+.node-card.failed {
+  border-color: var(--danger);
+}
+.node-card .react-flow__handle {
+  width: 12px;
+  height: 12px;
+}
+.node-card .port-grid {
+  border-top: 1px solid var(--line);
+  padding-top: 8px;
+}
+.port + .port {
+  margin-top: 6px;
+}
+.advanced summary {
+  cursor: pointer;
+  color: var(--accent);
+}
+.advanced[open] summary {
+  margin-bottom: 8px;
+}
+.connection.picked {
+  background: var(--accent-soft);
+}
+.connection small {
+  flex: 1;
+  min-width: 0;
+}
+.main .stack .palette {
+  text-align: left;
+  padding: 8px 10px;
+}
+@container (max-width: 820px) {
+  .flow .react-flow__minimap {
+    display: none;
+  }
 }

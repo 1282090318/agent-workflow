@@ -1,9 +1,24 @@
 import { useEffect, useRef, useState } from 'react';
 import type { Catalog, Workflow, Node, Edge, Graph, Resource, NodeType, Values } from '@weave/core/public';
-import { request, toText, type NodeCatalog } from '../api/index';
-import Canvas, { from, to, checkEdge, ports, layerLayout } from './Canvas';
+import { request, type NodeCatalog } from '../api/index';
+import Canvas, { type CanvasMemory } from './Canvas';
+import {
+  from,
+  to,
+  checkEdge,
+  layerLayout,
+  copyNodes,
+  pasteNodes,
+  removeNodes,
+  place,
+  subgraph,
+  titleFor,
+  type Selection,
+} from './graph';
+import { useEditorHistory } from './useEditorHistory';
 import { LinkForm } from './LinkForm';
 import { Properties } from './Properties';
+import Icon from '../primitives/Icon';
 
 export const blank = (): Graph => ({
   nodes: [
@@ -32,7 +47,7 @@ function newNode(t: NodeType, c: Catalog): Node {
               : type === 'start'
                 ? { outputs: { task: 'String' } }
                 : { inputs: { text: 'String' } };
-  return { id: type + '-' + crypto.randomUUID().slice(0, 6), type, label: t.title, config };
+  return { id: type + '-' + crypto.randomUUID().slice(0, 6), type, label: titleFor(t), config };
 }
 export default function Editor({
   initial,
@@ -45,9 +60,16 @@ export default function Editor({
   types: NodeCatalog;
   done: () => void;
 }) {
-  const [draft, set] = useState<Workflow>(() => structuredClone(initial.value));
-  const [selected, select] = useState<string>(),
-    [path, navigate] = useState<string[]>([]);
+  const { draft, commit, path, navigate, selection, select, travel, canUndo, canRedo } = useEditorHistory(
+    initial.value,
+  );
+  const selected = selection.at(-1);
+  const views = useRef(new Map<string, CanvasMemory>());
+  const clipboard = useRef<Selection>(undefined);
+  const pasteOffset = useRef(0);
+  const search = useRef<HTMLInputElement>(null);
+  const insertion = useRef<{ x: number; y: number }>(undefined);
+  const [edge, setEdge] = useState<number>();
   const [error, problem] = useState(''),
     [notice, info] = useState(''),
     [query, filter] = useState(''),
@@ -61,8 +83,7 @@ export default function Editor({
     window.addEventListener('beforeunload', guard);
     return () => window.removeEventListener('beforeunload', guard);
   }, [dirty]);
-  const nested = (w: Workflow) =>
-    path.reduce((g, id) => g.nodes.find((n) => n.id === id)!.config.graph as Graph, w.graph);
+  const nested = (w: Workflow) => subgraph(w, path);
   const g = nested(draft),
     node = g.nodes.find((n) => n.id === selected);
   const layoutKey = (id: string) => [...path, id].join('/');
@@ -85,13 +106,97 @@ export default function Editor({
     const next = structuredClone(draft);
     change(nested(next));
     set(next);
+  }
+  function reset() {
+    setEdge(undefined);
     problem('');
     info('');
+    insertion.current = undefined;
+  }
+  function set(next: Workflow) {
+    commit(next);
+    reset();
+  }
+  function chooseMany(ids: string[]) {
+    setEdge(undefined);
+    select(ids);
+    show(ids.length ? 'edit' : 'add');
+    insertion.current = undefined;
   }
   function choose(id?: string) {
-    select(id);
-    show(id ? 'edit' : 'add');
+    chooseMany(id ? [id] : []);
   }
+  function enter(id: string) {
+    navigate([...path, id]);
+    choose();
+    reset();
+  }
+  function addMenu(pos?: { x: number; y: number }) {
+    choose();
+    filter('');
+    insertion.current = pos;
+    requestAnimationFrame(() => search.current?.focus());
+  }
+  function restore(redo: boolean) {
+    const entry = travel(redo);
+    if (!entry) return;
+    show(entry.selection.length ? 'edit' : 'add');
+    reset();
+  }
+  function copy() {
+    clipboard.current = copyNodes(draft, path, selection, place(g, types, false));
+    pasteOffset.current = 0;
+  }
+  function paste() {
+    if (!clipboard.current) return;
+    const next = structuredClone(draft);
+    pasteOffset.current += 40;
+    chooseMany(pasteNodes(next, path, clipboard.current, pasteOffset.current));
+    set(next);
+  }
+  function remove() {
+    if (edge !== undefined) {
+      update((v) => v.edges.splice(edge, 1));
+      return;
+    }
+    if (!selection.length) return;
+    const affected = g.edges.filter((e) => selection.includes(from(e)) || selection.includes(to(e)));
+    if (
+      affected.length &&
+      !confirm('以下连线会被移除\n' + affected.map((e) => from(e) + ' → ' + to(e)).join('\n'))
+    )
+      return;
+    const next = structuredClone(draft);
+    removeNodes(next, path, selection);
+    set(next);
+    choose();
+  }
+  useEffect(() => {
+    function shortcut(event: KeyboardEvent) {
+      if (
+        busy ||
+        event.defaultPrevented ||
+        event.isComposing ||
+        event.altKey ||
+        (event.target as HTMLElement).closest('input,textarea,select,[contenteditable],dialog')
+      )
+        return;
+      const key = event.key.toLowerCase();
+      if (event.ctrlKey || event.metaKey) {
+        if (key === 'z' || key === 'y') restore(event.shiftKey || key === 'y');
+        else if (key === 'c' && selection.length && !window.getSelection()?.toString()) {
+          copy();
+          info('已复制 ' + selection.length + ' 个节点，可在当前工作流中粘贴');
+        } else if (key === 'v' && clipboard.current) paste();
+        else return;
+      } else if (key === 'delete' || key === 'backspace') remove();
+      else if (key === 'escape') choose();
+      else return;
+      event.preventDefault();
+    }
+    window.addEventListener('keydown', shortcut);
+    return () => window.removeEventListener('keydown', shortcut);
+  });
   function add(index: number, position?: { x: number; y: number }) {
     const n = newNode(types.nodes[index], catalog);
     const next = structuredClone(draft);
@@ -155,7 +260,23 @@ export default function Editor({
           value={draft.name}
           onChange={(e) => set({ ...draft, name: e.target.value })}
         />
-        <button onClick={() => show('add')}>添加节点</button>
+        <button
+          title="撤销（Ctrl / ⌘ + Z）"
+          aria-label="撤销"
+          disabled={!canUndo || busy}
+          onClick={() => restore(false)}
+        >
+          <Icon name="arrow-counterclockwise" size={15} />
+        </button>
+        <button
+          title="重做（Ctrl / ⌘ + Shift + Z）"
+          aria-label="重做"
+          disabled={!canRedo || busy}
+          onClick={() => restore(true)}
+        >
+          <Icon name="arrow-clockwise" size={15} />
+        </button>
+        <button onClick={() => addMenu()}>添加节点</button>
         <button onClick={() => show('link')}>连线</button>
         <button onClick={exportJson}>导出 JSON</button>
         <button onClick={() => save('check')}>校验</button>
@@ -170,7 +291,12 @@ export default function Editor({
       </div>
       {!!path.length && (
         <div className="toolbar">
-          {[draft.name, ...path].map((name, i) => (
+          {[
+            draft.name,
+            ...path.map(
+              (id, i) => subgraph(draft, path.slice(0, i)).nodes.find((n) => n.id === id)?.label || id,
+            ),
+          ].map((name, i) => (
             <button
               key={i}
               onClick={() => {
@@ -192,9 +318,21 @@ export default function Editor({
       <Canvas
         key={path.join('/')}
         graph={g}
+        revision={draft}
         layout={layerLayout(draft.layout, path)}
         types={types}
         selected={selected}
+        memory={views.current}
+        layer={path.join('/')}
+        selection={selection}
+        onSelection={chooseMany}
+        onSearch={addMenu}
+        onEnter={enter}
+        edge={edge}
+        onEdge={(i) => {
+          choose();
+          setEdge(i);
+        }}
         onSelect={choose}
         onMove={(layer) =>
           set({
@@ -213,22 +351,25 @@ export default function Editor({
           <div className="stack">
             <h3>添加节点</h3>
             <input
+              ref={search}
+              aria-label="搜索节点"
               type="search"
               placeholder="搜索节点"
               value={query}
               onChange={(e) => filter(e.target.value)}
             />
+            <small>拖入画布或点击添加。按住 Shift 框选，Ctrl / ⌘ 点选多个节点。</small>
             {types.nodes.map(
               (t, i) =>
-                (t.title + ' ' + t.name).toLowerCase().includes(query.toLowerCase()) && (
+                (titleFor(t) + ' ' + t.name + ' ' + t.type).toLowerCase().includes(query.toLowerCase()) && (
                   <button
                     key={i}
                     className="palette"
                     draggable
                     onDragStart={(e) => e.dataTransfer.setData('application/weave', String(i))}
-                    onClick={() => add(i)}
+                    onClick={() => add(i, insertion.current)}
                   >
-                    {t.title}
+                    {titleFor(t)}
                     <small>{t.type}</small>
                   </button>
                 ),
@@ -242,57 +383,32 @@ export default function Editor({
         ) : (
           node && (
             <div className="stack" key={node.id}>
-              <h3>节点属性</h3>
-              <Properties
-                node={node}
-                types={types}
-                catalog={catalog}
-                enter={() => {
-                  navigate([...path, node.id]);
-                  choose();
-                }}
-                change={(value) =>
-                  update((v) => (v.nodes[v.nodes.findIndex((n) => n.id === node.id)] = value))
-                }
-              />
+              {selection.length > 1 ? (
+                <h3>已选 {selection.length} 个节点</h3>
+              ) : (
+                <>
+                  <h3>节点属性</h3>
+                  <Properties
+                    node={node}
+                    types={types}
+                    catalog={catalog}
+                    enter={() => enter(node.id)}
+                    change={(value) =>
+                      update((v) => (v.nodes[v.nodes.findIndex((n) => n.id === node.id)] = value))
+                    }
+                  />
+                </>
+              )}
               <div className="row">
                 <button
                   onClick={() => {
-                    const clone = {
-                      ...structuredClone(node),
-                      id: node.type + '-' + crypto.randomUUID().slice(0, 6),
-                    };
-                    update((v) => v.nodes.push(clone));
-                    choose(clone.id);
+                    copy();
+                    paste();
                   }}
                 >
                   复制节点
                 </button>
-                <button
-                  className="danger"
-                  onClick={() => {
-                    const keep = (e: Edge) => from(e) !== node.id && to(e) !== node.id;
-                    const affected = g.edges.filter((e) => !keep(e));
-                    if (
-                      affected.length &&
-                      !confirm(
-                        '以下连线会被移除\n' + affected.map((e) => from(e) + ' → ' + to(e)).join('\n'),
-                      )
-                    )
-                      return;
-                    const key = layoutKey(node.id);
-                    const next = structuredClone(draft);
-                    const current = nested(next);
-                    current.nodes = current.nodes.filter((n) => n.id !== node.id);
-                    current.edges = current.edges.filter(keep);
-                    for (const k of Object.keys(next.layout ?? {}))
-                      if (k === key || k.startsWith(key + '/')) delete next.layout![k];
-                    set(next);
-                    problem('');
-                    info('');
-                    choose();
-                  }}
-                >
+                <button className="danger" onClick={remove}>
                   删除节点
                 </button>
               </div>
@@ -301,7 +417,7 @@ export default function Editor({
         )}
         <h4>连线 · {g.edges.length}</h4>
         {g.edges.map((e, i) => (
-          <div className="connection" key={i}>
+          <div className={edge === i ? 'connection picked' : 'connection'} key={i}>
             <small>
               {e.kind === 'data'
                 ? e.from.join('.') + ' → ' + e.to.join('.')

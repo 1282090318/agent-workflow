@@ -6,154 +6,21 @@ import {
   BaseEdge,
   type EdgeProps,
   Controls,
-  Handle,
-  Position,
+  MiniMap,
+  SelectionMode,
   MarkerType,
   useReactFlow,
-  type NodeProps,
+  type XYPosition,
   type Connection,
 } from '@xyflow/react';
-import type { Graph, Node, Edge, Workflow, Shape, Ports, PublicFrame, Values } from '@weave/core/public';
+import type { Graph, Edge, Workflow, PublicFrame } from '@weave/core/public';
 import { status, type NodeCatalog } from '../api/index';
 import PanelResize from '../layout/PanelResize';
-export function layerLayout(layout: Workflow['layout'], path: string[]) {
-  const prefix = path.length ? path.join('/') + '/' : '';
-  return Object.fromEntries(
-    Object.entries(layout ?? {})
-      .filter(([id]) => id.startsWith(prefix) && !id.slice(prefix.length).includes('/'))
-      .map(([id, pos]) => [id.slice(prefix.length), pos]),
-  );
-}
-export const from = (e: Edge) => (e.kind === 'data' ? e.from[0] : e.from);
-export const to = (e: Edge) => (e.kind === 'data' ? e.to[0] : e.to);
-export function ports(n: Node, types: NodeCatalog): Shape {
-  const config = n.config;
-  if (n.type === 'agent' && config.execution)
-    return { inputs: { work: 'JSON' }, outputs: { submission: 'JSON' } };
-  if (n.type === 'module' && config.name === 'task-prepare')
-    return {
-      inputs: {
-        base: 'String',
-        ...Object.fromEntries(((config.dependencies as string[]) ?? []).map((id) => [id, 'JSON'])),
-      },
-      outputs: { work: 'JSON' },
-    };
-  if (n.type === 'module' && config.name === 'task-collect')
-    return { inputs: { submission: 'JSON' }, outputs: { result: 'JSON' } };
-  if (n.type === 'start') return { inputs: {}, outputs: (config.outputs as Ports) ?? {} };
-  if (n.type === 'end') return { inputs: (config.inputs as Ports) ?? {}, outputs: {} };
-  if (n.type === 'condition')
-    return { inputs: config.inputs as Ports, outputs: { ...(config.inputs as Ports), result: 'Boolean' } };
-  if (n.type === 'subgraph') {
-    const g = config.graph as Graph;
-    return {
-      inputs: (g?.nodes?.find((n) => n.type === 'start')?.config.outputs as Ports) ?? {},
-      outputs: (g?.nodes?.find((n) => n.type === 'end')?.config.inputs as Ports) ?? {},
-    };
-  }
-  const meta = types.nodes.find(
-    (t) => t.type === n.type && (n.type === 'agent' || t.name === n.config.name),
-  );
-  return {
-    inputs: n.type === 'tool' ? ((config.inputs as Ports) ?? {}) : (meta?.inputs ?? {}),
-    outputs: meta?.outputs ?? {},
-  };
-}
-export function checkEdge(g: Graph, e: Edge, types: NodeCatalog) {
-  const a = g.nodes.find((n) => n.id === from(e)),
-    b = g.nodes.find((n) => n.id === to(e));
-  if (!a || !b || a === b || a.type === 'end' || b.type === 'start')
-    throw Error('请选择有效的起点和终点。');
-  if (e.kind === 'data') {
-    const output = ports(a, types).outputs[e.from[1]],
-      input = ports(b, types).inputs[e.to[1]];
-    if (!input || !output || output.replace(/\?$/, '') !== input.replace(/\?$/, ''))
-      throw Error(e.from.join('.') + ' 输出为 ' + output + '，' + e.to.join('.') + ' 需要 ' + input);
-    if (g.edges.some((edge) => edge.kind === 'data' && edge.to[0] === b.id && edge.to[1] === e.to[1]))
-      throw Error('该输入已连接，请先移除原连线。');
-  }
-  if (e.kind === 'feedback' && a.type !== 'condition') throw Error('仅条件节点可以返回上一轮。');
-  if (e.kind !== 'feedback') {
-    const seen = new Set([b.id]);
-    for (const id of seen)
-      for (const edge of g.edges) if (edge.kind !== 'feedback' && from(edge) === id) seen.add(to(edge));
-    if (seen.has(a.id)) throw Error('普通连线不能形成环。');
-  }
-  if (g.edges.some((edge) => JSON.stringify(edge) === JSON.stringify(e))) throw Error('连线已存在。');
-}
-type Card = {
-  id: string;
-  round?: number;
-  reason?: string;
-  name: string;
-  kind: string;
-  shape: Shape;
-  state?: string;
-  label: string;
-  selected: boolean;
-  compatible?: string[];
-};
-function PortCard({ data }: NodeProps) {
-  const { id, name, kind, shape, state, label, selected, round, reason, compatible } = data as Card;
-  if (state)
-    return (
-      <div className={'node-card compact ' + (selected ? 'selected ' : '') + state}>
-        <Handle type="target" position={Position.Top} id="in" />
-        <header>
-          <span>{id}</span>
-          <small>
-            {label} · 第 {round} 轮
-          </small>
-        </header>
-        <strong title={name}>{name}</strong>
-        <small title={reason}>
-          ● {status(state)}
-          {reason ? ' · ' + reason : ''}
-        </small>
-        <Handle type="source" position={Position.Bottom} id="out" />
-      </div>
-    );
-  function handles(ports: Ports, input: boolean) {
-    return (
-      <div className="ports">
-        {Object.entries(ports ?? {}).map(([k, t]) => (
-          <div className="port" key={k}>
-            <Handle
-              type={input ? 'target' : 'source'}
-              position={input ? Position.Left : Position.Right}
-              id={k}
-              className={'data-port' + (input && compatible?.includes(k) ? ' compatible' : '')}
-            />
-            <b>{k}</b>
-            <small>
-              {String(t)}
-              {!String(t).endsWith('?') ? ' *' : ''}
-            </small>
-          </div>
-        ))}
-      </div>
-    );
-  }
-  return (
-    <div className={'node-card ' + (selected ? 'selected ' : '') + (state ?? '')}>
-      {kind !== 'start' && (
-        <Handle type="target" position={Position.Top} id="$control" className="control-port" />
-      )}
-      <header>
-        <span>{label || kind}</span>
-        <small>{state ? status(state) : '控制'}</small>
-      </header>
-      <strong>{name}</strong>
-      <div className="port-grid">
-        {handles(shape.inputs, true)}
-        {handles(shape.outputs, false)}
-      </div>
-      {kind !== 'end' && (
-        <Handle type="source" position={Position.Bottom} id="$control" className="control-port" />
-      )}
-    </div>
-  );
-}
+import { from, to, checkEdge, ports, place, nodeKind, nodeTitle } from './graph';
+export { layerLayout } from './graph';
+import { PortCard, portColor, type Card } from './PortCard';
+import { useCanvasMemory, type CanvasMemory } from './viewport';
+export type { CanvasMemory } from './viewport';
 const nodeTypes = { card: PortCard };
 function Bypass({
   sourceX: x,
@@ -176,59 +43,21 @@ function Bypass({
   );
 }
 const edgeTypes = { bypass: Bypass };
-function place(g: Graph, types: NodeCatalog, runtime: boolean) {
-  const depth = new Map<string, number>();
-  for (let i = 0; i < g.nodes.length; i++) {
-    let changed = false;
-    for (const e of g.edges)
-      if (e.kind !== 'feedback') {
-        const next = (depth.get(from(e)) ?? 0) + 1;
-        if ((depth.get(to(e)) ?? 0) < next) {
-          depth.set(to(e), next);
-          changed = true;
-        }
-      }
-    if (!changed) break;
-  }
-  const widths = new Map<number, number>(),
-    heights = new Map<number, number>(),
-    top = new Map<number, number>();
-  for (const n of g.nodes) {
-    const level = depth.get(n.id) ?? 0;
-    widths.set(level, (widths.get(level) ?? 0) + 1);
-    const p = ports(n, types);
-    heights.set(
-      level,
-      Math.max(
-        heights.get(level) ?? 0,
-        runtime
-          ? 152
-          : 150 + Math.max(Object.keys(p.inputs ?? {}).length, Object.keys(p.outputs ?? {}).length) * 42,
-      ),
-    );
-  }
-  let y = 0;
-  for (const l of [...widths.keys()].sort((a, b) => a - b)) {
-    top.set(l, y);
-    y += heights.get(l)!;
-  }
-  const offsets = new Map<number, number>();
-  return Object.fromEntries(
-    g.nodes.map((n) => {
-      const level = depth.get(n.id) ?? 0;
-      const step = runtime ? 288 : 340;
-      const x = offsets.get(level) ?? (-(widths.get(level)! - 1) * step) / 2;
-      offsets.set(level, x + step);
-      return [n.id, { x, y: top.get(level)! }];
-    }),
-  );
-}
 type Props = {
   graph: Graph;
   types: NodeCatalog;
   layout?: Workflow['layout'];
   frame?: PublicFrame;
   selected?: string;
+  selection?: string[];
+  edge?: number;
+  revision?: Workflow;
+  onEdge?: (index: number) => void;
+  onSelection?: (ids: string[]) => void;
+  onSearch?: (position: XYPosition) => void;
+  onEnter?: (id: string) => void;
+  memory?: Map<string, CanvasMemory>;
+  layer?: string;
   onSelect: (id?: string) => void;
   onMove?: (positions: NonNullable<Workflow['layout']>) => void;
   onLink?: (e: Edge) => void;
@@ -238,8 +67,34 @@ type Props = {
 };
 function View(props: Props) {
   const { types, graph: g, layout, frame, selected, onSelect, onMove, onLink, onAdd } = props;
-  const [list, setList] = useState(matchMedia('(max-width:700px)').matches);
-  const [local, setLocal] = useState<Workflow['layout']>({});
+  const { memory, remember } = useCanvasMemory(frame?.id, props.memory, props.layer);
+  const narrow = matchMedia('(max-width:700px)').matches;
+  const [list, setList] = useState(memory.narrow === narrow ? (memory.list ?? narrow) : narrow);
+  const [sizes, setSizes] = useState<Record<string, { width: number; height: number }>>({});
+  const [local, setLocal] = useState(memory.positions ?? {});
+  const [busy, arrange] = useState(false);
+  const [error, fail] = useState('');
+  const request = useRef(0);
+  useEffect(() => {
+    arrange(false);
+    return () => {
+      request.current++;
+    };
+  }, [g, props.revision]);
+  function move(positions: Record<string, XYPosition>) {
+    if (frame) {
+      const next = { ...local, ...positions };
+      setLocal(next);
+      remember({ positions: next });
+    } else {
+      setLocal({});
+      onMove?.(positions);
+    }
+  }
+  function switchMode(value: boolean) {
+    remember({ list: value, narrow });
+    setList(value);
+  }
   useEffect(() => {
     const media = matchMedia('(max-width:700px)');
     const change = () => setList(media.matches);
@@ -247,7 +102,9 @@ function View(props: Props) {
     return () => media.removeEventListener('change', change);
   }, []);
   const [source, connecting] = useState<[string, string]>();
-  const [edge, setEdge] = useState<number>();
+  const [runtimeEdge, setEdge] = useState<number>();
+  const edge = frame ? runtimeEdge : props.edge;
+  const active = frame?.slots.find((s) => s.status === 'running' || s.status === 'waiting');
   const panel = useRef<HTMLElement>(null);
   const board = useRef<HTMLDivElement>(null);
   const previous = useRef<string>(undefined);
@@ -260,19 +117,19 @@ function View(props: Props) {
   }, [selected, frame]);
   const flow = useReactFlow();
   const positions = useMemo(() => place(g, types, !!frame), [g, types, !!frame]);
+  const picked = (id: string) => props.selection?.includes(id) ?? selected === id;
   const chosen = edge !== undefined ? g.edges[edge] : undefined;
   const nodes = g.nodes.map((n) => {
-    const meta = types.nodes.find(
-      (t) => t.type === n.type && ((n.type !== 'module' && n.type !== 'tool') || n.config.name === t.name),
-    );
     const slot = frame?.slots.find((s) => s.node === n.id);
     const state = slot?.status;
     const data: Card = {
       id: n.id,
       round: slot?.round,
       reason: slot?.reason,
-      label: meta?.title ?? n.type,
-      name: n.label || n.id,
+      label: nodeKind(n, types),
+      name: nodeTitle(n, types),
+      activeInput: chosen?.kind === 'data' && to(chosen) === n.id ? chosen.to[1] : undefined,
+      activeOutput: chosen?.kind === 'data' && from(chosen) === n.id ? chosen.from[1] : undefined,
       kind: n.type,
       state,
       shape: ports(n, types),
@@ -286,16 +143,19 @@ function View(props: Props) {
             }
           })
         : undefined,
-      selected: n.id === selected || (!!chosen && [from(chosen), to(chosen)].includes(n.id)),
+      selected: picked(n.id) || (!!chosen && [from(chosen), to(chosen)].includes(n.id)),
     };
     return {
       id: n.id,
       type: 'card',
+      measured: sizes[n.id],
+      selected: picked(n.id),
       data: { ...data },
       position: local?.[n.id] ?? layout?.[n.id] ?? positions[n.id],
       ariaLabel: data.name,
     };
   });
+  const byId = new Map(nodes.map((n) => [n.id, n.data]));
   const positionsById = new Map(nodes.map((n) => [n.id, n.position]));
   const right = Math.max(...nodes.map((n) => n.position.x)) + 250;
   const paths = new Set<string>();
@@ -304,25 +164,38 @@ function View(props: Props) {
     const key = JSON.stringify([e.kind, from(e), to(e), e.when]);
     if (frame && paths.has(key)) return [];
     paths.add(key);
+    const origin = byId.get(from(e))!;
+    const running = origin.state === 'running' || byId.get(to(e))?.state === 'running';
+    const stroke =
+      edge === i || running
+        ? 'var(--accent)'
+        : e.kind === 'feedback'
+          ? 'var(--amber)'
+          : !frame && e.kind === 'data'
+            ? portColor(origin.shape.outputs[e.from[1]])
+            : 'var(--muted-2)';
     const bypass = frame && Math.abs(positionsById.get(from(e))!.y - positionsById.get(to(e))!.y) > 200;
     return [
       {
         id: String(i),
         source: from(e),
         target: to(e),
-        type: bypass ? 'bypass' : 'smoothstep',
+        type: bypass ? 'bypass' : frame ? 'smoothstep' : 'default',
+        animated: running && e.kind === 'control',
         data: bypass ? { lane: right + 12 * lane++ } : undefined,
         sourceHandle: frame ? 'out' : e.kind === 'data' ? e.from[1] : '$control',
         targetHandle: frame ? 'in' : e.kind === 'data' ? e.to[1] : '$control',
-        markerEnd: { type: MarkerType.ArrowClosed },
+        markerEnd: { type: MarkerType.ArrowClosed, color: stroke },
+        labelStyle: { fill: 'var(--ink-2)' },
+        labelBgStyle: { fill: 'var(--surface)' },
         label:
           frame && e.kind === 'data' && e.when === undefined
             ? ''
             : (e.kind === 'data' ? e.from[1] : e.kind === 'feedback' ? '反馈' : '控制') +
               (e.when === undefined ? '' : e.when ? ' · 是' : ' · 否'),
         style: {
-          strokeWidth: edge === i ? 3 : 1.5,
-          stroke: edge === i ? '#0F766E' : e.kind === 'feedback' ? '#96530E' : '#93a7a5',
+          strokeWidth: edge === i || running ? 3 : 1.7,
+          stroke,
           strokeDasharray: e.kind === 'control' ? '6 4' : undefined,
         },
       },
@@ -338,25 +211,57 @@ function View(props: Props) {
         : { kind: 'data', from: [c.source, c.sourceHandle], to: [c.target, c.targetHandle] },
     );
   };
-  useEffect(() => {
-    if (!list) requestAnimationFrame(() => void flow.fitView({ padding: 0.2, maxZoom: 1 }));
-  }, [list, g.nodes.length, flow]);
+  async function relayout() {
+    const token = ++request.current;
+    arrange(true);
+    fail('');
+    try {
+      let next = positions;
+      if (!frame) {
+        const { default: ELK } = await import('elkjs/lib/elk.bundled.js');
+        const result = await new ELK().layout({
+          id: '$root',
+          layoutOptions: {
+            'elk.algorithm': 'layered',
+            'elk.direction': 'RIGHT',
+            'elk.layered.spacing.nodeNodeBetweenLayers': '110',
+            'elk.spacing.nodeNode': '52',
+          },
+          children: flow
+            .getNodes()
+            .map((n) => ({ id: n.id, width: n.measured?.width ?? 252, height: n.measured?.height ?? 140 })),
+          edges: g.edges
+            .filter((e) => e.kind !== 'feedback')
+            .map((e, i) => ({ id: '$edge' + i, sources: [from(e)], targets: [to(e)] })),
+        });
+        next = Object.fromEntries((result.children ?? []).map((n) => [n.id, { x: n.x!, y: n.y! }]));
+      }
+      if (token !== request.current) return;
+      move(next);
+      requestAnimationFrame(() => void flow.fitView({ maxZoom: 1 }));
+    } catch {
+      if (token === request.current) fail('布局失败，已保留当前坐标。');
+    } finally {
+      if (token === request.current) arrange(false);
+    }
+  }
   return (
     <div className="board" ref={board}>
       <section className="graph-area">
         <div className="graph-bar">
           <div className="switch">
-            <button aria-pressed={!list} onClick={() => setList(false)}>
+            <button aria-pressed={!list} onClick={() => switchMode(false)}>
               画布
             </button>
-            <button aria-pressed={list} onClick={() => setList(true)}>
+            <button aria-pressed={list} onClick={() => switchMode(true)}>
               列表
             </button>
           </div>
           <small>
             {g.nodes.length} 个节点 · {g.edges.length} 条连线
           </small>
-          {frame && !list && <small className="graph-key">实线 数据　虚线 控制</small>}
+          {error && <small role="alert">{error}</small>}
+          {!list && <small className="graph-key">实线 数据　虚线 控制</small>}
           {!list && (
             <div className="row">
               {selected && (
@@ -366,30 +271,51 @@ function View(props: Props) {
                   定位
                 </button>
               )}
-              <button
-                onClick={() => {
-                  setLocal(positions);
-                  onMove?.(positions);
-                  requestAnimationFrame(() => void flow.fitView({ maxZoom: 1 }));
-                }}
-              >
-                重新布局
+              {active && active.node !== selected && (
+                <button
+                  onClick={() => {
+                    onSelect(active.node);
+                    requestAnimationFrame(
+                      () =>
+                        void flow.fitView({ nodes: [{ id: active.node }], maxZoom: 1.25, padding: 0.15 }),
+                    );
+                  }}
+                >
+                  定位当前
+                </button>
+              )}
+              <button disabled={busy} onClick={relayout}>
+                {busy ? '布局中…' : '重新布局'}
               </button>
               <button onClick={() => flow.fitView({ maxZoom: 1 })}>适应</button>
             </div>
           )}
         </div>
         {list ? (
-          <div className="node-list">
+          <div
+            className="node-list"
+            ref={(el) => {
+              if (el && memory.scroll) el.scrollTop = memory.scroll;
+            }}
+            onScroll={(e) => remember({ scroll: e.currentTarget.scrollTop })}
+          >
             {nodes.map((n) => (
               <button
                 data-id={n.id}
                 className={n.data.selected ? 'picked' : 'node-item'}
                 key={n.id}
-                onClick={() => onSelect(n.id)}
+                onClick={(e) => {
+                  if ((e.ctrlKey || e.metaKey) && props.onSelection && props.selection)
+                    props.onSelection(
+                      picked(n.id)
+                        ? props.selection.filter((id) => id !== n.id)
+                        : [...props.selection, n.id],
+                    );
+                  else onSelect(n.id);
+                }}
               >
                 <span>
-                  {n.data.label} · {n.data.name}
+                  {n.data.label === n.data.name ? n.data.name : n.data.label + ' · ' + n.data.name}
                 </span>
                 <small>
                   {n.data.state && '第 ' + n.data.round + ' 轮 · ' + status(n.data.state) + '　'}
@@ -405,6 +331,10 @@ function View(props: Props) {
         ) : (
           <div
             className="flow"
+            onDoubleClick={(e) => {
+              if ((e.target as HTMLElement).classList.contains('react-flow__pane'))
+                props.onSearch?.(flow.screenToFlowPosition({ x: e.clientX, y: e.clientY }));
+            }}
             onDragOver={(e) => e.preventDefault()}
             onDrop={(e) => {
               const index = e.dataTransfer.getData('application/weave');
@@ -413,11 +343,32 @@ function View(props: Props) {
             }}
           >
             <ReactFlow
+              ariaLabelConfig={{
+                'controls.ariaLabel': '画布控制',
+                'controls.zoomIn.ariaLabel': '放大',
+                'controls.zoomOut.ariaLabel': '缩小',
+                'controls.fitView.ariaLabel': '适应全图',
+                'node.a11yDescription.default': '按 Enter 或空格选择节点，方向键移动节点。',
+              }}
               nodes={nodes}
               edges={edges}
               nodeTypes={nodeTypes}
               edgeTypes={edgeTypes}
-              fitView
+              fitView={!memory.viewport}
+              defaultViewport={memory.viewport}
+              onMoveEnd={(_, viewport) => remember({ viewport })}
+              zoomOnDoubleClick={!props.onSearch}
+              onPaneContextMenu={
+                props.onSearch
+                  ? (e) => {
+                      e.preventDefault();
+                      props.onSearch?.(flow.screenToFlowPosition({ x: e.clientX, y: e.clientY }));
+                    }
+                  : undefined
+              }
+              selectionMode={SelectionMode.Partial}
+              multiSelectionKeyCode={frame ? null : ['Control', 'Meta']}
+              selectionKeyCode={frame ? null : 'Shift'}
               fitViewOptions={{ maxZoom: 1, padding: 0.2 }}
               minZoom={0.1}
               maxZoom={2}
@@ -429,23 +380,57 @@ function View(props: Props) {
               onConnectEnd={() => connecting(undefined)}
               onConnect={connect}
               deleteKeyCode={null}
-              onNodeClick={(_, n) => {
+              onNodeClick={(event, n) => {
                 setEdge(undefined);
-                onSelect(n.id);
+                if (frame || (!event.ctrlKey && !event.metaKey)) onSelect(n.id);
               }}
-              onEdgeClick={(_, e) => setEdge(Number(e.id))}
+              onNodeDoubleClick={(_, n) => {
+                if (
+                  frame ? frame.slots.some((s) => s.node === n.id && s.child) : n.data.kind === 'subgraph'
+                )
+                  props.onEnter?.(n.id);
+              }}
+              onEdgeClick={(_, e) => (props.onEdge ?? setEdge)(Number(e.id))}
               onNodesChange={(changes) => {
-                for (const c of changes)
-                  if (c.type === 'position' && c.position)
-                    setLocal((old) => ({ ...old, [c.id]: c.position! }));
+                const ids = new Set(props.selection);
+                let changed = false;
+                const positions: Record<string, XYPosition> = {};
+                const measured: typeof sizes = {};
+                let dragging = false;
+                for (const c of changes) {
+                  if (c.type === 'dimensions' && c.dimensions) measured[c.id] = c.dimensions;
+                  if (c.type === 'select') {
+                    if (c.selected) ids.add(c.id);
+                    else ids.delete(c.id);
+                    changed = true;
+                  }
+                  if (c.type === 'position' && c.position) {
+                    positions[c.id] = c.position;
+                    if (c.dragging) dragging = true;
+                  }
+                }
+                if (Object.keys(measured).length) setSizes((old) => ({ ...old, ...measured }));
+                if (changed && props.onSelection) props.onSelection([...ids]);
+                if (Object.keys(positions).length) {
+                  if (dragging) setLocal((old) => ({ ...old, ...positions }));
+                  else move(positions);
+                }
               }}
-              onNodeDragStop={(_, node) => onMove?.({ ...layout, ...local, [node.id]: node.position })}
               onPaneClick={() => {
                 setEdge(undefined);
                 onSelect();
               }}
             >
-              <Background gap={22} size={1.2} color="#dfe8e5" />
+              <Background gap={22} size={1.2} color="var(--canvas-dot)" />
+              <MiniMap
+                ariaLabel="画布缩略图"
+                pannable
+                zoomable
+                style={{ width: 138, height: 90 }}
+                position={frame ? 'bottom-left' : 'bottom-right'}
+                nodeColor={(n) => (n.selected ? 'var(--accent)' : 'var(--muted-2)')}
+                nodeBorderRadius={9}
+              />
               <Controls
                 position={frame ? 'bottom-right' : 'bottom-left'}
                 orientation={frame ? 'horizontal' : 'vertical'}

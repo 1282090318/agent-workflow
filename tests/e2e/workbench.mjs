@@ -183,6 +183,33 @@ try {
     mimeType: 'application/json',
     buffer: Buffer.from(JSON.stringify({ name: '嵌套验证', graph: outer, layout })),
   });
+  await p.locator('.react-flow__minimap rect').first().waitFor();
+  const pane = p.locator('.react-flow__pane');
+  await pane.click({ button: 'right', position: { x: 40, y: 40 } });
+  await p.waitForFunction(() => document.activeElement?.getAttribute('aria-label') === '搜索节点');
+  await p.getByLabel('搜索节点').fill('条件');
+  await p.locator('.palette').first().click();
+  await p.getByText('节点属性', { exact: true }).waitFor();
+  await button('撤销').click();
+  await button('重做').click();
+  await p.keyboard.press('Control+z');
+  await p.getByText('3 个节点 · 2 条连线').waitFor();
+  await button('重新布局').click();
+  await button('重新布局').waitFor();
+  await p.getByText('布局失败，已保留当前坐标。').waitFor({ state: 'hidden' });
+  await button('撤销').click();
+  await p.locator('[data-id="in"] strong').click();
+  await p.locator('[data-id="nested"] strong').click({ modifiers: ['Control'] });
+  await p.getByText('已选 2 个节点').waitFor();
+  await p.keyboard.press('Control+c');
+  await p.keyboard.press('Control+v');
+  await p.getByText('5 个节点 · 3 条连线').waitFor();
+  await p.keyboard.press('Control+z');
+  await p.getByText('3 个节点 · 2 条连线').waitFor();
+  await p.locator('[data-id="nested"] strong').dblclick();
+  await p.getByText('2 个节点 · 1 条连线').waitFor();
+  await button('嵌套验证 /').click();
+  await p.getByText('3 个节点 · 2 条连线').waitFor();
   await button('列表').click();
   await p.locator('.node-list button').filter({ hasText: '内部' }).click();
   await button('进入子图').click();

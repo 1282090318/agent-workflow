@@ -224,24 +224,27 @@ export function Properties({
       {n.type === 'subgraph' ? (
         <button onClick={enter}>进入子图</button>
       ) : (
-        <JsonField
-          label="节点配置 JSON"
-          value={c}
-          change={(v) => {
-            if (!v || typeof v !== 'object' || Array.isArray(v)) throw Error();
-            for (const p of [v.inputs, v.outputs])
-              if (
-                p != null &&
-                (!p ||
-                  typeof p !== 'object' ||
-                  Array.isArray(p) ||
-                  Object.values(p).some((t) => typeof t !== 'string'))
-              )
-                throw Error();
-            if (v.tools !== undefined && !Array.isArray(v.tools)) throw Error();
-            change({ ...n, config: v });
-          }}
-        />
+        <details className="advanced">
+          <summary>高级设置</summary>
+          <JsonField
+            label="节点配置 JSON"
+            value={c}
+            change={(v) => {
+              if (!v || typeof v !== 'object' || Array.isArray(v)) throw Error();
+              for (const p of [v.inputs, v.outputs])
+                if (
+                  p != null &&
+                  (!p ||
+                    typeof p !== 'object' ||
+                    Array.isArray(p) ||
+                    Object.values(p).some((t) => typeof t !== 'string'))
+                )
+                  throw Error();
+              if (v.tools !== undefined && !Array.isArray(v.tools)) throw Error();
+              change({ ...n, config: v });
+            }}
+          />
+        </details>
       )}
     </>
   );
