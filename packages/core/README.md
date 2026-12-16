@@ -1,0 +1,31 @@
+# @weave/core
+
+本地应用的组合入口。`new Service(options)` 组装工作区、版本库、SQLite、运行调度、实例与工具。`createHttp(service)` 返回 Express 应用。服务启动后调用 `recover()`，关闭时等待 `close()`。公开类型从 `@weave/core/public` 仅作类型导入。参考[集成用例](../../tests/integration/service.test.ts)。
+
+## 运行与恢复
+
+`library.publish` 以版本 0 新建资源，服务生成 ID。`start({workflowId, workspaceId, version, inputs})` 固定可访问的目录、图、角色、工具和模型定义，先提交再调度。默认最多 4 个活跃运行、每根 8 个计算节点、全局 4 个模型请求。`idle()` 等待当前可执行工作收尾，等待用户的实例仍保留。
+
+`control` 对整次运行发出暂停、继续或取消。`answer` 使用交互自身修订号，草稿只保存，正式回答登记继续资格。运行快照和事件在同一事务提交，调度以数据库为准。启动检查未终结运行、已保存回答和原调用，校验工作区、模型及检查点格式。写入意图先于文件操作落盘。只有意图时通过实际内容摘要核对，未知状态保留资源占用。
+
+`Runtime` 绑定当前工作目录和实例，处理工具权限、模型请求并发、用户交互与退出通知。宿主可通过 `extensions.modules` 注册业务处理器，`records` 增加端口记录校验器。`options.client` 可注入离线模型。移除扩展后自定义图仍可运行。
+
+## 本机 API
+
+前缀 `/api/v1`。先访问 `GET /session` 获得 HttpOnly 会话 Cookie 和 CSRF 值。变更携带 `X-Weave-CSRF`、`Idempotency-Key` 和 JSON 正文。已有目标带 `expectedVersion`。同键重送需保持原载荷。版本冲突为 409。服务只允许本机来源，不应向公共网络代理。
+
+| 接口                                                                         | 约定                                                    |
+| ---------------------------------------------------------------------------- | ------------------------------------------------------- |
+| `GET /node-types`                                                            | 返回节点种类、工具定义、模块表单、端口和条件运算符      |
+| `GET /directories`                                                           | 浏览本机目录。选择目录后另行绑定工作区                  |
+| `GET /providers`、`/models`、`/workspaces`、`/agent-templates`、`/workflows` | 列当前目录，追加 ID 和可选 version 查指定版本           |
+| `POST /{集合}`、`DELETE /{集合}/:id`                                         | 发布 `{value,id?,expectedVersion?}` 或写入删除标记      |
+| `PUT /providers/:id/credential`、`/workspaces/:id/grants`                    | 会话凭据和工作区授权，凭据不入库，不回传原值            |
+| `POST /workflows/validate`                                                   | 检查 `{graph}` 的嵌套结构、资源引用和端口               |
+| `POST /runs`、`GET /runs`、`GET /runs/:id`                                   | 启动、查询历史和快照。删除仅限无未决效果的终态          |
+| `POST /runs/:id/pause`、`resume`、`cancel`                                   | 返回已受理状态。最终结果以快照为准                      |
+| `GET /runs/:id/graph`、`trace`、`events`                                     | 展开图、调用分页和 SSE。trace 可带 node、after 和 limit |
+| `PUT /interactions/:id/draft`、`POST /interactions/:id/answer`               | answers 按问题 ID 保存 text、selected 或 skip           |
+| `GET /runs/:id/operations/:op`、`POST /runs/:id/operations/:op/reconcile`    | 查效果和终态后复查。不会重新执行原命令                  |
+
+SSE 初次使用 `after`，重连优先 `Last-Event-ID`。持久事件有连续序号，`stream.delta` 和 `stream.gap` 不更新游标。慢消费者超限时丢弃瞬时输出并提示，持久队列超限时断开补读。详见[事件发送器](src/events.ts)。

@@ -6,6 +6,7 @@
 
 | 要解决的问题 | 参考文档 |
 |---|---|
+| 本地 HTTP、会话、SSE 与检查点恢复 | [应用服务](../packages/core/README.md) |
 | SQLite 资源版本、回执和待调度记录 | [持久化包](../packages/dao/README.md) |
 | 端口、依赖、并发和恢复 | [图引擎](../packages/workflow/README.md) |
 | 单个 Agent 的模板、调用、完成和恢复 | [Agent 包](../packages/agent-node/README.md) |

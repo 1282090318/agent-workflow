@@ -1,0 +1,315 @@
+import { randomUUID } from 'node:crypto';
+import { Database, Conflict } from '@weave/dao';
+import {
+  createWorkflow,
+  terminal,
+  frames,
+  slots,
+  type Graph,
+  type Slot,
+  type Values,
+} from '@weave/workflow';
+import { invalidate, submit, choose, consume, type Answer } from '@weave/tool';
+import { WriteCoordinator } from '@weave/tools';
+import { redactor } from '@weave/log';
+import { Library, item } from './catalog';
+import { Runtime, Limiter, allSlots, evidence, type Config, type Job } from './runtime';
+import { handlers, checkGraph, type Extensions } from './handlers';
+import { summary, trace, snapshot } from './projection';
+import { Events } from './events';
+import type { Summary } from './public';
+
+export type Options = {
+  filename?: string;
+  defaults?: ConstructorParameters<typeof Library>[1];
+  client?: Config['client'];
+  extensions?: Extensions;
+  active?: number;
+  nodes?: number;
+  models?: number;
+  feedbackLimit?: number;
+  log?: (event: string, fields: Record<string, string | number>) => void;
+};
+type Session = { job: Job; rt: Runtime; engine: ReturnType<typeof createWorkflow> };
+type Start = { workflowId: string; workspaceId: string; version?: number; inputs: Values; title?: string };
+const format = 'weave/1;engine/1;agent/1;tool/1;presenters/lines-v1,search-v1,shell-v1';
+export class Service {
+  readonly db: Database;
+  readonly library: Library;
+  readonly events: Events;
+  readonly ext: Extensions;
+  private config: Config;
+  private live = new Map<string, Session>();
+  private pending = new Set<string>();
+  private active = new Map<string, Promise<void>>();
+  private stopping = false;
+  constructor(private options: Options = {}) {
+    this.db = new Database(options.filename);
+    this.library = new Library(this.db, options.defaults);
+    this.ext = options.extensions ?? {};
+    this.events = new Events(this.db);
+    this.config = {
+      library: this.library,
+      events: this.events,
+      limit: new Limiter(options.models),
+      client: options.client,
+      locks: new WriteCoordinator(),
+    };
+  }
+  get filter() {
+    return redactor(this.library.secrets());
+  }
+  private persist(job: Job, event: string, slot?: Slot) {
+    const { run } = job;
+    if (slot?.reason === 'feedback_limit' && slot.status === 'waiting' && !job.interactions[slot.id]) {
+      this.live
+        .get(run.id)!
+        .rt.prompt(slot, slot.id, choose('feedback_limit', '已达到反馈轮次上限', ['增加额度', '终止']));
+    }
+    if (terminal(run.status))
+      for (const item of Object.values(job.interactions)) invalidate(item, run.status === 'cancelled');
+    const before = job.version;
+    const updatedAt = new Date().toISOString();
+    const next = { ...job, version: before + 1, seq: job.seq + 1, updatedAt };
+    const ready = terminal(run.status)
+      ? []
+      : allSlots(job)
+          .filter((s) => s.status === 'pending' || s.status === 'running')
+          .map((s) => s.id + '/' + s.revision);
+    if (['running', 'pausing', 'cancelling'].includes(run.status)) ready.push('root');
+    for (const item of Object.values(job.interactions)) if (item.status === 'Answered') ready.push(item.id);
+    const links: [string, string][] = [
+      ...Object.keys(job.interactions).map((id) => ['interaction', id] as [string, string]),
+      ...Object.keys(job.operations).map((id) => ['operation', id] as [string, string]),
+    ];
+    const result = this.db.save({
+      id: run.id,
+      expectedVersion: before,
+      status: run.status,
+      summary: this.filter.clean(summary(next)),
+      snapshot: next,
+      links,
+      ready,
+      type: event,
+      payload: { nodeInvocationId: slot?.id, version: next.version, status: run.status },
+    });
+    job.version = result.version;
+    job.seq = result.event.seq;
+    job.updatedAt = updatedAt;
+    this.db.afterCommit(() => {
+      this.events.publish(result.event);
+      this.options.log?.(event, { run: run.id, seq: job.seq, status: run.status });
+    });
+  }
+  private build(job: Job) {
+    const rt = new Runtime(job, this.config);
+    const engine = createWorkflow({
+      handlers: handlers(job.catalog, this.ext, rt),
+      records: this.ext.records,
+      concurrency: this.options.nodes,
+      feedbackLimit: this.options.feedbackLimit,
+      store: { save: (_, event, s) => this.persist(job, event, s) },
+      onEnd: async () => {
+        job.cleanup = await rt.close(true);
+      },
+    });
+    rt.setSave(() => this.persist(job, 'agent.injection'));
+    return { rt, job, engine };
+  }
+  private session(id: string) {
+    const live = this.live.get(id);
+    if (live) return live;
+    const job = this.load(id);
+    if (job.format !== format) throw Error('INCOMPATIBLE_CHECKPOINT');
+    const s = this.build(job);
+    if (!terminal(job.run.status)) s.engine.restore(job.run);
+    this.live.set(id, s);
+    return s;
+  }
+  load(id: string) {
+    const row = this.db.load<Job>(id);
+    if (!row) throw Error('RUN_NOT_FOUND');
+    return row.snapshot;
+  }
+  recover() {
+    const rows = this.db.runs<Summary>();
+    for (const { id } of rows) {
+      const j = this.load(id);
+      for (const op of Object.values(j.operations))
+        if (op.status === 'unknown' && op.kind === 'files')
+          this.config.locks.hold(op.intent.paths as string[]);
+    }
+    for (const row of rows) {
+      if (terminal(row.status)) continue;
+      try {
+        const { job, engine } = this.session(row.id);
+        for (const q of Object.values(job.interactions))
+          if (q.status === 'Answered') engine.wake(job.run, q.id);
+        if (job.run.status !== 'paused' && job.run.status !== 'waiting') this.schedule(row.id);
+      } catch (e) {
+        const job = this.load(row.id);
+        job.run.status = 'failed';
+        job.run.reason = 'INCOMPATIBLE_CHECKPOINT ' + (e as Error).message;
+        this.persist(job, 'run.failed');
+      }
+    }
+  }
+  start(input: Start) {
+    const catalog = this.library.catalog();
+    const workspace = item(catalog, 'workspaces', input.workspaceId);
+    const workflow = item(catalog, 'workflows', input.workflowId);
+    if (input.version != null && input.version !== workflow.version)
+      throw new Conflict('VERSION_CONFLICT', workflow.version);
+    const now = new Date().toISOString();
+    const title = String(input.title || input.inputs?.task || workflow.value.name)
+      .trim()
+      .slice(0, 160);
+    const job: Job = {
+      format,
+      workflowId: workflow.id,
+      workflowVersion: workflow.version,
+      workflow: workflow.value,
+      workspaceId: workspace.id,
+      version: 0,
+      seq: 0,
+      interactions: {},
+      agents: {},
+      operations: {},
+      trace: [],
+      catalog,
+      createdAt: now,
+      updatedAt: now,
+      title,
+      run: undefined!,
+    };
+    const s = this.build(job);
+    s.rt.current();
+    job.run = s.engine.create(workflow.value.graph, input.inputs ?? {});
+    this.persist(job, 'run.created');
+    this.db.afterCommit(() => {
+      this.live.set(job.run.id, s);
+      this.schedule(job.run.id);
+    });
+    return { ...summary(job), runId: job.run.id };
+  }
+  validate(graph: Graph) {
+    checkGraph(this.library.catalog(), graph, this.ext);
+    return { valid: true };
+  }
+  private schedule(id: string) {
+    if (this.stopping) return;
+    this.pending.add(id);
+    setImmediate(() => this.drain());
+  }
+  private drain() {
+    if (this.stopping) return;
+    for (const id of this.pending) {
+      if (this.active.size >= (this.options.active ?? 4)) return;
+      if (this.active.has(id)) continue;
+      this.pending.delete(id);
+      const current = this.live.get(id);
+      if (!current) continue;
+      const { job, engine } = current;
+      const task = engine
+        .pump(job.run)
+        .then(() => {
+          if (terminal(job.run.status)) this.live.delete(id);
+          else if (job.run.status === 'waiting') {
+            for (const q of Object.values(job.interactions))
+              if (q.status === 'Answered' && engine.wake(job.run, q.id)) this.schedule(id);
+          }
+        })
+        .catch((error) => {
+          this.options.log?.('scheduler.error', { run: id, code: String((error as Error).message) });
+          this.live.delete(id);
+        })
+        .finally(() => {
+          this.active.delete(id);
+          this.drain();
+        });
+      this.active.set(id, task);
+    }
+  }
+  async idle() {
+    while (this.pending.size || this.active.size) {
+      this.drain();
+      await Promise.all(this.active.values());
+    }
+  }
+  snapshot(id: string) {
+    const view = snapshot(this.load(id));
+    view.artifacts = this.db.list<Values>('artifacts').filter((a) => a.value.runId === id);
+    return this.filter.clean(view);
+  }
+  trace(id: string, after = 0, limit = 100, slot?: string) {
+    const all = trace(this.load(id)).filter((r) => !slot || r.nodeInvocationId === slot);
+    const entries = all.slice(after, after + limit);
+    return this.filter.clean({
+      entries,
+      more: after + entries.length < all.length,
+      next: after + entries.length,
+    });
+  }
+  control(id: string, expected: number, action: 'pause' | 'resume' | 'cancel') {
+    const { job, engine } = this.session(id);
+    if (job.version !== expected) throw new Conflict('VERSION_CONFLICT', job.version);
+    engine.command(job.run, action);
+    this.db.afterCommit(() => this.schedule(id));
+    return summary(job);
+  }
+  answer(id: string, expected: number, answer: Answer, draft = false) {
+    const runId = this.db.lookup('interaction', id);
+    if (!runId) throw Error('INTERACTION_NOT_FOUND');
+    const { job, engine } = this.session(runId);
+    const item = job.interactions[id];
+    if (
+      !item ||
+      item.status !== 'Pending' ||
+      item.revision !== expected ||
+      terminal(job.run.status) ||
+      job.run.status === 'cancelling'
+    )
+      throw new Conflict('INTERACTION_CONFLICT', item?.revision);
+    const slot = allSlots(job).find((s) => s.id === item.source);
+    if (!slot || slot.status !== 'waiting' || !slot.waits?.includes(id))
+      throw new Conflict('STALE_INTERACTION');
+    submit(item, expected, answer, draft);
+    if (!draft) {
+      if (item.kind === 'feedback_limit' && consume(item)[0][0] === '终止')
+        engine.command(job.run, 'cancel');
+      else engine.wake(job.run, id);
+    }
+    this.persist(job, draft ? 'interaction.draft' : 'interaction.answered', slot);
+    if (!draft) this.db.afterCommit(() => this.schedule(runId));
+    return this.filter.clean(item);
+  }
+  reconcile(id: string, opId: string, expected: number) {
+    const { job, rt } = this.session(id);
+    const op = job.operations[opId];
+    if (!op || op.status !== 'unknown' || !terminal(job.run.status) || op.version !== expected)
+      throw new Conflict('INVALID_STATE');
+    const proof = evidence(op, rt.current());
+    if (!proof) throw Error('INSUFFICIENT_EVIDENCE');
+    op.status =
+      proof.status === 'success' ? 'confirmed' : proof.code === 'NOT_APPLIED' ? 'absent' : 'partial';
+    op.evidence = proof;
+    op.version++;
+    this.persist(job, 'operation.reconciled');
+    this.db.afterCommit(() => this.config.locks.clear(op.intent.paths as string[]));
+    return op;
+  }
+  remove(id: string, expected: number) {
+    const view = this.snapshot(id);
+    if (!view.actions.includes('delete')) throw new Conflict('RUN_ACTIVE');
+    this.db.remove(id, expected);
+    this.db.afterCommit(() => this.live.delete(id));
+    return { id, deleted: true };
+  }
+  async close() {
+    this.stopping = true;
+    this.events.close();
+    await Promise.all([...this.active.values()]);
+    for (const { rt } of this.live.values()) await rt.close(false);
+    this.db.close();
+  }
+}
