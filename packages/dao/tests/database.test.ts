@@ -1,0 +1,68 @@
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { mkdtempSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { Database } from '@weave/dao';
+const start = {
+  id: 'r',
+  expectedVersion: 0,
+  type: 'created',
+  status: 'running',
+  summary: { id: 'r' },
+  snapshot: { input: '笔记' },
+  ready: ['enter'],
+  links: [['interaction', 'i'] as [string, string]],
+};
+const command = { subject: 'local', command: 'create', target: 'ws', key: 'same', body: { a: 'A', b: 1 } };
+test('双连接版本竞争、重开数据库及幂等回执', (t) => {
+  const dir = mkdtempSync(join(tmpdir(), 'weave 数据 '));
+  const file = join(dir, 'db');
+  let db = new Database(file);
+  const other = new Database(file);
+  t.after(() => {
+    db.close();
+    other.close();
+    rmSync(dir, { recursive: true, force: true });
+  });
+  const create = () => ({ reply: db.save(start), owner: 'runs/r' });
+  const first = db.command(command, create);
+  assert.deepEqual(other.command({ ...command, body: { b: 1, a: 'A' } }, create), first);
+  assert.throws(() => other.command({ ...command, body: { a: 2 } }, create), /IDEMPOTENCY_CONFLICT/);
+  assert.throws(() => other.save(start), /VERSION_CONFLICT/);
+  db.close();
+  db = new Database(file);
+  assert.equal(db.lookup('interaction', 'i'), 'r');
+  assert.deepEqual(db.ready(), [{ id: 'r', position: 'enter', version: 1 }]);
+  db.save({ ...start, expectedVersion: 1, ready: [], status: 'completed', type: 'done' });
+  assert.deepEqual(
+    db.events('r', 1).map((e) => e.seq),
+    [2],
+  );
+  assert.deepEqual(db.ready(), []);
+  db.remove('r', 2);
+  assert.equal(db.lookup('interaction', 'i'), undefined);
+  assert.throws(() => db.command(command, create), /TARGET_DELETED/);
+});
+test('回滚丢弃通知、版本、索引、变更与命令回执，资源旧版只读', (t) => {
+  const db = new Database();
+  t.after(() => db.close());
+  let n = 0;
+  assert.throws(() =>
+    db.command(command, () => {
+      db.save(start);
+      db.afterCommit(() => n++);
+      throw Error('disk full');
+    }),
+  );
+  assert.equal(n, 0);
+  assert.equal(db.load('r'), undefined);
+  assert.equal(db.events('r', 0).length, 0);
+  db.command(command, () => ({ reply: db.save(start) }));
+  db.publish('roles', 'a', 0, 'one');
+  db.publish('roles', 'a', 1, 'two');
+  assert.throws(() => db.publish('roles', 'a', 1, 'late'));
+  db.publish('roles', 'a', 2, null, true);
+  assert.deepEqual(db.list('roles'), []);
+  assert.equal(db.resource('roles', 'a', 1)?.value, 'one');
+});
