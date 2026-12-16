@@ -188,3 +188,89 @@ test('无凭据仍可检查角色目录，拒绝未知模板及未声明模块�
   c.runtime = { candidate: 'fake' };
   assert.throws(() => s.validate(g), /INVALID_MODULE_FIELD/);
 });
+
+test('明确接受的非阻塞意见随获准版本交给设计者，保留原候选', async (t) => {
+  const { s, input } = environment(t, [
+    ...candidate(),
+    ...review([{ ...issue, blocking: false }]),
+    ...design(),
+  ]);
+  t.after(() => s.close());
+  const flow = s.library.current('workflows', input.workflowId).value;
+  flow.graph.nodes[1].config.returns = 1;
+  const id = s.start({ ...input, workflowId: s.library.publish('workflows', flow).id }).id;
+  await s.idle();
+  const q = s.snapshot(id).interactions[0];
+  reply(s, q, '接受非阻塞问题', '下一版再处理');
+  await s.idle();
+  const v = s.snapshot(id);
+  assert.equal(v.status, 'completed', v.reason);
+  const req = v.output!.requirement as RequirementSpec;
+  assert.equal(req.decisions.length, 1);
+  assert.equal(req.decisions[0].answerRef, q.id);
+  assert.match(req.decisions[0].text, /需求 v1.*下一版再处理/);
+  assert.match(req.decisions[0].text, /R-1.*缺少空白行为/);
+  const job = s.load(id);
+  const original = (job.run.root.slots.analysis.state.analysis as any).reviews[0].candidate;
+  assert.deepEqual(original.decisions, []);
+  assert.match(s.documents.read(input.workspaceId, req).markdown, /下一版再处理/);
+  const designer = Object.values(job.agents).find((a) => a.invocations.some((i) => i.commits.design))!;
+  assert.deepEqual(JSON.parse(designer.invocations[0].input).decisions, req.decisions);
+});
+
+test('单名额下依次在点名、发言、回填、退回和修订调用创建后重启，每次只推进一次', async (t) => {
+  const { s, input, create, requests } = environment(
+    t,
+    [...candidate(), ...review([issue]), ...candidate(true), ...review(), ...design()],
+    { nodes: 1, active: 1, models: 1 },
+  );
+  let current = s;
+  t.after(() => current.close());
+  const id = s.start(input).id;
+  for (const point of ['selection', 'speech', 'settled', 'review', 'revision']) {
+    let stop = false;
+    const save = current.db.save.bind(current.db);
+    current.db.save = (w) => {
+      if (stop) throw Error('SIMULATED_RESTART');
+      const result = save(w);
+      const j = w.snapshot as ReturnType<typeof s.load>;
+      const host = Object.values(j.agents).find((a) => a.definition.name === '需求主持人');
+      const entry = host?.invocations[0].requests[0]?.batch?.entries.find(
+        (e) => e.call.name === 'select_speaker',
+      );
+      stop =
+        point === 'selection'
+          ? entry?.result?.status === 'waiting'
+          : point === 'speech'
+            ? w.type === 'discussion.spoken'
+            : point === 'settled'
+              ? entry?.result?.status === 'success'
+              : point === 'review'
+                ? w.type === 'requirements.reviewed'
+                : point === 'revision' && host?.invocations.length === 2 && w.type === 'agent.created';
+      return result;
+    };
+    await current.idle();
+    assert.ok(stop, point);
+    const before = current.load(id);
+    assert.equal(before.run.status, 'running', point);
+    await current.close();
+    current = create();
+    current.recover();
+  }
+  await current.idle();
+  const v = current.snapshot(id);
+  assert.equal(v.status, 'completed', v.reason);
+  assert.equal(requests.length, 18);
+  const j = current.load(id);
+  const hosts = Object.values(j.agents).filter((a) => a.definition.name === '需求主持人');
+  assert.equal(hosts.length, 1);
+  assert.equal(hosts[0].invocations.length, 2);
+  assert.equal((v.output!.requirement as RequirementSpec).version, 2);
+  const speeches = j.trace.filter((x) => x.type === 'discussion.speech');
+  assert.equal(speeches.length, 4);
+  assert.equal(new Set(speeches.map((x) => (x.detail as any).invocationId)).size, 4);
+  assert.ok(speeches.every((x) => (x.detail as any).round === 1));
+  assert.equal(j.trace.filter((x) => x.type === 'review.result').length, 2);
+  assert.equal(v.artifacts.length, 2);
+});

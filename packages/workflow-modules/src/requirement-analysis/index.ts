@@ -139,12 +139,24 @@ export function requirements(rt?: ModuleRuntime): Handler {
           const action = answer[0][0];
           if (action === '取消') return { status: 'cancelled' };
           review.resolution = answer.flat().join(' ');
-          s.decisions.push({ id: 'D-' + id, answerRef: id, text: review.resolution });
+          const decision = {
+            id: 'D-' + id,
+            answerRef: id,
+            text:
+              '需求 v' +
+              s.round +
+              ' · ' +
+              review.resolution +
+              '\n' +
+              issues.map((i) => i.item + ' · ' + i.reason).join('\n'),
+          };
+          s.decisions.push(decision);
+          rt!.log(slot, 'discussion.decision', { ...decision, version: s.round });
           accepted = action === '接受非阻塞问题' && !issues.some((i) => i.blocking);
           s.attempt = 0;
         }
         if (accepted) {
-          s.approved = candidate;
+          s.approved = { ...candidate, decisions: structuredClone(s.decisions) };
           await rt!.releaseRole(s.host!, slot.id);
         } else {
           s.round++;
