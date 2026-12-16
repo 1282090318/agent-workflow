@@ -10,7 +10,7 @@ Status: implemented
 
 模型包绑定单一模型和协议，SDK 禁用重试。首个有效增量关闭重试窗口。只有整份响应结束且 ID 唯一时才交出调用。正文独立保留，参数错误由上层按 ID 回复。构建按工作区限制导入，使适配器可脱离工作流测试。
 
-检索模型、协议和正文记录。[中转站](../feature/2026-12-06-relay-model-id.md)的自定义模型名与[纯文本](../bug-fix/2026-12-09-plain-text-agent-prose.md)的正文边界仍有用。新入口使用协议根地址，结构化决定走工具。历史日志、提示词和界面记录不规定网络重试。
+检索模型、协议和正文记录。[中转站](../../archived/feature/2026-12-06-relay-model-id.md)的自定义模型名与[纯文本](../../archived/bug-fix/2026-12-09-plain-text-agent-prose.md)的正文边界仍有用。新入口使用协议根地址，结构化决定走工具。历史日志、提示词和界面记录不规定网络重试。
 
 ## Alternatives considered
 

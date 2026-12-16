@@ -10,7 +10,7 @@ Status: implemented
 
 浏览器复用原前端的工作台外壳、目录焦点管理和可调宽手柄。编辑器只保存图与独立布局，运行页消费公开投影、交互修订号和 SSE 序号。核心包作为唯一应用契约来源，前端只允许类型依赖。
 
-[旧工作台视图](2026-12-12-task-workspace-views.md)和[视觉样本](../testing/2026-12-12-core-regression-suite.md)约束布局和取样。旧画布算法、固定节点和历史 API 不决定当前图结构。
+[旧工作台视图](../../archived/feature/2026-12-12-task-workspace-views.md)和[视觉样本](../../archived/testing/2026-12-12-core-regression-suite.md)约束布局和取样。旧画布算法、固定节点和历史 API 不决定当前图结构。
 
 ## Alternatives considered
 
@@ -25,3 +25,5 @@ Status: implemented
 根命令只构建和启动两个应用。旧服务、共享运行目录及其专用后端测试退出工作区。旧前端的展示类型和浏览器辅助函数留在 `src/client`，由 `npm run baseline:dev` 单独提供静态参照。生产前端不从该目录导入，开发服务也不使用旧数据库。
 
 `npm run test:e2e` 使用临时主目录和数据库，验证端口图运行、草稿刷新、窄屏列表和键盘报告。旧采集脚本只负责视觉样本，不能验证新命令和恢复。
+
+参考 HTML 入口和旧界面测试随原组件放在同一目录，便于独立复现视觉基线。根目录的默认测试只反映当前工作区的行为，参考套件通过 `npm run test:reference` 运行。原有固定工作台、旧服务和旧 API 的实施记录按历史快照归档，使用中的规范和十包设计保留在活动目录。

@@ -10,7 +10,7 @@ Status: implemented
 
 根调度器遍历当前各层实例，父节点展开后让出计算名额。等待登记到调用 ID。分支结果经端口检查后才生效，失败保留迟到结果，旧版调用保留为历史。反馈显式映射下一轮输入。
 
-[原工作流边界](2026-12-01-workflow-primitives.md)继续约束业务与宿主分离。[模块提案](../../proposed/architecture/2026-12-16-workflow-modules.md)负责角色与业务循环。旧执行画布和被否决的业务方案不规定通用调度。
+[原工作流边界](../../archived/architecture/2026-12-01-workflow-primitives.md)继续约束业务与宿主分离。[模块提案](../../proposed/architecture/2026-12-16-workflow-modules.md)负责角色与业务循环。旧执行画布和被否决的业务方案不规定通用调度。
 
 ## Alternatives considered
 

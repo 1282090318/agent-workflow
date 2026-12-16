@@ -27,3 +27,5 @@ npm run baseline
 ## 新工作台回归
 
 安装浏览器后在仓库根目录运行 `npm run build` 和 `npm run test:e2e`。[工作台用例](workbench.mjs)启动一个仅监听本机的生产实例，使用临时主目录、数据库和空密钥。它验证空白图保存与运行、目录弹窗、屏幕断点、刷新后定位任务、键盘关闭报告、导入独立提问节点、保存草稿和正式消费。此命令不覆盖旧参考图。
+
+旧入口和配套组件测试集中在 [src/client](../../src/client/)。运行 `npm run test:reference` 单独核对原始布局和交互。日常 `npm test` 只运行新工作区和跨包测试。

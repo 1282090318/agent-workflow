@@ -8,7 +8,7 @@ Status: implemented
 
 ## Decision
 
-每条流独立保留未完成行。宿主显式提供已知敏感值，日志仅写标量字段。诊断按大小和存留期轮转。检索到的[终端文件日志](2026-12-07-terminal-file-logging.md)保留旧终端格式依据，模型历史查询和运行事件存储不依赖该格式。
+每条流独立保留未完成行。宿主显式提供已知敏感值，日志仅写标量字段。诊断按大小和存留期轮转。检索到的[终端文件日志](../../archived/architecture/2026-12-07-terminal-file-logging.md)保留旧终端格式依据，模型历史查询和运行事件存储不依赖该格式。
 
 ## Alternatives considered
 

@@ -10,7 +10,7 @@ Status: implemented
 
 单个工厂持有进程表，模型只取得不透明标识。前台超时分段计时，Unix 用进程组，Windows 包装器执行前进入 Job Object。输出由宿主注入脱敏器。核对失败保留未知状态。
 
-[原生审批](2026-12-01-native-shell-approval.md)仍约束命令授权。[Windows 超时](../bug-fix/2026-12-02-windows-shell-timeout-process-tree.md)指出只终止包装器会遗留管道。旧画布和日志记录不约束进程所有权。
+[原生审批](../../archived/architecture/2026-12-01-native-shell-approval.md)仍约束命令授权。[Windows 超时](../../archived/bug-fix/2026-12-02-windows-shell-timeout-process-tree.md)指出只终止包装器会遗留管道。旧画布和日志记录不约束进程所有权。
 
 ## Alternatives considered
 

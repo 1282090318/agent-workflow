@@ -15,7 +15,8 @@
     "verify-notes": "tsx .agents/skills/write-notes-like-deepseek/scripts/verify-agent-note-tree.ts && tsx .agents/skills/write-notes-like-deepseek/scripts/verify-agent-note-format.ts && tsx .agents/skills/write-notes-like-deepseek/scripts/verify-archived-agent-notes.ts",
     "check": "tsc --noEmit && node scripts/check-boundaries.mjs",
     "baseline:dev": "vite --host 127.0.0.1 --port 4317 --strictPort --config tests/e2e/reference.config.ts",
-    "test:e2e": "node tests/e2e/workbench.mjs"
+    "test:e2e": "node tests/e2e/workbench.mjs",
+    "test:reference": "node --import tsx --test \"src/client/reference/tests/*.test.ts\""
   },
   "dependencies": {
     "@xyflow/react": "^12.10.0",
@@ -37,10 +38,10 @@
     "@vitejs/plugin-react": "^5.1.0",
     "jsdom": "^26.1.0",
     "playwright": "^1.65.0",
+    "prettier": "^3.10.1",
     "tsx": "^4.20.6",
     "typescript": "^5.9.3",
-    "vite": "^7.2.2",
-    "prettier": "^3.10.1"
+    "vite": "^7.2.2"
   },
   "workspaces": [
     "packages/*",

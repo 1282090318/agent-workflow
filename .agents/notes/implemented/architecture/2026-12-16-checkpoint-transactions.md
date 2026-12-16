@@ -10,7 +10,7 @@ Status: implemented
 
 SQLite 以短写事务协调版本化快照、索引、待调度位置和事件。命令在比较业务版本前先核对规范化摘要与原回执。删除保留键标记。通知只在事务成功后执行。
 
-[原工作流](2026-12-01-workflow-primitives.md)关于提交后可见的约束继续成立。旧运行日志、删除和被否的可编辑产物不规定新表结构，Markdown 不参与恢复。
+[原工作流](../../archived/architecture/2026-12-01-workflow-primitives.md)关于提交后可见的约束继续成立。旧运行日志、删除和被否的可编辑产物不规定新表结构，Markdown 不参与恢复。
 
 ## Alternatives considered
 
