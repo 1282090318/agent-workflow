@@ -24,3 +24,5 @@ Status: implemented
 ## Consequences
 
 换地址或换模型只改 `.env`，不用重编。代价是模型 ID 不再受类型约束，写错要等首个请求返回 404/400 才暴露，因此 `.env.example` 必须写明"完整 URL"与"模型 ID 由供应商决定"。默认值仍是官方 `deepseek-flash`，官方部署行为不变。旧 PM/编排路径已移除，`DEEPSEEK_MODEL` 只影响当前分析/执行适配器。
+
+新工作区的模型请求和调用边界见[原生模型协议](../architecture/2026-12-16-native-model-protocols.md)。

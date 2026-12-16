@@ -30,3 +30,5 @@ Status: implemented
 ## Verification
 
 适配器测试覆盖正文原样保留、不发送 response_format、空回复和截断不触发 JSON 修复；服务测试覆盖两种包装字段的检查点复用，主流程回归覆盖讨论、裁决与执行集成。`TMPDIR=/private/tmp npm test` 在允许 Git 临时目录查询的环境中通过 123 项、跳过 2 项平台专用测试；`npm run build` 通过。未调用真实模型重新制作番茄钟。
+
+新工作区的模型请求和调用边界见[原生模型协议](../architecture/2026-12-16-native-model-protocols.md)。
