@@ -9,7 +9,7 @@
 }
 .handoff select {
   border: 1px solid var(--line);
-  background: white;
+  background: var(--surface);
   border-radius: 8px;
   padding: 7px 10px;
   max-width: 75%;
@@ -64,7 +64,7 @@
   font-weight: 600;
 }
 .discussion .conclusion {
-  border-left: 3px solid #99d7ce;
+  border-left: 3px solid var(--accent-line);
   padding-left: 16px;
 }
 .sr-only {
@@ -91,7 +91,7 @@
   display: block;
   margin: 0 auto;
   background: var(--accent);
-  color: white;
+  color: var(--on-accent);
 }
 
 .node-card.compact {
@@ -152,7 +152,7 @@
   border: 1px solid var(--line);
   border-radius: 9px;
   color: var(--ink);
-  background: white;
+  background: var(--surface);
   align-items: center;
   cursor: pointer;
 }

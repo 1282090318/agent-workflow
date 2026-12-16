@@ -2,6 +2,7 @@ import { useEffect, useRef, useState } from 'react';
 import { SpecField, HandoffField, targets } from '../delivery/Specifications';
 import type { Catalog, Workflow, Handoff, Summary, Resource, Values } from '@weave/core/public';
 import { api, request, status, type NodeCatalog } from '../api/index';
+import ThemePicker from '../theme/ThemePicker';
 import Resources from '../settings/Resources';
 import Editor, { blank } from '../workflow/Editor';
 import WorkspaceDialog from '../workspace/WorkspaceDialog';
@@ -10,6 +11,7 @@ import Run from '../workspace/Run';
 import Icon from '../primitives/Icon';
 import 'bootstrap-icons/font/bootstrap-icons.css';
 import '@xyflow/react/dist/style.css';
+import '../theme/tokens.css';
 import './workbench.css';
 import '../primitives/markdown-text.css';
 import '../theme/base.css';
@@ -291,6 +293,7 @@ export function App() {
               <Icon name="list" />
             </button>
             <h1>{title}</h1>
+            <ThemePicker />
           </div>
         </header>
         {error && (
