@@ -13,12 +13,27 @@ import Canvas from './Canvas';
 import { Delivery, Discussion, type Transfer } from './Delivery';
 import PromptDetails, { RequestUsage } from './PromptDetails';
 
+function responses(item: Interaction, values: Answer) {
+  return item.questions
+    .map((q) => {
+      const a = values[q.id];
+      const options = q.options.filter((o) => a?.selected?.includes(o.id)).map((o) => o.label);
+      return (
+        q.question +
+        '\n' +
+        (a?.skip ? '已跳过' : [...options, a?.text].filter(Boolean).join('、') || '未回答')
+      );
+    })
+    .join('\n\n');
+}
 function Todo({
+  onEdit,
   item,
   refresh,
   online,
   visible,
 }: {
+  onEdit: (answer?: Answer) => void;
   visible: boolean;
   item: Interaction;
   refresh: () => void;
@@ -39,6 +54,7 @@ function Todo({
         { answers, expectedVersion: version },
         draft ? 'PUT' : 'POST',
       );
+      if (!draft) onEdit();
       rev(result.revision);
       saved(draft ? '草稿已保存' : '回答已提交');
       refresh();
@@ -72,6 +88,7 @@ function Todo({
             <button
               type="button"
               onClick={() => {
+                onEdit();
                 set(item.draft ?? {});
                 rev(item.revision);
                 problem('');
@@ -95,7 +112,9 @@ function Todo({
           const a = answers[q.id] ?? {};
           const change = (v: typeof a) => {
             saved('');
-            set({ ...answers, [q.id]: { ...a, ...v } });
+            const next = { ...answers, [q.id]: { ...a, ...v } };
+            set(next);
+            onEdit(next);
           };
           return (
             <fieldset key={q.id}>
@@ -259,6 +278,15 @@ export default function Run({
   back: () => void;
   copy: (value: Workflow) => void;
 }) {
+  const [edits, remember] = useState<Record<string, Answer>>({});
+  function edit(key: string, a?: Answer) {
+    remember((old) => {
+      const next = { ...old };
+      if (a) next[key] = a;
+      else delete next[key];
+      return next;
+    });
+  }
   const [view, set] = useState<Snapshot>(),
     [online, connect] = useState(false),
     [error, problem] = useState(''),
@@ -276,7 +304,22 @@ export default function Run({
   const [started, init] = useState(false);
   useEffect(() => {
     if (started || !view) return;
-    if (view.status === 'completed' && (view.delivery || view.specifications.length)) selectTab('交付');
+    const saved = history.state?.weave;
+    if (saved?.id === id) {
+      const frame = all(view.graph).find((f) => f.id === saved.frame);
+      if (!frame) notify('原展开版本不可用，已返回根图。');
+      else {
+        go(frame.id);
+        if (saved.node) {
+          const selected = frame.slots.find((s) => s.id === saved.node);
+          if (selected) select(selected.node);
+          else notify('原节点调用已经结束，可在调用轨迹查看历史。');
+        }
+        if (saved.report) setReport(saved.report);
+        selectTab(saved.tab);
+      }
+    } else if (view.status === 'completed' && (view.delivery || view.specifications.length))
+      selectTab('交付');
     else if (
       view.discussion.length ||
       view.workflow.graph.nodes.some((n) =>
@@ -288,6 +331,12 @@ export default function Run({
       selectTab('讨论');
     init(true);
   }, [view, started]);
+  useEffect(() => {
+    if (!started || !view || location.hash !== '#run/' + id) return;
+    const frame = all(view.graph).find((f) => f.id === level) ?? view.graph;
+    const node = frame.slots.find((s) => s.node === selected)?.id;
+    history.replaceState({ ...history.state, weave: { id, frame: frame.id, node, tab, report } }, '');
+  }, [started, view, level, selected, tab, report, id]);
   const refresh = () => bump((v) => v + 1);
   useEffect(() => {
     let source: EventSource | undefined,
@@ -423,6 +472,12 @@ export default function Run({
     f = frames.find((f) => f.id === level) ?? v.graph;
   const slot = f.slots.find((s) => s.node === selected);
   const todoItems = v.interactions.filter((x) => x.status === 'Pending');
+  const conflicts = v.interactions.filter(
+    (x) =>
+      x.status !== 'Pending' &&
+      edits[x.id] &&
+      (!x.answer || responses(x, x.answer) !== responses(x, edits[x.id])),
+  );
   const current = todoItems.find((x) => x.id === todo);
   const tabs = [
     ...(v.discussion.length ||
@@ -512,6 +567,29 @@ export default function Run({
         <p role="alert" className="notice">
           {error || v.reason || notice}
         </p>
+      )}
+      {!!conflicts.length && (
+        <section className="notice conflict-answers" aria-label="待办冲突">
+          {conflicts.map((q) => (
+            <details key={q.id} open>
+              <summary>
+                {q.answer ? '其他窗口已提交回答' : '原待办已失效'} · {q.title}
+              </summary>
+              {q.answer && (
+                <>
+                  <h4>已生效的回答</h4>
+                  <pre>{responses(q, q.answer)}</pre>
+                </>
+              )}
+              <h4>本窗口未提交的内容</h4>
+              <pre>{responses(q, edits[q.id])}</pre>
+              <button onClick={() => navigator.clipboard.writeText(responses(q, edits[q.id]))}>
+                复制我的内容
+              </button>
+              <button onClick={() => edit(q.id)}>关闭提示</button>
+            </details>
+          ))}
+        </section>
       )}
       {v.interactions.some((x) => x.status === 'Answered') && <small className="notice">已答待消费</small>}
       {tab === '执行画布' && (
@@ -676,7 +754,14 @@ export default function Run({
             {current && <button onClick={() => pick(undefined)}>收起</button>}
           </div>
           {todoItems.map((q) => (
-            <Todo key={q.id} item={q} visible={current === q} refresh={refresh} online={online} />
+            <Todo
+              onEdit={(a) => edit(q.id, a)}
+              key={q.id}
+              item={q}
+              visible={current === q}
+              refresh={refresh}
+              online={online}
+            />
           ))}
         </section>
       )}

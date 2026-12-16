@@ -31,22 +31,43 @@ export async function request<T>(
   method = body ? 'POST' : 'GET',
   signal?: AbortSignal,
 ): Promise<T> {
-  const key = crypto.randomUUID();
+  const payload = body === undefined ? undefined : JSON.stringify(body);
+  // Retain only an opaque key and digest while the server result is uncertain.
+  let slot = '';
+  if (method !== 'GET' && !path.endsWith('/credential') && path !== 'workflows/validate') {
+    const digest = await crypto.subtle.digest(
+      'SHA-256',
+      new TextEncoder().encode(JSON.stringify([method, path, payload])),
+    );
+    slot =
+      'weave.pending.' +
+      Array.from(new Uint8Array(digest), (v) => v.toString(16).padStart(2, '0')).join('');
+  }
+  const key = (slot && sessionStorage.getItem(slot)) || crypto.randomUUID();
   for (let retry = 0; ; retry++) {
     const csrf = await getSession();
-    let response: Response;
+    let response: Response, result;
+    if (slot) sessionStorage.setItem(slot, key);
     try {
       response = await fetch(prefix + path, {
         method,
         headers: { 'Content-Type': 'application/json', 'X-Weave-CSRF': csrf, 'Idempotency-Key': key },
-        signal: signal ?? AbortSignal.timeout(30000),
-        body: body === undefined ? undefined : JSON.stringify(body),
+        signal: signal ? AbortSignal.any([signal, AbortSignal.timeout(30000)]) : AbortSignal.timeout(30000),
+        body: payload,
       });
+      result = await response.json();
     } catch (e) {
-      if (retry || signal?.aborted) throw e;
+      if (signal?.aborted) throw e;
+      if (retry) throw slot ? Error('尚未收到命令回执。请保留原内容重试，系统将核对同一条命令。') : e;
       continue;
     }
-    const result = await response.json();
+    if (
+      slot &&
+      response.status < 500 &&
+      result.code !== 'SESSION_REQUIRED' &&
+      sessionStorage.getItem(slot) === key
+    )
+      sessionStorage.removeItem(slot);
     if (!retry && result.code === 'SESSION_REQUIRED') {
       session = undefined;
       continue;

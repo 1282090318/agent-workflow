@@ -716,3 +716,13 @@ pre {
 .graph-bar {
   flex-wrap: wrap;
 }
+
+.conflict-answers {
+  max-height: 36dvh;
+  overflow: auto;
+  flex: none;
+}
+.conflict-answers pre {
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}

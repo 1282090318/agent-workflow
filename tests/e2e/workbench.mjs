@@ -57,7 +57,23 @@ try {
   await button('选择当前目录').click();
   await p.locator('dialog').waitFor({ state: 'hidden' });
   await p.locator('textarea').first().fill('保存笔记时去掉标题首尾空格');
+  const attempts = [];
+  await p.route('**/api/v1/runs', async (route) => {
+    if (route.request().method() !== 'POST') return route.continue();
+    attempts.push(route.request().headers()['idempotency-key']);
+    const response = await route.fetch();
+    assert.equal(response.status(), 200);
+    if (attempts.length < 3) return route.abort();
+    await route.fulfill({ response });
+  });
   await button('启动工作流').click();
+  await p.getByText(/尚未收到命令回执/).waitFor();
+  await button('启动工作流').click();
+  await p.locator('.state.completed').waitFor();
+  assert.equal(attempts.length, 3);
+  assert.equal(new Set(attempts).size, 1);
+  assert.equal(await p.locator('.task-row').count(), 1);
+  await p.unroute('**/api/v1/runs');
   await p.locator('.state.completed').waitFor();
   for (const width of [1181, 1179, 1101, 1099, 701, 699, 601, 599, 390]) {
     await p.setViewportSize({ width, height: 844 });
@@ -131,13 +147,21 @@ try {
   await second.getByText(/其他窗口已保存/).waitFor({ timeout: 6000 });
   assert.equal(await second.getByLabel('是否拒绝空标题？').inputValue(), '未保存的意见');
   assert.equal(await second.getByRole('button', { name: '提交回答' }).isDisabled(), true);
-  await second.close();
+
   await p.getByText('草稿已保存').waitFor();
   await p.reload();
   await button('1 待处理').click();
   assert.equal(await p.getByLabel('是否拒绝空标题？').inputValue(), '拒绝保存');
   await button('提交回答').click();
   await p.locator('.state.completed').waitFor();
+  const conflict = second.getByLabel('待办冲突');
+  await conflict.getByText('已生效的回答').waitFor({ timeout: 5000 });
+  assert.match(await conflict.innerText(), /未保存的意见/);
+  assert.match(await conflict.innerText(), /拒绝保存/);
+  assert.equal(await second.getByRole('button', { name: '提交回答' }).count(), 0);
+  await conflict.getByText('关闭提示').click();
+  await conflict.waitFor({ state: 'hidden' });
+  await second.close();
   assert.deepEqual(errors, []);
   console.log('通过：图编辑、目录、任务、断点、重连、草稿和回答');
 } finally {
