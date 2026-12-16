@@ -30,3 +30,5 @@ Status: implemented
 ## Verification
 
 用 `npm test` 核对通过数及平台专用跳过项，用 `npm run build` 检查测试类型与前端构建。完整测试仍需要可启动本机 Git，无需真实模型或外部网络。
+
+新版界面契约见[工作台与图引擎](../feature/2026-12-16-workbench-contract.md)。

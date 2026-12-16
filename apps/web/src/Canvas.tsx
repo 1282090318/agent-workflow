@@ -1,0 +1,310 @@
+import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
+import {
+  ReactFlow,
+  ReactFlowProvider,
+  Background,
+  Controls,
+  Handle,
+  Position,
+  MarkerType,
+  useReactFlow,
+  type NodeProps,
+  type Connection,
+} from '@xyflow/react';
+import type { Graph, Node, Edge, Workflow, Shape, Ports, PublicFrame, Values } from '@weave/core/public';
+import { status, type NodeCatalog } from './api';
+import PanelResize from './PanelResize';
+export const from = (e: Edge) => (e.kind === 'data' ? e.from[0] : e.from);
+export const to = (e: Edge) => (e.kind === 'data' ? e.to[0] : e.to);
+export function ports(n: Node, types: NodeCatalog): Shape {
+  const config = n.config;
+  if (n.type === 'start') return { inputs: {}, outputs: (config.outputs as Ports) ?? {} };
+  if (n.type === 'end') return { inputs: (config.inputs as Ports) ?? {}, outputs: {} };
+  if (n.type === 'condition')
+    return { inputs: config.inputs as Ports, outputs: { ...(config.inputs as Ports), result: 'Boolean' } };
+  if (n.type === 'subgraph') {
+    const g = config.graph as Graph;
+    return {
+      inputs: (g?.nodes?.find((n) => n.type === 'start')?.config.outputs as Ports) ?? {},
+      outputs: (g?.nodes?.find((n) => n.type === 'end')?.config.inputs as Ports) ?? {},
+    };
+  }
+  const meta = types.nodes.find(
+    (t) => t.type === n.type && (n.type === 'agent' || t.name === n.config.name),
+  );
+  return {
+    inputs: n.type === 'tool' ? ((config.inputs as Ports) ?? {}) : (meta?.inputs ?? {}),
+    outputs: meta?.outputs ?? {},
+  };
+}
+export function checkEdge(g: Graph, e: Edge, types: NodeCatalog) {
+  const a = g.nodes.find((n) => n.id === from(e)),
+    b = g.nodes.find((n) => n.id === to(e));
+  if (!a || !b || a === b || a.type === 'end' || b.type === 'start')
+    throw Error('请选择有效的起点和终点。');
+  if (e.kind === 'data') {
+    const output = ports(a, types).outputs[e.from[1]],
+      input = ports(b, types).inputs[e.to[1]];
+    if (!input || !output || output.replace(/\?$/, '') !== input.replace(/\?$/, ''))
+      throw Error('输出为 ' + output + '，目标需要 ' + input);
+    if (g.edges.some((edge) => edge.kind === 'data' && edge.to[0] === b.id && edge.to[1] === e.to[1]))
+      throw Error('该输入已连接，请先移除原连线。');
+  }
+  if (e.kind === 'feedback' && a.type !== 'condition') throw Error('仅条件节点可以返回上一轮。');
+  if (e.kind !== 'feedback') {
+    const seen = new Set([b.id]);
+    for (const id of seen)
+      for (const edge of g.edges) if (edge.kind !== 'feedback' && from(edge) === id) seen.add(to(edge));
+    if (seen.has(a.id)) throw Error('普通连线不能形成环。');
+  }
+  if (g.edges.some((edge) => JSON.stringify(edge) === JSON.stringify(e))) throw Error('连线已存在。');
+}
+type Card = { name: string; kind: string; shape: Shape; state?: string; label: string; selected: boolean };
+function PortCard({ data }: NodeProps) {
+  const { name, kind, shape, state, label, selected } = data as Card;
+  function handles(ports: Ports, input: boolean) {
+    return (
+      <div className="ports">
+        {Object.entries(ports ?? {}).map(([k, t]) => (
+          <div className="port" key={k}>
+            <Handle
+              type={input ? 'target' : 'source'}
+              position={input ? Position.Left : Position.Right}
+              id={k}
+              className="data-port"
+            />
+            <b>{k}</b>
+            <small>
+              {t}
+              {!t.endsWith('?') ? ' *' : ''}
+            </small>
+          </div>
+        ))}
+      </div>
+    );
+  }
+  return (
+    <div className={'node-card ' + (selected ? 'selected ' : '') + (state ?? '')}>
+      {kind !== 'start' && (
+        <Handle type="target" position={Position.Top} id="$control" className="control-port" />
+      )}
+      <header>
+        <span>{label || kind}</span>
+        <small>{state ? status(state) : '控制'}</small>
+      </header>
+      <strong>{name}</strong>
+      <div className="port-grid">
+        {handles(shape.inputs, true)}
+        {handles(shape.outputs, false)}
+      </div>
+      {kind !== 'end' && (
+        <Handle type="source" position={Position.Bottom} id="$control" className="control-port" />
+      )}
+    </div>
+  );
+}
+const nodeTypes = { card: PortCard };
+function place(g: Graph) {
+  const depth = new Map<string, number>();
+  for (let i = 0; i < g.nodes.length; i++) {
+    let changed = false;
+    for (const e of g.edges)
+      if (e.kind !== 'feedback') {
+        const next = (depth.get(from(e)) ?? 0) + 1;
+        if ((depth.get(to(e)) ?? 0) < next) {
+          depth.set(to(e), next);
+          changed = true;
+        }
+      }
+    if (!changed) break;
+  }
+  const offsets = new Map<number, number>();
+  return Object.fromEntries(
+    g.nodes.map((n) => {
+      const level = depth.get(n.id) ?? 0;
+      const x = offsets.get(level) ?? 0;
+      offsets.set(level, x + 320);
+      return [n.id, { x, y: level * 240 }];
+    }),
+  );
+}
+type Props = {
+  graph: Graph;
+  types: NodeCatalog;
+  layout?: Workflow['layout'];
+  frame?: PublicFrame;
+  selected?: string;
+  onSelect: (id?: string) => void;
+  onMove?: (positions: NonNullable<Workflow['layout']>) => void;
+  onLink?: (e: Edge) => void;
+  onAdd?: (i: number, pos: { x: number; y: number }) => void;
+  onError?: (message: string) => void;
+  children?: ReactNode;
+};
+function View(props: Props) {
+  const { types, graph: g, layout, frame, selected, onSelect, onMove, onLink, onAdd } = props;
+  const [list, setList] = useState(matchMedia('(max-width:700px)').matches);
+  const [local, setLocal] = useState<Workflow['layout']>({});
+  useEffect(() => {
+    const media = matchMedia('(max-width:700px)');
+    const change = () => setList(media.matches);
+    media.addEventListener('change', change);
+    return () => media.removeEventListener('change', change);
+  }, []);
+  const [edge, setEdge] = useState<number>();
+  const panel = useRef<HTMLElement>(null);
+  const flow = useReactFlow();
+  const positions = useMemo(() => place(g), [g]);
+  const chosen = edge !== undefined ? g.edges[edge] : undefined;
+  const nodes = g.nodes.map((n) => {
+    const meta = types.nodes.find(
+      (t) => t.type === n.type && ((n.type !== 'module' && n.type !== 'tool') || n.config.name === t.name),
+    );
+    const state = frame?.slots.find((s) => s.node === n.id)?.status;
+    const data: Card = {
+      label: meta?.title ?? n.type,
+      name: n.label || n.id,
+      kind: n.type,
+      state,
+      shape: ports(n, types),
+      selected: n.id === selected || (!!chosen && [from(chosen), to(chosen)].includes(n.id)),
+    };
+    return {
+      id: n.id,
+      type: 'card',
+      data: { ...data },
+      position: local?.[n.id] ?? layout?.[n.id] ?? positions[n.id],
+      ariaLabel: data.name,
+    };
+  });
+  const edges = g.edges.map((e, i) => ({
+    id: String(i),
+    source: from(e),
+    target: to(e),
+    type: 'smoothstep',
+    sourceHandle: e.kind === 'data' ? e.from[1] : '$control',
+    targetHandle: e.kind === 'data' ? e.to[1] : '$control',
+    markerEnd: { type: MarkerType.ArrowClosed },
+    label:
+      (e.kind === 'data' ? e.from[1] : e.kind === 'feedback' ? '反馈' : '控制') +
+      (e.when === undefined ? '' : e.when ? ' · 是' : ' · 否'),
+    style: {
+      strokeWidth: edge === i ? 3 : 1.5,
+      stroke: edge === i ? '#0F766E' : e.kind === 'feedback' ? '#96530E' : '#93a7a5',
+      strokeDasharray: e.kind === 'control' ? '6 4' : undefined,
+    },
+  }));
+  const connect = (c: Connection) => {
+    if (!c.sourceHandle || !c.targetHandle) return;
+    if ((c.sourceHandle === '$control') !== (c.targetHandle === '$control'))
+      return props.onError?.('数据与控制端口不能互连。');
+    onLink?.(
+      c.sourceHandle === '$control'
+        ? { kind: 'control', from: c.source, to: c.target }
+        : { kind: 'data', from: [c.source, c.sourceHandle], to: [c.target, c.targetHandle] },
+    );
+  };
+  useEffect(() => {
+    if (!list) requestAnimationFrame(() => void flow.fitView({ padding: 0.2, maxZoom: 1 }));
+  }, [list, g.nodes.length, flow]);
+  return (
+    <div className="board">
+      <section className="graph-area">
+        <div className="graph-bar">
+          <div className="switch">
+            <button aria-pressed={!list} onClick={() => setList(false)}>
+              画布
+            </button>
+            <button aria-pressed={list} onClick={() => setList(true)}>
+              列表
+            </button>
+          </div>
+          <small>
+            {g.nodes.length} 个节点 · {g.edges.length} 条连线
+          </small>
+          {!list && <button onClick={() => flow.fitView({ maxZoom: 1 })}>适应</button>}
+        </div>
+        {list ? (
+          <div className="node-list">
+            {nodes.map((n) => (
+              <button className={n.data.selected ? 'picked' : ''} key={n.id} onClick={() => onSelect(n.id)}>
+                <span>
+                  {n.data.label} · {n.data.name}
+                </span>
+                <small>
+                  {status(n.data.state ?? '')}{' '}
+                  {g.edges
+                    .filter((e) => to(e) === n.id)
+                    .map(from)
+                    .join('、')}
+                </small>
+              </button>
+            ))}
+          </div>
+        ) : (
+          <div
+            className="flow"
+            onDragOver={(e) => e.preventDefault()}
+            onDrop={(e) => {
+              const index = e.dataTransfer.getData('application/weave');
+              if (index) onAdd?.(Number(index), flow.screenToFlowPosition({ x: e.clientX, y: e.clientY }));
+            }}
+          >
+            <ReactFlow
+              nodes={nodes}
+              edges={edges}
+              nodeTypes={nodeTypes}
+              fitView
+              fitViewOptions={{ maxZoom: 1, padding: 0.2 }}
+              minZoom={0.1}
+              maxZoom={2}
+              nodesConnectable={!!onLink}
+              onConnect={connect}
+              deleteKeyCode={null}
+              onNodeClick={(_, n) => {
+                setEdge(undefined);
+                onSelect(n.id);
+              }}
+              onEdgeClick={(_, e) => setEdge(Number(e.id))}
+              onNodesChange={(changes) => {
+                for (const c of changes)
+                  if (c.type === 'position' && c.position)
+                    setLocal((old) => ({ ...old, [c.id]: c.position! }));
+              }}
+              onNodeDragStop={(_, node) => onMove?.({ ...layout, ...local, [node.id]: node.position })}
+              onPaneClick={() => {
+                setEdge(undefined);
+                onSelect();
+              }}
+            >
+              <Background gap={20} color="#cbd6d5" />
+              <Controls showInteractive={false} />
+            </ReactFlow>
+          </div>
+        )}
+      </section>
+      {props.children && (
+        <aside id="detail" ref={panel} className="details">
+          <PanelResize
+            controls="detail"
+            className="left-resize"
+            side="left"
+            panel={panel}
+            widthProperty="--panel"
+            label="调整详情宽度"
+            minWidth={200}
+            maxWidth={(el) => Math.min(480, (el.parentElement?.offsetWidth ?? 700) - 220)}
+          />
+          <div className="detail-scroll">{props.children}</div>
+        </aside>
+      )}
+    </div>
+  );
+}
+export default function Canvas(p: Props) {
+  return (
+    <ReactFlowProvider>
+      <View {...p} />
+    </ReactFlowProvider>
+  );
+}
