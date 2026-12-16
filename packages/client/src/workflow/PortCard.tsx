@@ -19,6 +19,15 @@ export type Card = {
   activeOutput?: string;
 };
 
+const categories: Record<Kind, string> = {
+  start: '输入',
+  end: '结果',
+  module: '业务模块',
+  tool: '工具',
+  agent: '智能体',
+  condition: '分支',
+  subgraph: '嵌套工作流',
+};
 const icons = {
   start: 'play-fill',
   end: 'stop-fill',
@@ -68,21 +77,7 @@ export function PortCard({ data }: NodeProps) {
   const title = (
     <span className="node-kind">
       <Icon name={icons[kind]} size={14} />
-      {name === label
-        ? kind === 'start'
-          ? '输入'
-          : kind === 'end'
-            ? '结果'
-            : kind === 'module'
-              ? '业务模块'
-              : kind === 'tool'
-                ? '工具'
-                : kind === 'agent'
-                  ? '智能体'
-                  : kind === 'condition'
-                    ? '分支'
-                    : '嵌套工作流'
-        : label}
+      {name === label ? categories[kind] : label}
     </span>
   );
   if (state)
