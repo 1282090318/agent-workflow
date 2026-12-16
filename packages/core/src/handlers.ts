@@ -15,6 +15,7 @@ import { definition, modelFor, type Runtime } from './runtime';
 import { builtins } from './catalog';
 
 export type Extensions = {
+  stages?: (runtime: Runtime) => Record<string, Handler>;
   modules?: (runtime?: Runtime) => Record<string, Handler>;
   records?: Record<string, (v: unknown) => boolean>;
 };
@@ -30,6 +31,16 @@ const toolRegistry = new Registry([
 export function handlers(c: Catalog, ext: Extensions = {}, rt?: Runtime) {
   const modules = ext.modules?.(rt) ?? {};
   const handler = (node: Node): Handler => {
+    if (rt?.job.run && ext.stages) {
+      const stages = ext.stages(rt);
+      const key =
+        node.type === 'agent' && node.config.execution
+          ? 'task-agent'
+          : node.type === 'module'
+            ? String(node.config.name)
+            : '';
+      if (Object.hasOwn(stages, key)) return stages[key];
+    }
     if (node.type === 'agent')
       return {
         version: 1,

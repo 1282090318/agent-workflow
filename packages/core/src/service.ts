@@ -205,6 +205,8 @@ export class Service {
       string
     >;
     for (const [name, type] of Object.entries(fields ?? {})) {
+      if (['RepositoryBase', 'TaskPlan'].includes(type.replace(/\?$/, '')) && inputs[name] != null)
+        throw Error('INTERNAL_PORT');
       if (type.replace(/\?$/, '') === 'DesignSpec' && inputs[name] != null)
         inputs[name] = this.documents.design(input.workspaceId, inputs[name] as Ref);
       if (type.replace(/\?$/, '') === 'RequirementSpec' && inputs[name] != null) {
@@ -301,7 +303,15 @@ export class Service {
     )
       throw new Conflict('INTERACTION_CONFLICT', item?.revision);
     const slot = allSlots(job).find((s) => s.id === item.source);
-    if (!slot || slot.status !== 'waiting' || !slot.waits?.includes(id))
+    const frame = [...frames(job.run.root)].find((f) => slots(f).includes(slot!));
+    if (
+      !slot ||
+      !frame ||
+      frame.status !== 'running' ||
+      (frame.draining && !frame.draining.includes(slot.node)) ||
+      slot.status !== 'waiting' ||
+      !slot.waits?.includes(id)
+    )
       throw new Conflict('STALE_INTERACTION');
     submit(item, expected, answer, draft);
     if (!draft) {

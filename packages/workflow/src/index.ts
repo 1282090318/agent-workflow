@@ -51,6 +51,7 @@ export type Frame = {
   slots: Record<string, Slot>;
   history: Slot[];
   iteration: number;
+  draining?: string[];
   status: 'running' | 'completed' | 'blocked' | 'superseded' | 'cancelled' | 'failed';
   output?: Values;
   reason?: string;
@@ -79,6 +80,7 @@ export type Outcome =
   | { status: 'paused' }
   | { status: 'cancelled' }
   | { status: 'failed' | 'blocked'; reason: string }
+  | { status: 'drain'; nodes: string[] }
   | { status: 'expand'; graph: Graph; input: Values; version: number; limit?: number };
 export type Execution = {
   run: Run;
@@ -266,7 +268,17 @@ export function createWorkflow(opts: Options) {
         s.reason = result.reason;
       } else if (result.status === 'cancelled') command(run, 'cancel');
       else if (result.status === 'paused') s.status = 'paused';
-      else if (result.status === 'expand') expand(run, s, result);
+      else if (result.status === 'drain') {
+        if (
+          s.child?.status !== 'blocked' ||
+          !result.nodes.length ||
+          result.nodes.some((id) => !s.child?.slots[id])
+        )
+          throw Error('INVALID_DRAIN');
+        s.child.draining = result.nodes;
+        s.child.status = 'running';
+        s.status = 'expanded';
+      } else if (result.status === 'expand') expand(run, s, result);
       else fail(run, f, s, result.reason, result.status === 'blocked');
     } catch (error) {
       if (signal.aborted) s.status = 'cancelled';
@@ -284,6 +296,7 @@ export function createWorkflow(opts: Options) {
       for (const n of f.graph.nodes) {
         if (run.status !== 'running' || run.root.status !== 'running' || f.status !== 'running') break;
         const s = f.slots[n.id];
+        if (f.draining && !f.draining.includes(n.id)) continue;
         try {
           if (s.status === 'expanded' && s.child) {
             changed = schedule(s.child) || changed;
@@ -341,6 +354,11 @@ export function createWorkflow(opts: Options) {
           changed = true;
         }
         save(run, 'node.' + s.status, s);
+      }
+      if (f.status === 'running' && f.draining && f.draining.every((id) => terminal(f.slots[id].status))) {
+        delete f.draining;
+        f.status = 'blocked';
+        changed = true;
       }
       if (f.status === 'running' && slots(f).every((s) => ['completed', 'skipped'].includes(s.status))) {
         const ends = f.graph.nodes.filter((n) => n.type === 'end' && f.slots[n.id].status === 'completed');
@@ -403,7 +421,12 @@ export function createWorkflow(opts: Options) {
     for (const f of frames(run.root))
       if (f.status === 'running')
         for (const s of slots(f)) {
-          if (s.status !== 'waiting' || !s.waits?.includes(id)) continue;
+          if (
+            s.status !== 'waiting' ||
+            !s.waits?.includes(id) ||
+            (f.draining && !f.draining.includes(s.node))
+          )
+            continue;
           if (s.reason === 'feedback_limit') run.feedbackLimit += opts.feedbackLimit ?? 100;
           s.status = 'pending';
           if (run.status === 'waiting') run.status = 'running';

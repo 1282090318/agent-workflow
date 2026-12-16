@@ -40,13 +40,22 @@ export function summary(j: Job): Summary {
 }
 export function snapshot(j: Job): Snapshot {
   const status = j.run.status;
+  const enabled = new Set(
+    [...frames(j.run.root)]
+      .filter((f) => f.status === 'running')
+      .flatMap((f) =>
+        slots(f)
+          .filter((s) => s.status === 'waiting' && (!f.draining || f.draining.includes(s.node)))
+          .flatMap((s) => s.waits ?? []),
+      ),
+  );
   return {
     ...summary(j),
     workflow: j.workflow,
     workflowVersion: j.workflowVersion,
     workspace: getWorkspace(j),
     graph: graph(j.run.root),
-    interactions: Object.values(j.interactions),
+    interactions: Object.values(j.interactions).filter((i) => i.status !== 'Pending' || enabled.has(i.id)),
     operations: Object.values(j.operations),
     actions: terminal(status)
       ? j.cleanup?.length || Object.values(j.operations).some((o) => o.status === 'unknown')
@@ -101,6 +110,7 @@ export function trace(j: Job) {
             invocationId: i.id,
             tools: batch?.entries.map((e) => ({
               id: e.call.id,
+              evidenceRef: e.key,
               name: e.call.name,
               arguments: e.call.arguments,
               status: e.result?.status,

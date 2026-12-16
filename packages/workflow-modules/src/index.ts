@@ -1,3 +1,5 @@
+import { baseline, execution } from './task-execution';
+export { stages } from './task-execution';
 import { planning } from './task-planning';
 import { debate } from './multi-agent-debate';
 import { requirements, design } from './requirement-analysis';
@@ -8,9 +10,13 @@ export function modules(rt?: ModuleRuntime) {
     'requirement-analysis': requirements(rt),
     'design-spec': design(rt),
     'task-planning': planning(rt),
+    'git-baseline': baseline(rt),
+    'task-execution': execution(rt),
   };
 }
 export const records = {
+  RepositoryBase: (v: any) =>
+    typeof v?.root === 'string' && typeof v?.common === 'string' && typeof v?.sha === 'string',
   TaskPlan: (v: unknown) => validRef(v) && 'tasks' in v && Array.isArray(v.tasks) && v.tasks.length > 0,
   RequirementSpec: (v: any) => {
     try {

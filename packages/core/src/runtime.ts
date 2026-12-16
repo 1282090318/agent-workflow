@@ -488,6 +488,12 @@ export class Runtime {
       const extra = o.extra?.(agent, inv) ?? [];
       const tools = this.tools(ctx, cwd, agent, extra);
       const host = this.host(ctx, cwd, inv.id, o.settle);
+      const policy = host.policy!;
+      host.policy = (call) =>
+        (inv.commits.result || inv.commits.blocker || inv.commits.review) &&
+        ['shell', 'write_file', 'apply_patch'].includes(call.name)
+          ? 'deny'
+          : policy(call);
       const streams = new Map<string, ReturnType<Runtime['redact']['stream']>>();
       const progress = (step: Step, type: string, text: string) => {
         const key = step.requestId + type;

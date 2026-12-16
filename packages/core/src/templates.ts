@@ -1,9 +1,9 @@
 import { readFileSync, readdirSync } from 'node:fs';
 import { join } from 'node:path';
 import type { Database } from '@weave/dao';
-import { modules, records } from '@weave/workflow-modules';
+import { modules, records, stages } from '@weave/workflow-modules';
 import type { Extensions } from './handlers';
-export const business: Extensions = { modules, records };
+export const business: Extensions = { modules, records, stages };
 export function install(db: Database, root: string) {
   db.transaction(() => {
     for (const kind of ['agents', 'workflows']) {
