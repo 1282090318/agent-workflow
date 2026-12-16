@@ -129,3 +129,46 @@ test('导入外部设计要求正文与可验收条件，内部引用只能来�
   spec.acceptanceCriteria[0].requirementIds.push('R-1');
   assert.throws(() => checkSpec(spec), /UNKNOWN_REQUIREMENT/);
 });
+
+test('同次响应缺少正文或同时提交多章时保留草稿，单章成功后只发布一次', async (t) => {
+  const [open, speech, , finish] = candidate();
+  const { s, input } = environment(t, [
+    open,
+    speech,
+    answer('旧正文', closeTopic(), finishDiscussion()),
+    answer('', call('submit_section', { title: '空白' })),
+    answer(
+      '归属不明',
+      call('submit_section', { title: '甲' }, 'a'),
+      call('submit_section', { title: '乙' }, 'b'),
+    ),
+    answer(
+      '唯一有效章节',
+      call('submit_section', { title: '保存' }),
+      call('add_requirement', { text: '拒绝空白标题', sectionId: 'S1' }),
+      call('finalize_requirement_spec', { title: '笔记' }),
+    ),
+    finish,
+    ...review(),
+    ...design(),
+  ]);
+  t.after(() => s.close());
+  const id = s.start(input).id;
+  await s.idle();
+  const result = s.snapshot(id);
+  assert.equal(result.status, 'completed', result.reason);
+  const req = result.output!.requirement as RequirementSpec;
+  assert.deepEqual(
+    req.sections.map((x) => x.markdown),
+    ['唯一有效章节'],
+  );
+  const calls = Object.values(s.load(id).agents)
+    .find((a) => a.definition.name === '需求主持人')!
+    .invocations[0].requests.flatMap((r) => r.batch?.entries ?? [])
+    .filter((e) => e.call.name === 'submit_section');
+  assert.deepEqual(
+    calls.map((c) => (c.result?.status === 'error' ? c.result.code : c.result?.status)),
+    ['EMPTY_SECTION_BODY', 'AMBIGUOUS_SECTION_BODY', 'AMBIGUOUS_SECTION_BODY', 'success'],
+  );
+  assert.match(calls[0].modelContent!, /同一条回复/);
+});

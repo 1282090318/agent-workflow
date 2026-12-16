@@ -124,14 +124,19 @@ export function specTools(
           (e.call.arguments as any)?.moveOnly !== true,
       ).length !== 1
     )
-      return fail('AMBIGUOUS_SECTION_BODY');
+      return fail('AMBIGUOUS_SECTION_BODY', '一条回复只能提交或改写一章，请逐章操作。');
     const md = step.reply?.text;
-    return md?.trim() ? md : fail('EMPTY_SECTION_BODY');
+    return md?.trim()
+      ? md
+      : fail(
+          'EMPTY_SECTION_BODY',
+          '本次只收到了工具调用。下一条回复请先直接输出章节 Markdown 段落，紧接着在同一条回复末尾调用章节工具。工具调用之前必须已有普通文本，标题参数、推理和上一步的正文均不计入。请勿重复发送空调用。',
+        );
   }
   const tools: Tool[] = [
     define(
       'submit_section',
-      '本次响应正文全部用作一章 Markdown，每次响应最多提交一章。',
+      '先用普通文本写一段完整的 Markdown，再在本条回复末尾调用本工具保存该段。没有前置正文会报错。一次只交一章。',
       schema({ title: text, order }, ['title']),
       ({ title, order = sections.length + 1 }) => {
         const markdown = body();
