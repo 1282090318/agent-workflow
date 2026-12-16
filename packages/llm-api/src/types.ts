@@ -72,15 +72,27 @@ export interface Client {
   stream(request: Request): Promise<Reply>;
 }
 export const sourceOf = (m: Model) => JSON.stringify([m.provider, m.baseURL, m.protocol, m.id]);
+
+const deepseekOfficialModels = new Set([
+  'deepseek-flash',
+  'deepseek-v4-flash',
+  'deepseek-v4-flash-vision-exp',
+  'deepseek-v4-pro',
+]);
+
 export function validateModel(m: Model) {
+  const endpoint = new URL(m.baseURL);
   if (
     !m.id?.trim() ||
     !['chat', 'responses'].includes(m.protocol) ||
-    !/^https?:$/.test(new URL(m.baseURL).protocol) ||
+    !/^https?:$/.test(endpoint.protocol) ||
     [m.maxOutput, m.window, m.maxInput ?? 1, m.outputCapability ?? 1].some((n) => !Number.isSafeInteger(n) || n <= 0) ||
     m.maxOutput >= m.window
   )
     throw Error('INVALID_MODEL');
-  if (m.outputCapability !== undefined && m.maxOutput > m.outputCapability)
-    throw Error('MODEL_OUTPUT_LIMIT ' + m.id + ' ' + m.outputCapability);
+  const officialLimit = endpoint.origin === 'https://api.deepseek.com' && deepseekOfficialModels.has(m.id)
+    ? 393_216
+    : Infinity;
+  const limit = Math.min(officialLimit, m.outputCapability ?? Infinity);
+  if (m.maxOutput > limit) throw Error('MODEL_OUTPUT_LIMIT ' + m.id + ' ' + limit);
 }

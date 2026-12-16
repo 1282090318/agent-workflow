@@ -5,11 +5,19 @@ import {
   deepseek,
   encode,
   message,
+  validateModel,
   type Request,
   type Protocol,
   type Progress,
 } from '@weave/llm-api';
 const req: Request = { messages: [message('保存笔记时去掉标题首尾空格')] };
+test('官方 DeepSeek 模型校验供应商上限并保留更低的显式能力限制', () => {
+  const model = deepseek('deepseek-flash', 1_048_576, 65_536);
+  assert.doesNotThrow(() => validateModel(model));
+  assert.throws(() => validateModel({ ...model, maxOutput: 393_217 }), /MODEL_OUTPUT_LIMIT.*393216/);
+  assert.throws(() => validateModel({ ...model, outputCapability: 8192 }), /MODEL_OUTPUT_LIMIT.*8192/);
+  assert.doesNotThrow(() => validateModel({ ...model, baseURL: 'https://gateway.example', maxOutput: 393_217 }));
+});
 const chat = deepseek('fixture', 32768, 2048);
 const tool = (index: number, id: string, raw: string, name = 'read_file') => ({
   index,
