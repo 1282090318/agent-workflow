@@ -7,7 +7,7 @@ import assert from 'node:assert/strict';
 import express from 'express';
 import { Service, createHttp, defaultGrants } from '@weave/core';
 import { executionModel } from '../fixtures/execution';
-import { candidate, review, design } from '../fixtures/business';
+import { candidate, review, design, selection } from '../fixtures/business';
 import { model, scripted, answer, call } from '../fixtures/model';
 import { repositoryFixture } from '../fixtures/git';
 const root = mkdtempSync(join(tmpdir(), 'Weave 浏览器 ')),
@@ -15,18 +15,34 @@ const root = mkdtempSync(join(tmpdir(), 'Weave 浏览器 ')),
 mkdirSync(dir);
 const { git, base } = repositoryFixture(dir);
 const fixture = executionModel();
+const [opening, first, summary, finish] = candidate();
 const { client } = scripted(
   answer('', call('ask_user', { questions: [{ type: 'text', question: '遇到全空格标题怎么办？' }] })),
+  opening,
+  first,
+  answer('', selection()),
+  answer('第二次发言。全空格时拒绝保存，原笔记保持不变。'),
+  summary,
+  finish,
+  ...review(),
+  ...design(),
   ...candidate(),
   ...review(),
   ...design(),
-  ...Array(65).fill(fixture.send),
 );
 const s = new Service({
   templates: resolve('templates'),
   filename: join(root, 'db'),
   worktrees: join(root, 'trees'),
-  client: (m) => ({ ...client, model: m }),
+  client: (m) => {
+    const send: typeof client.stream = async (request) =>
+      request.tools?.some((t) =>
+        ['finalize_plan', 'submit_task_result', 'submit_integration', 'submit_review'].includes(t.name),
+      )
+        ? fixture.send(request)
+        : client.stream(request);
+    return { model: m, stream: send, complete: send };
+  },
   defaults: {
     provider: { name: 'fixture', baseURL: model.baseURL, protocol: 'chat' },
     model: {
@@ -55,12 +71,35 @@ const p = await browser.newPage({
   viewport: { width: 1440, height: 900 },
 });
 const capture = async (name: string) => {
-  await p.evaluate(() => document.fonts.ready);
+  await p.evaluate(async () => {
+    await document.fonts.ready;
+    await new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r)));
+  });
   const size = p.viewportSize()!;
   assert.equal(await p.evaluate(() => document.documentElement.scrollWidth), size.width);
   if (process.env.WEAVE_SCREENSHOTS) {
     mkdirSync(process.env.WEAVE_SCREENSHOTS, { recursive: true });
+    // Mask only dynamic text ranges while keeping the real line wrapping.
+    await p.evaluate(() => {
+      const dynamic = new Highlight();
+      const walker = document.createTreeWalker(document.body, NodeFilter.SHOW_TEXT);
+      while (walker.nextNode()) {
+        const node = walker.currentNode;
+        for (const m of (node.textContent ?? '').matchAll(
+          /[0-9a-f]{8}-[0-9a-f-]{27}|[0-9a-f]{40,64}|weave-[0-9a-f-]+-v\d+|\d{1,2}:\d{2}:\d{2}|Weave 浏览器 \w+/gi,
+        )) {
+          const range = new Range();
+          range.setStart(node, m.index);
+          range.setEnd(node, m.index + m[0].length);
+          dynamic.add(range);
+        }
+      }
+      CSS.highlights.set('dynamic', dynamic);
+    });
     await p.screenshot({
+      style: '::highlight(dynamic){color:transparent;background-color:#dbe5e4}',
+      mask: [p.locator('select[aria-label="展开版本"]')],
+      maskColor: '#dbe5e4',
       path: join(process.env.WEAVE_SCREENSHOTS, name + '-' + size.width + 'x' + size.height + '.png'),
       animations: 'disabled',
       caret: 'hide',
@@ -73,11 +112,39 @@ p.setDefaultTimeout(10000);
 const button = (name: string) => p.getByRole('button', { name, exact: true });
 const tab = (name: string) => p.getByRole('tab', { name, exact: true });
 try {
+  await p.clock.setFixedTime(new Date('2026-12-16T10:00:00Z'));
   await p.goto(url);
   await p.getByLabel('切换工作区').selectOption(w.id);
   await p.getByLabel('选择工作流').selectOption('requirement-analysis');
   await p.getByLabel('brief').fill('保存笔记时去掉标题首尾空格');
-  await capture('home');
+  await p.route('**/api/v1/directories?*', (route) =>
+    route.fulfill({ status: 400, json: { message: '无法读取示例目录' } }),
+  );
+  for (const [width, height] of [
+    [1440, 900],
+    [1180, 820],
+  ]) {
+    await p.setViewportSize({ width, height });
+    await capture('home');
+    await button('选择工作区文件夹').click();
+    await p.getByText('无法读取示例目录').waitFor();
+    await capture('directory');
+    await p.keyboard.press('Escape');
+    await p.locator('dialog').waitFor({ state: 'hidden' });
+    assert.equal(await p.getByLabel('brief').inputValue(), '保存笔记时去掉标题首尾空格');
+  }
+  await p.unroute('**/api/v1/directories?*');
+  const separator = p.getByRole('separator', { name: '调整侧栏宽度' });
+  await separator.press('Home');
+  assert.equal(await p.locator('.sidebar').evaluate((e) => e.getBoundingClientRect().width), 140);
+  await separator.press('ArrowRight');
+  assert.equal(await p.locator('.sidebar').evaluate((e) => e.getBoundingClientRect().width), 156);
+  await p.setViewportSize({ width: 1440, height: 900 });
+  await separator.press('End');
+  assert.equal(await p.locator('.sidebar').evaluate((e) => e.getBoundingClientRect().width), 440);
+  await p.reload();
+  await p.getByLabel('选择工作流').selectOption('requirement-analysis');
+  await p.getByLabel('brief').fill('保存笔记时去掉标题首尾空格');
   await p.getByLabel('完成后交接').selectOption('task-execution');
   await button('启动工作流').click();
   await button('1 待处理').click();
@@ -95,9 +162,12 @@ try {
   await p.locator('.topic').last().getByText('独立测试', { exact: true }).waitFor();
   await p.setViewportSize({ width: 1100, height: 800 });
   await capture('discussion');
-  await p.locator('.topic article').filter({ hasText: '独立测试' }).getByText('报告').click();
+  await p.locator('.topic').filter({ hasText: '第二次发言' }).locator('summary').first().click();
+  await p.locator('.topic article').filter({ hasText: '第二次发言' }).getByText('报告').click();
   await p.locator('dialog summary').first().waitFor();
   assert.equal(await p.locator('dialog summary').filter({ hasText: '角色调用' }).count(), 1);
+  await p.locator('dialog > details > summary').first().click();
+  assert.match(await p.locator('dialog').innerText(), /第二次发言/);
   await p.keyboard.press('Escape');
   await tab('交付').click();
   await p.getByText('已发布设计 · v1', { exact: true }).waitFor();
@@ -106,6 +176,9 @@ try {
   const out = files.find((a) => a.value.kind === 'design')!;
   writeFileSync(String(out.value.path), '手工保留');
   await p.locator('.outcome').filter({ hasText: 'design.md' }).getByText('重试导出').click();
+  await button('保留本地文件').waitFor();
+  await p.setViewportSize({ width: 1440, height: 900 });
+  await capture('conflict');
   await button('保留本地文件').click();
   await p.getByText(/已保留 · v1/).waitFor();
   assert.equal(readFileSync(String(out.value.path), 'utf8'), '手工保留');
@@ -135,6 +208,7 @@ try {
   assert.equal(git('rev-parse', result.branch), result.sha);
   assert.equal(git('rev-parse', 'HEAD'), base);
   assert.equal(s.db.runs().length, 2);
+  await capture('delivery');
   await p.setViewportSize({ width: 600, height: 800 });
   await capture('delivery');
   await tab('执行画布').click();
@@ -146,7 +220,14 @@ try {
     await p.setViewportSize({ width, height });
     if (width <= 700) await p.locator('.node-list').waitFor();
     else await p.locator('.node-card').first().waitFor();
+    if (width === 700) await p.locator('.node-list button').filter({ hasText: 'Agent · save.ts' }).click();
     await capture('parallel');
+    if (width === 700) {
+      await button('读取报告').click();
+      await p.locator('dialog > details > summary').first().click();
+      await capture('report');
+      await p.keyboard.press('Escape');
+    }
   }
   await button('列表').click();
   await p.locator('.node-list button').filter({ hasText: 'Agent · save.ts' }).click();
@@ -181,6 +262,17 @@ try {
   await tab('交付').click();
   await p.getByText('独立审查通过').waitFor();
   assert.equal(s.db.runs().length, 3);
+  await button('新建任务').click();
+  await p.getByLabel('选择工作流').selectOption('requirement-analysis');
+  assert.equal(await p.getByLabel('完成后交接').inputValue(), '');
+  await p.getByLabel('brief').fill('独立核验标题规则');
+  await p.getByLabel('brief').press('Control+Enter');
+  await p.locator('.state.completed').waitFor();
+  await tab('交付').click();
+  await p.getByText('已发布设计 · v1', { exact: true }).waitFor();
+  assert.equal(await p.getByText('打开自动交接的执行任务').count(), 0);
+  assert.equal(s.db.runs().length, 4);
+  await p.setViewportSize({ width: 1280, height: 800 });
   await button('工作流库').click();
   await p.locator('.resource-row').filter({ hasText: '需求分析' }).getByText('复制编辑').click();
   await button('列表').click();

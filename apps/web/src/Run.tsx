@@ -553,6 +553,9 @@ export default function Run({
   const v = view;
   const frames = all(v.graph),
     f = frames.find((f) => f.id === level) ?? v.graph;
+  const successor = frames
+    .flatMap((parent) => parent.slots)
+    .find((s) => s.past?.some((p) => p.id === f.id))?.version;
   const slot = f.slots.find((s) => s.node === selected);
   const todoItems = v.interactions.filter((x) => x.status === 'Pending');
   const conflicts = v.interactions.filter(
@@ -700,6 +703,9 @@ export default function Run({
               ))}
             </select>
           )}
+          {f.status === 'superseded' && (
+            <p className="notice">此版本已被替换，仅供查阅。{successor && '当前接管版本 v' + successor}</p>
+          )}
           <Canvas
             key={f.id}
             frame={f}
@@ -712,7 +718,7 @@ export default function Run({
             {slot && (
               <div className="stack">
                 <div className="row">
-                  <h3>{slot.node}</h3>
+                  <h3>{f.graph.nodes.find((n) => n.id === slot.node)?.label ?? slot.node}</h3>
                   <button onClick={() => select(undefined)}>关闭</button>
                 </div>
                 <b>

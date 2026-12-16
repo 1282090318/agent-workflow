@@ -731,3 +731,33 @@ pre {
   background: var(--accent);
   box-shadow: 0 0 0 5px #0f766e38;
 }
+
+.main .node-list button {
+  border: 1px solid var(--line);
+  border-radius: 9px;
+  color: var(--ink);
+  background: white;
+  align-items: center;
+  cursor: pointer;
+}
+.main .node-list button:hover,
+.main .node-list button.picked {
+  border-color: var(--accent);
+  background: var(--accent-soft);
+}
+.node-list button small {
+  text-align: right;
+}
+.composer-foot select.chip {
+  min-width: 0;
+  text-overflow: ellipsis;
+}
+.graph-key {
+  margin-left: auto;
+  white-space: nowrap;
+}
+@container (max-width: 650px) {
+  .graph-key {
+    display: none;
+  }
+}

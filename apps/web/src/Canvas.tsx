@@ -249,6 +249,15 @@ function View(props: Props) {
   const [source, connecting] = useState<[string, string]>();
   const [edge, setEdge] = useState<number>();
   const panel = useRef<HTMLElement>(null);
+  const board = useRef<HTMLDivElement>(null);
+  const previous = useRef<string>(undefined);
+  useEffect(() => {
+    if (previous.current && !selected && frame) {
+      const name = CSS.escape(previous.current);
+      board.current?.querySelector<HTMLElement>('[data-id="' + name + '"]')?.focus();
+    }
+    previous.current = selected;
+  }, [selected, frame]);
   const flow = useReactFlow();
   const positions = useMemo(() => place(g, types, !!frame), [g, types, !!frame]);
   const chosen = edge !== undefined ? g.edges[edge] : undefined;
@@ -333,7 +342,7 @@ function View(props: Props) {
     if (!list) requestAnimationFrame(() => void flow.fitView({ padding: 0.2, maxZoom: 1 }));
   }, [list, g.nodes.length, flow]);
   return (
-    <div className="board">
+    <div className="board" ref={board}>
       <section className="graph-area">
         <div className="graph-bar">
           <div className="switch">
@@ -347,6 +356,7 @@ function View(props: Props) {
           <small>
             {g.nodes.length} 个节点 · {g.edges.length} 条连线
           </small>
+          {frame && !list && <small className="graph-key">实线 数据　虚线 控制</small>}
           {!list && (
             <div className="row">
               {selected && (
@@ -372,12 +382,18 @@ function View(props: Props) {
         {list ? (
           <div className="node-list">
             {nodes.map((n) => (
-              <button className={n.data.selected ? 'picked' : ''} key={n.id} onClick={() => onSelect(n.id)}>
+              <button
+                data-id={n.id}
+                className={n.data.selected ? 'picked' : 'node-item'}
+                key={n.id}
+                onClick={() => onSelect(n.id)}
+              >
                 <span>
                   {n.data.label} · {n.data.name}
                 </span>
                 <small>
-                  {status(n.data.state ?? '')}{' '}
+                  {n.data.state && '第 ' + n.data.round + ' 轮 · ' + status(n.data.state) + '　'}
+                  {g.edges.some((e) => to(e) === n.id) && '依赖 '}
                   {g.edges
                     .filter((e) => to(e) === n.id)
                     .map(from)

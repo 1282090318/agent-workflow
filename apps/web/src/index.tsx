@@ -447,18 +447,18 @@ function App() {
                       type="button"
                       className="chip"
                       aria-label="选择工作区文件夹"
-                      title={ws?.value.path}
+                      title={ws ? '绑定其他目录 · ' + ws.value.path : '选择工作区文件夹'}
                       ref={trigger}
                       onClick={() => browse(true)}
                     >
                       <Icon name="folder-fill" size={16} />
-                      <span>{ws?.value.name ?? '选择工作区'}</span>
-                      <Icon name="chevron-down" size={11} />
+                      <span>{ws ? '绑定目录' : '选择工作区'}</span>
                     </button>
                     {catalog.workspaces.length > 0 && (
                       <select
                         className="chip"
                         aria-label="切换工作区"
+                        title={ws?.value.path}
                         value={ws?.id ?? ''}
                         onChange={(e) => {
                           bind(e.target.value);
