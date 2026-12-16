@@ -2,7 +2,18 @@ import type { AgentDefinition, Instance, Invocation } from '@weave/agent-node';
 import type { Finished, Prompt, Wait, Tool } from '@weave/tool';
 import type { Execution, Outcome, Slot } from '@weave/workflow';
 export type Partner = { agent: Instance; inv: Invocation; outcome: Outcome };
+export type Effect = {
+  kind: string;
+  intent: Record<string, unknown>;
+  status: 'unknown' | 'confirmed' | 'partial' | 'absent';
+  evidence?: unknown;
+};
 export interface ModuleRuntime {
+  workspace(): string;
+  worktrees?: string;
+  operation(key: string, value?: Effect): Effect | undefined;
+  invalidate(slots: string[]): Promise<void>;
+
   document(ctx: Execution, doc: import('./export').Document): void;
   checkRole(d: AgentDefinition): void;
   roles(): string[];

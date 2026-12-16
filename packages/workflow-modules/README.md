@@ -30,3 +30,11 @@
 [task-planning](src/task-planning/index.ts) 消费固定的 `DesignSpec` 和可选修订原因。编排器用 `create_task` 逐项建立草稿，`update_task`、`remove_task` 修订，`list_tasks` 和 `get_task` 可并行查看当前版本。任务包含标题、描述、交付物、依赖 ID、执行角色、验收 ID 及验证方法。角色来源支持 `{type:'template',templateId:'executor'}` 或包含 `definition` 的临时角色。目录按运行固定，权限执行前复核。`scope.paths` 仅说明分工。
 
 `finalize_plan` 拒绝空计划、依赖环、悬空引用、无效角色和未覆盖的条件。延期的验收条件逐条写明原因和验证责任人。发布锁定本次调用的版本，调用成功且具有提交时才交付 `TaskPlan` 和独立的 `task.md`。`order` 按拓扑层级及任务编号稳定排序，`toGraph` 把每个任务变为准备、执行和收集三个节点，前置成果通过同名端口接入后继。转换不启动工作树或模型。参见[编排测试](../../tests/integration/planner.test.ts)。
+
+## 仓库和工作树
+
+[Git 适配器](src/task-execution/git.ts) 只接受工作区根仓库，固定实际 Git 公共目录与基线 SHA。每棵工作树带有运行、计划、版本和任务标识。默认在 `~/.codex/worktrees/<名称>/<仓库>` 下创建，使用 `codex/` 分支。宿主可设置专用临时根。测试全程使用临时仓库和独立的临时根。
+
+创建、合并、收集和移除通过 `journal` 先保存意图。对已记录的意图只核对现场。未知结果保留证据和现场。合并先剔除已被其他提交包含的祖先，按调用方提供的稳定拓扑次序整合。冲突保留路径与 MERGE_HEAD。收集只暂存执行者列明的实际变更，并核对分支、起点、提交父关系和最终工作区。
+
+回收前再次检查路径、注册关系、锁、HEAD、独立交付引用和祖先。进程未确认、目录中尚有未跟踪或忽略的文件、存在子模块等情形都会保留现场。普通回收只调用 Git 的非强制移除。参见[真实仓库测试](../../tests/integration/git.test.ts)。

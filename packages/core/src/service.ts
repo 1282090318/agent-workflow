@@ -24,6 +24,7 @@ import type { Summary } from './public';
 export type Options = {
   filename?: string;
   templates?: string;
+  worktrees?: string;
   defaults?: ConstructorParameters<typeof Library>[1];
   client?: Config['client'];
   extensions?: Extensions;
@@ -59,6 +60,7 @@ export class Service {
       limit: new Limiter(options.models),
       client: options.client,
       locks: new WriteCoordinator(),
+      worktrees: options.worktrees,
     };
     this.documents = new Documents(this.db, this.library, this.config.locks, (runId) =>
       this.events.publish({ runId, type: 'artifact.changed', payload: {} }),

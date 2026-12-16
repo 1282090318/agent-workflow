@@ -19,6 +19,7 @@ import { redactor } from '@weave/log';
 import {
   Registry,
   interaction,
+  invalidate,
   consume,
   labels,
   choose,
@@ -81,6 +82,7 @@ export type Config = {
   client?: (model: Model) => Client;
   limit: Limiter;
   locks: WriteCoordinator;
+  worktrees?: string;
 };
 export class Limiter {
   private queue: (() => void)[] = [];
@@ -222,9 +224,12 @@ export class Runtime {
   }
   private tools(ctx: Execution, cwd: string, agent?: Instance, extra: Tool[] = []) {
     const current = this.current();
-    const roots = this.ws.roots?.filter((r) =>
-      current.roots?.some((x) => x.path === r.path && (!r.write || x.write)),
-    );
+    const roots =
+      cwd !== this.ws.path
+        ? []
+        : this.ws.roots?.filter((r) =>
+            current.roots?.some((x) => x.path === r.path && (!r.write || x.write)),
+          );
     const key = agent?.id ?? ctx.slot.id;
     let shell = this.shells.get(key);
     if (!shell) {
@@ -404,6 +409,28 @@ export class Runtime {
     ctx.slot.state.document = doc;
     ctx.save('document.published');
     delete ctx.slot.state.document;
+  }
+  get worktrees() {
+    return this.config.worktrees;
+  }
+  workspace() {
+    const w = this.current();
+    if (w.write === false || this.ws.write === false) throw Error('WORKSPACE_READ_ONLY');
+    return w.path;
+  }
+  operation(key: string, value?: import('@weave/workflow-modules/shared').Effect) {
+    if (value)
+      this.job.operations[key] = {
+        id: key,
+        version: (this.job.operations[key]?.version ?? 0) + 1,
+        ...value,
+      };
+    return this.job.operations[key];
+  }
+  async invalidate(ids: string[]) {
+    for (const q of Object.values(this.job.interactions)) if (ids.includes(q.source)) invalidate(q);
+    for (const a of Object.values(this.job.agents))
+      if (ids.includes(a.scope)) await this.releaseRole(a.id, a.scope);
   }
   roles() {
     return this.job.catalog['agent-templates'].map((r) => r.id);
