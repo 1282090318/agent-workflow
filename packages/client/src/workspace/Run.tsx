@@ -21,6 +21,7 @@ const actions: Record<string, string> = {
   pause: '暂停',
   cancel: '取消运行',
   delete: '删除历史',
+  rerun: '重新运行',
 };
 export default function Run({
   id,
@@ -28,6 +29,7 @@ export default function Run({
   changed,
   back,
   copy,
+  openRun,
   targets,
   handoff,
 }: Transfer & {
@@ -36,6 +38,7 @@ export default function Run({
   changed: () => void;
   back: () => void;
   copy: (value: Workflow) => void;
+  openRun: (id: string) => void;
 }) {
   const [edits, remember] = useState<Record<string, Answer>>({});
   function edit(key: string, a?: Answer) {
@@ -263,15 +266,17 @@ export default function Run({
       !confirm('确定' + actions[name] + '？本地文件和已有提交会保留。')
     )
       return;
+    if (name === 'rerun' && !confirm('使用当前工作流和资源创建新运行？新运行可能重新执行工具。')) return;
     pending(true);
     problem('');
     try {
-      await request(
+      const result = await request<{ id: string }>(
         'runs/' + id + (name === 'delete' ? '' : '/' + name),
         { expectedVersion: v.version },
         name === 'delete' ? 'DELETE' : 'POST',
       );
       if (name === 'delete') back();
+      else if (name === 'rerun') openRun(result.id);
       else refresh();
     } catch (e) {
       problem((e as Error).message);

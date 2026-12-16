@@ -69,6 +69,7 @@ export type Job = {
   operations: Record<string, Operation>;
   trace: Trace[];
   title: string;
+  startInputs?: Values;
   handoff?: import('./public').Snapshot['handoff'];
   cleanup?: string[];
 };
@@ -594,7 +595,10 @@ export class Runtime {
             if (e.type === 'text' || e.type === 'reasoning-summary') progress(s, e.type, e.text);
           },
           decide: (control) => {
-            const answer = this.result(ctx.slot, control.id, control.prompt)?.[0][0];
+            const response = this.result(ctx.slot, control.id, control.prompt);
+            const answer = response?.[0][0];
+            const output = response?.[1]?.[0];
+            if (answer === '重新请求' && output) return { output: Number(output) };
             return !answer
               ? undefined
               : answer === '增加 10 步'

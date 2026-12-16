@@ -10,7 +10,7 @@ test('混合完成报错但有效提交保留，中断后显式重发计新步�
   const tools = new Registry([
     define('submit', '提交', schema({}), (_, ctx) => commit(i, 'spec', ctx.key, ++n)),
   ]);
-  const { client } = scripted(
+  const { client, requests } = scripted(
     answer('此前正文', call('submit'), call('finish_task')),
     { status: 'incomplete', text: '断流', blocks: [], code: 'DISCONNECTED' },
     answer('', call('finish_task')),
@@ -19,7 +19,9 @@ test('混合完成报错但有效提交保留，中断后显式重发计新步�
   assert.equal(i.reason, 'model_interrupted');
   assert.equal(i.output, undefined);
   assert.equal(i.requests[0].batch!.entries[1].result?.status, 'error');
-  await advance(a, i.id, { client, tools, decide: () => 'retry' });
+  await advance(a, i.id, { client, tools, decide: () => ({ output: 4000 }) });
+  assert.equal(requests[2].maxOutput, 4000);
+  assert.ok(!JSON.stringify(requests[2].messages).includes('断流'));
   assert.equal(n, 1);
   assert.equal(i.steps, 3);
   assert.equal(i.requests[2].retryOf, i.requests[1].requestId);

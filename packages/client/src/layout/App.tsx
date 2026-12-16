@@ -322,6 +322,7 @@ export function App() {
                 load();
               }}
               copy={copy}
+              openRun={(runId) => navigate('run/' + runId)}
               targets={targets(catalog)}
               handoff={(target, source, value) => {
                 bind(source);

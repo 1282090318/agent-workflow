@@ -247,6 +247,7 @@ export class Service {
       agents: {},
       operations: {},
       trace: [],
+      startInputs: structuredClone(input.inputs ?? {}),
       catalog,
       createdAt: now,
       updatedAt: now,
@@ -291,6 +292,25 @@ export class Service {
       this.schedule(job.run.id);
     });
     return { ...summary(job), runId: job.run.id };
+  }
+  rerun(id: string, expected: number) {
+    const job = this.load(id);
+    if (job.version !== expected) throw new Conflict('VERSION_CONFLICT', job.version);
+    if (job.run.status !== 'failed' || !job.startInputs || job.cleanup?.length ||
+        Object.values(job.operations).some((op) => op.status === 'unknown'))
+      throw Error('RERUN_UNAVAILABLE');
+    return this.start({
+      workflowId: job.workflowId,
+      workspaceId: job.workspaceId,
+      inputs: job.startInputs,
+      title: job.title,
+      handoff: job.handoff && {
+        workflowId: job.handoff.workflowId,
+        version: job.handoff.version,
+        output: job.handoff.output,
+        input: job.handoff.input,
+      },
+    });
   }
   validate(graph: Graph) {
     checkGraph(this.library.pinRoles(this.library.catalog(), graph), graph, this.ext);
@@ -413,6 +433,12 @@ export class Service {
         !slot.waits?.includes(id)
       )
         throw new Conflict('STALE_INTERACTION');
+      if (item.kind === 'model_interrupted' && item.questions[1]) {
+        const raw = answer?.[item.questions[1].id]?.text?.trim();
+        const maximum = Number((item.details as Values)?.maxOutput);
+        if (raw && (!/^\d+$/.test(raw) || Number(raw) < 1 || Number(raw) > maximum))
+          throw Error('INVALID_OUTPUT_LIMIT 1-' + maximum);
+      }
       submit(item, expected, answer, draft);
       if (!draft) {
         if (item.kind === 'feedback_limit' && consume(item)[0][0] === '终止')

@@ -167,6 +167,10 @@ export function createHttp(service: Service) {
             const row = library.publish(key, body.value, body.id, version);
             return { reply: row, owner: key + '/' + row.id };
           }
+          if (id && method === 'POST' && verb === 'rerun') {
+            const result = service.rerun(id, version);
+            return { reply: result, owner: 'runs/' + result.id };
+          }
           if (id && method === 'DELETE' && !verb) {
             const current = library.current(key, id);
             if ('builtIn' in current.value && current.value.builtIn) throw Error('BUILTIN_READ_ONLY');
@@ -186,6 +190,10 @@ export function createHttp(service: Service) {
         if (name === 'runs') {
           if (!id && method === 'POST') {
             const result = service.start(body);
+            return { reply: result, owner: 'runs/' + result.id };
+          }
+          if (id && method === 'POST' && verb === 'rerun') {
+            const result = service.rerun(id, version);
             return { reply: result, owner: 'runs/' + result.id };
           }
           if (id && method === 'DELETE' && !verb) return { reply: service.remove(id, version) };

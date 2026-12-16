@@ -67,6 +67,7 @@ export type Step = {
   kind: 'business' | 'summary';
   step?: number;
   retryOf?: string;
+  maxOutput?: number;
   startedAt: string;
   endedAt?: string;
   firstEventMs?: number;
@@ -80,7 +81,7 @@ export type Step = {
   accepted?: boolean;
 };
 type Control = { id: string; prompt: Prompt };
-export type Decision = 'retry' | 'end' | 'unlimited' | { add: number };
+export type Decision = 'retry' | 'end' | 'unlimited' | { add: number } | { output: number };
 export type Invocation = {
   id: string;
   input: string;
@@ -93,6 +94,7 @@ export type Invocation = {
   force?: boolean;
   exceeded?: boolean;
   retryOf?: string;
+  retryOutput?: number;
   output?: { text: string; data?: unknown };
   reason?: string;
   completion?: 'natural' | 'explicit';
@@ -264,6 +266,27 @@ function control(i: Invocation, kind: string, title: string, options: string[], 
   i.reason = kind;
   return i;
 }
+function interrupted(a: Instance, i: Invocation, code: string, step?: Step) {
+  const current = i.retryOutput ?? a.definition.maxOutput ?? a.model.maxOutput;
+  const budgetLimit = Math.min(a.model.maxOutput, a.definition.maxOutput ?? Infinity);
+  control(i, 'model_interrupted', '需要处理模型请求', ['重新请求', '结束调用'], {
+    code,
+    requestId: step?.requestId,
+    fragment: step?.reply?.text,
+    stopReason: step?.reply?.stopReason,
+    role: a.definition.name,
+    model: a.model.id,
+    output: current,
+    maxOutput: budgetLimit,
+    usage: step?.reply?.usage,
+  });
+  i.control!.prompt.questions.push({
+    type: 'text',
+    question: '重试的单次输出额度（Token，可选）',
+    required: false,
+  });
+  return i;
+}
 function registry(a: Instance, i: Invocation, b: Bindings) {
   if (sourceOf(b.client.model) !== sourceOf(a.model)) throw Error('MODEL_CHANGED');
   const tools = binding(
@@ -306,7 +329,6 @@ async function run(a: Instance, i: Invocation, b: Bindings): Promise<Invocation>
     cancel(a);
     return i;
   };
-  const output = a.definition.maxOutput ?? a.model.maxOutput;
   const request = async (kind: Step['kind'], r: Request, prepared?: Prepared, segment?: unknown) => {
     b.beforeRequest?.();
     const step: Step = {
@@ -314,6 +336,7 @@ async function run(a: Instance, i: Invocation, b: Bindings): Promise<Invocation>
       requestId: randomUUID(),
       startedAt: new Date().toISOString(),
       retries: [],
+      maxOutput: r.maxOutput,
       segment,
     };
     if (prepared) {
@@ -355,14 +378,23 @@ async function run(a: Instance, i: Invocation, b: Bindings): Promise<Invocation>
     if (i.control) {
       const decision = b.decide?.(i.control);
       if (!decision) return i;
-      if (decision === 'end') return end(a, i, 'failed', i.reason);
+      if (decision === 'end')
+        return end(a, i, 'failed', (i.control.prompt.details as { code?: string })?.code ?? i.reason);
       if (i.control.prompt.kind === 'step_limit') {
         if (decision === 'unlimited') delete i.limit;
-        else if (typeof decision === 'object' && Number.isSafeInteger(decision.add) && decision.add > 0)
+        else if (typeof decision === 'object' && 'add' in decision && Number.isSafeInteger(decision.add) && decision.add > 0)
           i.limit = i.steps + decision.add;
         else throw Error('INVALID_DECISION');
-      } else if (decision === 'retry') {
-        i.retryOf = i.pending!.requestId;
+      } else if (decision === 'retry' || (typeof decision === 'object' && 'output' in decision)) {
+        if (typeof decision === 'object') {
+          if (decision.output > (a.definition.maxOutput ?? a.model.maxOutput))
+            throw Error('INVALID_OUTPUT_LIMIT');
+          budget(a.model, decision.output, a.definition.context);
+          i.retryOutput = decision.output;
+        }
+        const prior = i.pending?.requestId ?? i.requests.at(-1)?.requestId;
+        if (prior) i.retryOf = prior;
+        i.exceeded = false;
         delete i.pending;
       } else throw Error('INVALID_DECISION');
       delete i.control;
@@ -370,6 +402,7 @@ async function run(a: Instance, i: Invocation, b: Bindings): Promise<Invocation>
     i.status = 'running';
     delete i.reason;
     if (!i.pending) {
+      const output = i.retryOutput ?? a.definition.maxOutput ?? a.model.maxOutput;
       if (i.limit !== undefined && i.steps >= i.limit)
         return control(
           i,
@@ -392,7 +425,7 @@ async function run(a: Instance, i: Invocation, b: Bindings): Promise<Invocation>
         if (signal?.aborted) return stop();
         if (!(e instanceof Error) || !/^CONTEXT_CAPACITY|^NO_INPUT_BUDGET|^CANCELLED/.test(e.message))
           throw e;
-        return end(a, i, 'failed', e.message);
+        return interrupted(a, i, e.message, i.requests.at(-1));
       }
       if (signal?.aborted) return stop();
       i.force = false;
@@ -420,7 +453,7 @@ async function run(a: Instance, i: Invocation, b: Bindings): Promise<Invocation>
         b.save?.();
         continue;
       }
-      if (reply.status === 'failed') return end(a, i, 'failed', reply.code);
+      if (reply.status === 'failed') return interrupted(a, i, reply.code, i.requests.at(-1));
       if (reply.status === 'completed') {
         i.exceeded = false;
         const calls = reply.blocks.filter((c) => c.type === 'tool-call');
@@ -432,10 +465,7 @@ async function run(a: Instance, i: Invocation, b: Bindings): Promise<Invocation>
     const step = i.requests.at(-1)!;
     const reply = step.reply;
     if (!reply || reply.status === 'incomplete')
-      return control(i, 'model_interrupted', '模型输出中断，是否发起新请求？', ['重新请求', '结束调用'], {
-        requestId: step.requestId,
-        fragment: reply?.text,
-      });
+      return interrupted(a, i, reply?.code ?? 'CHECKPOINT_INTERRUPTED', step);
     if (reply.status !== 'completed') return end(a, i, 'failed', reply.code);
     if (step.batch) {
       const status = await dispatch(step.batch, tools, {

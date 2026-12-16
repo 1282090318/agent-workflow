@@ -110,7 +110,7 @@ export function snapshot(j: Job): Snapshot {
     actions: terminal(status)
       ? j.cleanup?.length || Object.values(j.operations).some((o) => o.status === 'unknown')
         ? []
-        : ['delete']
+        : ['delete', ...(status === 'failed' && j.startInputs ? ['rerun'] : [])]
       : status === 'paused'
         ? ['resume', 'cancel']
         : status === 'pausing'

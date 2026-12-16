@@ -54,6 +54,29 @@ function Changes({ plan, previous }: { plan: Plan; previous?: Plan }) {
 export default function PromptDetails({ item }: { item: Interaction }) {
   if (item.details == null) return null;
   const data = item.details as Values;
+  if (item.kind === 'model_interrupted') {
+    const reasons: Record<string, string> = {
+      TRUNCATED: '模型输出已截断',
+      DISCONNECTED: '响应流已断开',
+      TIMEOUT: '模型请求超时',
+      SERVICE_STOPPED: '本机服务已停止',
+      CHECKPOINT_INTERRUPTED: '请求在保存完整响应前中断',
+      CONTEXT_CAPACITY: '可用输入空间不足',
+      NO_INPUT_BUDGET: '当前额度没有为输入留出空间',
+    };
+    const code = String(data.code ?? '');
+    const usage = data.usage as Values | undefined;
+    return (
+      <div className="stack">
+        <strong>{reasons[code] || (code ? '模型服务返回错误' : '模型响应中断')}</strong>
+        <small>{[data.role, data.model, code].filter(Boolean).map(String).join(' · ')}</small>
+        {data.output != null && <small>请求输出额度 {String(data.output)} Token</small>}
+        {usage && <small>已上报输入 {String(usage.input ?? '未知')} · 输出 {String(usage.output ?? '未知')} Token</small>}
+        {data.maxOutput != null && <small>可重试额度 1–{String(data.maxOutput)} Token</small>}
+        {!!data.fragment && <details><summary>中断前正文</summary><pre>{String(data.fragment)}</pre></details>}
+      </div>
+    );
+  }
   if (item.kind === 'plan' && data.plan)
     return (
       <>
