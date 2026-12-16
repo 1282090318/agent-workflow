@@ -1,6 +1,6 @@
 # 浏览器同步与排障
 
-本文说明[工作台](../../apps/web/README.md)如何从 API 获取资源、恢复运行并显示错误。完整命令约定见[接口参考](../backend/api.md)。
+本文说明[工作台](../../packages/client/README.md)如何从 API 获取资源、恢复运行并显示错误。完整命令约定见[接口参考](../backend/api.md)。
 
 ## 1. 从快照进入任务
 

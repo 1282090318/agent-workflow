@@ -14,8 +14,8 @@ import {
   type Connection,
 } from '@xyflow/react';
 import type { Graph, Node, Edge, Workflow, Shape, Ports, PublicFrame, Values } from '@weave/core/public';
-import { status, type NodeCatalog } from './api';
-import PanelResize from './PanelResize';
+import { status, type NodeCatalog } from '../api/index';
+import PanelResize from '../layout/PanelResize';
 export function layerLayout(layout: Workflow['layout'], path: string[]) {
   const prefix = path.length ? path.join('/') + '/' : '';
   return Object.fromEntries(

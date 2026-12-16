@@ -13,7 +13,7 @@
 
 | 主题 | 主要文档 | 包级接口与示例 |
 | --- | --- | --- |
-| 工作台、图标和布局 | [图标规范](frontend/icons.md) | [Web](../apps/web/README.md) |
+| 工作台、图标和布局 | [图标规范](frontend/icons.md) | [Web](../packages/client/README.md) |
 | 进程和工作区 | [后端设计](backend/backend-design.md) | [Server](../apps/server/README.md) |
 | 本机 REST、SSE 和运行快照 | [接口参考](backend/api.md) | [Core](../packages/core/README.md) |
 | 节点、端口、依赖、暂停和恢复 | [图引擎](../packages/workflow/README.md) | [可执行样例](../packages/workflow/tests/graph.test.ts) |

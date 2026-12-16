@@ -1,6 +1,6 @@
 import { useCallback, useLayoutEffect, useRef, useState, type KeyboardEvent, type RefObject } from 'react';
-import { api, type DirectoryListing, type Workspace } from './api';
-import Icon from './Icon';
+import { api, type DirectoryListing, type Workspace } from '../api/index';
+import Icon from '../primitives/Icon';
 import './workspace-dialog.css';
 
 type Props = {

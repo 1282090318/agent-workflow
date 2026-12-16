@@ -1,0 +1,38 @@
+.pending-panel {
+  position: absolute;
+  bottom: calc(14px + env(safe-area-inset-bottom));
+  left: 50%;
+  transform: translateX(-50%);
+  width: min(760px, 100% - 40px);
+  z-index: 10;
+  max-height: 72dvh;
+  background: #fff;
+  border: 1px solid var(--amber-line);
+  border-radius: 16px;
+  padding: 10px;
+  box-shadow: 0 8px 36px #263e381a;
+}
+.pending-panel > .row {
+  flex-wrap: nowrap;
+  overflow: auto;
+  flex: none;
+}
+.pending-panel > .row button {
+  white-space: nowrap;
+  max-width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  flex-shrink: 0;
+}
+.todo header,
+.todo footer {
+  padding: 10px;
+}
+.todo-body {
+  overflow: auto;
+  padding: 4px 10px;
+}
+.todo footer {
+  justify-content: flex-end;
+  border-top: 1px solid var(--line);
+}

@@ -1,5 +1,5 @@
 import type { Interaction, Values } from '@weave/core/public';
-import { toText } from './api';
+import { toText } from '../api/index';
 
 type Task = {
   id: string;

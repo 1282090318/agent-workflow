@@ -2,7 +2,8 @@ import { readFileSync, existsSync, readdirSync } from 'node:fs';
 import { join, resolve, relative, dirname, sep } from 'node:path';
 import ts from 'typescript';
 const rules = {
-  web: ['core'],
+  web: ['client'],
+  client: ['core'],
   server: ['core'],
   core: ['workflow', 'workflow-modules', 'llm-api', 'context', 'agent-node', 'tool', 'tool-file', 'tool-ask-user', 'tool-shell', 'dao', 'log'],
   workflow: [],
@@ -59,7 +60,7 @@ for (const base of ['packages', 'apps']) {
             const [, dep, ...rest] = spec.split('/');
             if (!rules[name].includes(dep) || !pkg.dependencies['@weave/' + dep] || rest.includes('src'))
               fail();
-            if (name === 'web' && (!node.importClause?.isTypeOnly || spec !== '@weave/core/public')) fail();
+            if (name === 'client' && (!node.importClause?.isTypeOnly || spec !== '@weave/core/public')) fail();
           }
         }
         ts.forEachChild(node, visit);

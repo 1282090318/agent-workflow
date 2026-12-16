@@ -1,6 +1,6 @@
 import { useEffect, useState } from 'react';
 import type { Catalog, Handoff, Ports, Resource, Workflow } from '@weave/core/public';
-import { request } from './api';
+import { request } from '../api/index';
 type DesignItem = { id: string; version: number; title: string; runId?: string };
 export function targets(catalog: Catalog) {
   return catalog.workflows.flatMap((w) => {

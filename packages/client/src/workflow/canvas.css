@@ -1,0 +1,158 @@
+.run-shell,
+.graph-area,
+.todo,
+.pending-panel {
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+  min-width: 0;
+}
+.run-shell,
+.graph-area,
+.board,
+.flow {
+  flex: 1;
+  min-height: 0;
+  min-width: 0;
+}
+.run-shell {
+  position: relative;
+}
+.board {
+  display: flex;
+  container-type: inline-size;
+}
+.graph-bar {
+  padding: 8px 16px;
+  border-bottom: 1px solid var(--line);
+}
+.switch {
+  display: flex;
+  gap: 3px;
+  background: var(--surface-fill);
+  border-radius: 9px;
+  padding: 3px;
+}
+.main .switch button {
+  border: 0;
+  background: transparent;
+}
+.main .switch button[aria-pressed='true'] {
+  background: white;
+  color: var(--accent);
+}
+.flow {
+  background: var(--paper);
+}
+.node-card {
+  background: #fff;
+  border: 1px solid #cdd8d7;
+  width: 252px;
+  border-radius: 12px;
+  padding: 12px;
+  box-shadow: var(--shadow-card);
+}
+.node-card header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  color: var(--muted);
+  font-size: 12px;
+  margin-bottom: 4px;
+}
+.node-card strong {
+  display: block;
+  overflow-wrap: anywhere;
+}
+.node-card.waiting {
+  border-color: var(--amber);
+}
+.node-card.completed header small,
+.state.completed {
+  color: var(--ok);
+}
+.node-card.failed header small,
+.state.failed {
+  color: var(--danger);
+}
+.node-card.selected {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+}
+.port-grid {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 12px;
+  margin-top: 8px;
+}
+.ports:last-child {
+  text-align: right;
+}
+.port {
+  position: relative;
+  overflow-wrap: anywhere;
+  font-size: 12px;
+}
+.port small {
+  display: block;
+}
+.node-card .react-flow__handle {
+  width: 10px;
+  height: 10px;
+  background: var(--accent);
+  border: 1px solid #fff;
+}
+.node-card .control-port {
+  border-radius: 2px;
+  background: #666;
+}
+.node-card .react-flow__handle-left {
+  left: -12px;
+}
+.node-card .react-flow__handle-right {
+  right: -12px;
+}
+.react-flow__node-card {
+  border-radius: 12px;
+}
+.node-list {
+  overflow: auto;
+  padding: 12px;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+.node-list button,
+.main .node-list button {
+  display: flex;
+  justify-content: space-between;
+  text-align: left;
+  gap: 12px;
+  padding: 12px;
+  min-height: 44px;
+  overflow-wrap: anywhere;
+}
+.node-list button.picked {
+  border: 1px solid var(--accent);
+  border-radius: 8px;
+  background: var(--accent-soft);
+}
+.details {
+  position: relative;
+  width: min(var(--panel, clamp(310px, 32%, 390px)), 100% - 220px);
+  min-height: 0;
+  border-left: 1px solid var(--line-strong);
+}
+.detail-scroll {
+  height: 100%;
+  overflow: auto;
+  padding: 16px;
+}
+.details h4 {
+  margin: 16px 0 6px;
+}
+.connection {
+  padding: 8px 0;
+  border-bottom: 1px solid var(--line);
+  overflow-wrap: anywhere;
+}

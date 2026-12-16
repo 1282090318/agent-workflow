@@ -1,7 +1,7 @@
 import { useState } from 'react';
 import type { Catalog, Resource, Values } from '@weave/core/public';
-import { JsonField } from './Editor';
-import { request, type NodeCatalog } from './api';
+import { JsonField } from '../primitives/JsonField';
+import { request, type NodeCatalog } from '../api/index';
 const labels = {
   workspaces: '工作区',
   providers: '供应商',

@@ -1,0 +1,32 @@
+.report {
+  width: min(850px, 95%);
+  max-height: 86dvh;
+  overflow: auto;
+  border-radius: 14px;
+  border: 1px solid var(--line);
+  padding: 20px;
+}
+.report::backdrop {
+  background: #15292455;
+}
+.report input {
+  margin: 16px 0;
+  width: 100%;
+}
+.report summary {
+  padding: 10px 0;
+  cursor: pointer;
+  overflow-wrap: anywhere;
+}
+.discussion article {
+  margin: 10px auto 20px;
+  width: 100%;
+  max-width: 720px;
+}
+.discussion article header {
+  justify-content: flex-start;
+  margin-bottom: 10px;
+}
+.discussion strong {
+  color: var(--accent);
+}
