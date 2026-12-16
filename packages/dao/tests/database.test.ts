@@ -66,3 +66,35 @@ test('回滚丢弃通知、版本、索引、变更与命令回执，资源旧�
   assert.deepEqual(db.list('roles'), []);
   assert.equal(db.resource('roles', 'a', 1)?.value, 'one');
 });
+
+test('保存点回滚仅撤销内部写入，通知按外层事务结果触发', (t) => {
+  const db = new Database();
+  t.after(() => db.close());
+  const seen: string[] = [];
+  db.transaction(() => {
+    db.afterCommit(() => seen.push('outer'));
+    db.publish('roles', 'outer', 0, 'ok');
+    assert.throws(
+      () =>
+        db.savepoint(() => {
+          db.publish('roles', 'nested', 0, 'invalid');
+          db.afterCommit(() => seen.push('nested'));
+          db.afterRollback(() => seen.push('undo'));
+          throw Error('late');
+        }),
+      /late/,
+    );
+    assert.deepEqual(seen, ['undo']);
+  });
+  assert.deepEqual(seen, ['undo', 'outer']);
+  assert.equal(db.resource('roles', 'nested'), undefined);
+  assert.equal(db.resource('roles', 'outer')?.value, 'ok');
+  assert.throws(() =>
+    db.transaction(() => {
+      db.afterRollback(() => seen.push('first'));
+      db.savepoint(() => db.afterRollback(() => seen.push('last')));
+      throw Error('late');
+    }),
+  );
+  assert.deepEqual(seen.slice(-2), ['last', 'first']);
+});

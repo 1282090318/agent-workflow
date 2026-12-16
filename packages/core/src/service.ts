@@ -109,13 +109,16 @@ export class Service {
         try {
           if (!source) throw Error('MISSING_DESIGN');
           this.documents.design(job.workspaceId, source);
-          handoff.runId = this.start({
-            workflowId: handoff.workflowId,
-            workspaceId: job.workspaceId,
-            version: handoff.version,
-            title: job.title + ' · 执行',
-            inputs: { [handoff.input]: { id: source.id, version: source.version } },
-          }).id;
+          handoff.runId = this.db.savepoint(
+            () =>
+              this.start({
+                workflowId: handoff.workflowId,
+                workspaceId: job.workspaceId,
+                version: handoff.version,
+                title: job.title + ' · 执行',
+                inputs: { [handoff.input]: { id: source.id, version: source.version } },
+              }).id,
+          );
         } catch (e) {
           handoff.error = (e as Error).message;
         }
@@ -147,6 +150,7 @@ export class Service {
       records: this.ext.records,
       concurrency: this.options.nodes,
       feedbackLimit: this.options.feedbackLimit,
+      afterCommit: (fn) => this.db.afterCommit(fn),
       store: { save: (_, event, s) => this.persist(job, event, s) },
       onEnd: async () => {
         job.cleanup = await rt.close(true);
@@ -324,61 +328,85 @@ export class Service {
       next: after + entries.length,
     });
   }
+  // A command can touch a live slot while an independent branch is awaiting I/O.
+  // Restore the same objects on rollback so that those pending callbacks keep valid references.
+  private change<T>(id: string, fn: (session: Session) => T) {
+    return this.db.transaction(() => {
+      const session = this.session(id);
+      const { job } = session,
+        run = job.run;
+      const fields = { version: job.version, seq: job.seq, updatedAt: job.updatedAt };
+      const runFields = { status: run.status, revision: run.revision, feedbackLimit: run.feedbackLimit };
+      const states = allSlots(job).map((s) => [s, { status: s.status, revision: s.revision }] as const);
+      const interactions = structuredClone(job.interactions);
+      const operations = { ...job.operations };
+      this.db.afterRollback(() => {
+        Object.assign(job, fields, { interactions, operations });
+        Object.assign(run, runFields);
+        for (const [s, prev] of states) Object.assign(s, prev);
+      });
+      return fn(session);
+    });
+  }
   control(id: string, expected: number, action: 'pause' | 'resume' | 'cancel') {
-    const { job, engine } = this.session(id);
-    if (job.version !== expected) throw new Conflict('VERSION_CONFLICT', job.version);
-    engine.command(job.run, action);
-    this.db.afterCommit(() => this.schedule(id));
-    return summary(job);
+    return this.change(id, ({ job, engine }) => {
+      if (job.version !== expected) throw new Conflict('VERSION_CONFLICT', job.version);
+      engine.command(job.run, action);
+      this.db.afterCommit(() => this.schedule(id));
+      return summary(job);
+    });
   }
   answer(id: string, expected: number, answer: Answer, draft = false) {
     const runId = this.db.lookup('interaction', id);
     if (!runId) throw Error('INTERACTION_NOT_FOUND');
-    const { job, engine } = this.session(runId);
-    const item = job.interactions[id];
-    if (
-      !item ||
-      item.status !== 'Pending' ||
-      item.revision !== expected ||
-      terminal(job.run.status) ||
-      job.run.status === 'cancelling'
-    )
-      throw new Conflict('INTERACTION_CONFLICT', item?.revision);
-    const slot = allSlots(job).find((s) => s.id === item.source);
-    const frame = [...frames(job.run.root)].find((f) => slots(f).includes(slot!));
-    if (
-      !slot ||
-      !frame ||
-      frame.status !== 'running' ||
-      (frame.draining && !frame.draining.includes(slot.node)) ||
-      slot.status !== 'waiting' ||
-      !slot.waits?.includes(id)
-    )
-      throw new Conflict('STALE_INTERACTION');
-    submit(item, expected, answer, draft);
-    if (!draft) {
-      if (item.kind === 'feedback_limit' && consume(item)[0][0] === '终止')
-        engine.command(job.run, 'cancel');
-      else engine.wake(job.run, id);
-    }
-    this.persist(job, draft ? 'interaction.draft' : 'interaction.answered', slot);
-    if (!draft) this.db.afterCommit(() => this.schedule(runId));
-    return this.filter.clean(item);
+    return this.change(runId, ({ job, engine }) => {
+      const item = job.interactions[id];
+      if (
+        !item ||
+        item.status !== 'Pending' ||
+        item.revision !== expected ||
+        terminal(job.run.status) ||
+        job.run.status === 'cancelling'
+      )
+        throw new Conflict('INTERACTION_CONFLICT', item?.revision);
+      const slot = allSlots(job).find((s) => s.id === item.source);
+      const frame = [...frames(job.run.root)].find((f) => slots(f).includes(slot!));
+      if (
+        !slot ||
+        !frame ||
+        frame.status !== 'running' ||
+        (frame.draining && !frame.draining.includes(slot.node)) ||
+        slot.status !== 'waiting' ||
+        !slot.waits?.includes(id)
+      )
+        throw new Conflict('STALE_INTERACTION');
+      submit(item, expected, answer, draft);
+      if (!draft) {
+        if (item.kind === 'feedback_limit' && consume(item)[0][0] === '终止')
+          engine.command(job.run, 'cancel');
+        else engine.wake(job.run, id);
+      }
+      this.persist(job, draft ? 'interaction.draft' : 'interaction.answered', slot);
+      if (!draft) this.db.afterCommit(() => this.schedule(runId));
+      return this.filter.clean(item);
+    });
   }
   reconcile(id: string, opId: string, expected: number) {
-    const { job, rt } = this.session(id);
-    const op = job.operations[opId];
-    if (!op || op.status !== 'unknown' || !terminal(job.run.status) || op.version !== expected)
-      throw new Conflict('INVALID_STATE');
-    const proof = evidence(op, rt.current());
-    if (!proof) throw Error('INSUFFICIENT_EVIDENCE');
-    op.status =
-      proof.status === 'success' ? 'confirmed' : proof.code === 'NOT_APPLIED' ? 'absent' : 'partial';
-    op.evidence = proof;
-    op.version++;
-    this.persist(job, 'operation.reconciled');
-    this.db.afterCommit(() => this.config.locks.clear(op.intent.paths as string[]));
-    return op;
+    return this.change(id, ({ job, rt }) => {
+      const op = structuredClone(job.operations[opId]);
+      if (!op || op.status !== 'unknown' || !terminal(job.run.status) || op.version !== expected)
+        throw new Conflict('INVALID_STATE');
+      const proof = evidence(op, rt.current());
+      if (!proof) throw Error('INSUFFICIENT_EVIDENCE');
+      op.status =
+        proof.status === 'success' ? 'confirmed' : proof.code === 'NOT_APPLIED' ? 'absent' : 'partial';
+      op.evidence = proof;
+      op.version++;
+      job.operations[opId] = op;
+      this.persist(job, 'operation.reconciled');
+      this.db.afterCommit(() => this.config.locks.clear(op.intent.paths as string[]));
+      return op;
+    });
   }
   remove(id: string, expected: number) {
     const view = this.snapshot(id);

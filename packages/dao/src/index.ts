@@ -39,6 +39,7 @@ function stable(input: unknown): unknown {
 export class Database {
   private sql: DatabaseSync;
   private after: (() => void)[] | undefined;
+  private rollback?: (() => void)[];
   private salt: string;
   constructor(filename = ':memory:') {
     if (filename !== ':memory:') mkdirSync(dirname(filename), { recursive: true, mode: 0o700 });
@@ -71,22 +72,52 @@ export class Database {
     this.sql.close();
   }
   transaction<T>(fn: () => T): T {
-    if (this.after) return fn();
+    if (this.after) {
+      const result = fn();
+      if (result instanceof Promise) throw Error('ASYNC_TRANSACTION');
+      return result;
+    }
     this.sql.exec('BEGIN IMMEDIATE');
     const callbacks: (() => void)[] = (this.after = []);
+    const undo: (() => void)[] = (this.rollback = []);
     let result: T;
     try {
       result = fn();
       if (result instanceof Promise) throw Error('ASYNC_TRANSACTION');
       this.sql.exec('COMMIT');
     } catch (e) {
-      this.sql.exec('ROLLBACK');
+      try {
+        if (this.sql.isTransaction !== false) this.sql.exec('ROLLBACK');
+      } finally {
+        for (const revert of undo.reverse()) revert();
+      }
       throw e;
     } finally {
       this.after = undefined;
+      this.rollback = undefined;
     }
     for (const notify of callbacks) notify();
     return result;
+  }
+  afterRollback(fn: () => void) {
+    if (!this.rollback) throw Error('TRANSACTION_REQUIRED');
+    this.rollback.push(fn);
+  }
+  savepoint<T>(fn: () => T): T {
+    if (!this.after || !this.rollback) return this.transaction(fn);
+    const mark = this.after.length,
+      undo = this.rollback.length;
+    this.sql.exec('SAVEPOINT nested_write');
+    try {
+      const result = this.transaction(fn);
+      this.sql.exec('RELEASE nested_write');
+      return result;
+    } catch (error) {
+      if (this.sql.isTransaction !== false) this.sql.exec('ROLLBACK TO nested_write; RELEASE nested_write');
+      this.after.length = mark;
+      for (const revert of this.rollback.splice(undo).reverse()) revert();
+      throw error;
+    }
   }
   afterCommit(fn: () => void) {
     if (this.after) this.after.push(fn);

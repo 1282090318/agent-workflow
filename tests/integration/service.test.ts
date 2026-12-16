@@ -186,3 +186,63 @@ test('HTTP 来源、会话、重复启动、暂停期间提交、游标补读与
   await s.idle();
   assert.equal(s.snapshot(id).status, 'completed');
 });
+
+test('回答和控制命令写入后回执失败，原内存实例仍可按原版本答复', async (t) => {
+  const { s, input, requests, path } = setup(t);
+  t.after(() => s.close());
+  const id = s.start(input).id;
+  await s.idle();
+  const view = s.snapshot(id),
+    q = view.interactions[0];
+  for (const action of ['draft', 'answer', 'pause', 'cancel'] as const) {
+    assert.throws(
+      () =>
+        s.db.command({ subject: 'test', command: action, key: action, target: id, body: {} }, () => {
+          if (action === 'draft' || action === 'answer') s.answer(q.id, 1, replies(q), action === 'draft');
+          else s.control(id, view.version, action);
+          throw Error('RECEIPT_FAILED');
+        }),
+      /RECEIPT_FAILED/,
+    );
+    await s.idle();
+    assert.deepEqual(s.snapshot(id), view);
+    assert.equal(requests.length, 1);
+  }
+  s.answer(q.id, 1, replies(q));
+  await s.idle();
+  assert.equal(s.snapshot(id).status, 'completed');
+  assert.equal(readFileSync(path, 'utf8'), 'title');
+  assert.equal(requests.length, 2);
+});
+test('四次运行全等待后第五次运行仍可推进', async (t) => {
+  const { s, input } = setup(t);
+  t.after(() => s.close());
+  const flow = s.library.publish('workflows', {
+    name: '等回答',
+    graph: {
+      nodes: [
+        { id: 'in', type: 'start', config: { outputs: {} } },
+        {
+          id: 'q',
+          type: 'tool',
+          config: { name: 'ask_user', arguments: { questions: [{ question: '空标题？', type: 'text' }] } },
+        },
+        { id: 'out', type: 'end', config: { inputs: { text: 'String' } } },
+      ],
+      edges: [
+        { kind: 'control', from: 'in', to: 'q' },
+        { kind: 'data', from: ['q', 'text'], to: ['out', 'text'] },
+      ],
+    },
+  });
+  const ids = Array.from({ length: 5 }, () => s.start({ ...input, workflowId: flow.id, inputs: {} }).id);
+  await s.idle();
+  assert.deepEqual(
+    ids.map((id) => s.snapshot(id).status),
+    Array(5).fill('waiting'),
+  );
+  const q = s.snapshot(ids[4]).interactions[0];
+  s.answer(q.id, 1, replies(q));
+  await s.idle();
+  assert.equal(s.snapshot(ids[4]).status, 'completed');
+});

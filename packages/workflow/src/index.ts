@@ -132,6 +132,7 @@ function frame(graph: Graph, input: Values, limit?: number): Frame {
 type Options = {
   handlers: Registry;
   store?: Store;
+  afterCommit?: (notify: () => void) => void;
   concurrency?: number;
   feedbackLimit?: number;
   records?: Record<string, (v: unknown) => boolean>;
@@ -447,7 +448,9 @@ export function createWorkflow(opts: Options) {
       run.status = 'pausing';
     } else {
       run.status = 'cancelling';
-      controllers.get(run.id)?.abort();
+      const controller = controllers.get(run.id);
+      if (opts.afterCommit) opts.afterCommit(() => controller?.abort());
+      else controller?.abort();
     }
     save(run, 'run.' + run.status);
   }
