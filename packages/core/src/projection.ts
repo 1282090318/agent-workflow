@@ -51,6 +51,22 @@ export function canReconcile(j: Job, o: Operation) {
     )
   );
 }
+export function reviewedDelivery(j: Job) {
+  const completed = j.run.status === 'completed' ? Object.values(j.run.root.output ?? {}) : [];
+  return [...frames(j.run.root)].flatMap((f) =>
+    slots(f).flatMap((s) => {
+      const node = f.graph.nodes.find((n) => n.id === s.node);
+      const value = s.output?.delivery;
+      return node?.type === 'module' &&
+        node.config.name === 'task-execution' &&
+        s.status === 'completed' &&
+        value &&
+        completed.some((x) => JSON.stringify(x) === JSON.stringify(value))
+        ? [{ value: value as Record<string, unknown>, base: s.input?.base }]
+        : [];
+    }),
+  )[0];
+}
 export function snapshot(j: Job): Snapshot {
   const status = j.run.status;
   const enabled = new Set(
@@ -62,20 +78,7 @@ export function snapshot(j: Job): Snapshot {
           .flatMap((s) => s.waits ?? []),
       ),
   );
-  const completed = status === 'completed' ? Object.values(j.run.root.output ?? {}) : [];
-  const delivery = [...frames(j.run.root)].flatMap((f) =>
-    slots(f).flatMap((s) => {
-      const node = f.graph.nodes.find((n) => n.id === s.node);
-      const value = s.output?.delivery;
-      return node?.type === 'module' &&
-        node.config.name === 'task-execution' &&
-        s.status === 'completed' &&
-        value &&
-        completed.some((x) => JSON.stringify(x) === JSON.stringify(value))
-        ? [value as Record<string, unknown>]
-        : [];
-    }),
-  )[0];
+  const delivery = reviewedDelivery(j)?.value;
   const exit = j.run.root.graph.nodes.find(
     (n) => n.type === 'end' && j.run.root.slots[n.id]?.status === 'completed',
   );

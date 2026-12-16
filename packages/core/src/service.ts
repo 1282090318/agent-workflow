@@ -21,6 +21,7 @@ import { Runtime, Limiter, allSlots, evidence, type Config, type Job } from './r
 import { handlers, checkGraph, type Extensions } from './handlers';
 import { canReconcile, summary, trace, snapshot } from './projection';
 import { Events } from './events';
+import { Repositories } from './repositories';
 import { install, business } from './templates';
 import type { Summary, Handoff, Workspace, ShellPolicy, ShellDecision } from './public';
 
@@ -49,6 +50,7 @@ type Start = {
 const format = 'weave/1;engine/1;agent/1;tool/1;presenters/lines-v1,search-v1,shell-v1';
 export class Service {
   readonly db: Database;
+  readonly repositories: Repositories;
   readonly library: Library;
   readonly events: Events;
   readonly documents: Documents;
@@ -66,6 +68,9 @@ export class Service {
     this.ext = options.extensions ?? (options.templates ? business : {});
     if (options.templates) install(this.db, options.templates);
     this.events = new Events(this.db);
+    this.repositories = new Repositories(this.library, (id) => this.load(id), (id) =>
+      this.events.publish({ runId: id, type: 'delivery.changed', payload: {} }),
+    );
     this.config = {
       library: this.library,
       events: this.events,
@@ -559,6 +564,7 @@ export class Service {
     await Promise.all([...this.active.values()]);
     for (const { rt } of this.live.values()) await rt.close(false);
     await this.documents.idle();
+    await this.repositories.close();
     this.db.close();
   }
 }

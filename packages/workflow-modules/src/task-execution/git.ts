@@ -2,7 +2,7 @@ import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
 import { existsSync, lstatSync, mkdirSync, realpathSync } from 'node:fs';
 import { join, basename, dirname, isAbsolute, relative, sep, resolve } from 'node:path';
-import { homedir } from 'node:os';
+import { devNull, homedir } from 'node:os';
 import type { Execution, Values } from '@weave/workflow';
 import type { ModuleRuntime } from '../shared';
 const run = promisify(execFile);
@@ -12,19 +12,31 @@ const env = Object.fromEntries(
     process.env[k],
   ]),
 );
-export async function git(cwd: string, ...args: string[]) {
+export async function gitBytes(cwd: string, ...args: string[]) {
   const { stdout } = await run(
     'git',
-    ['--no-optional-locks', '-c', 'commit.gpgSign=false', '-c', 'merge.autoStash=false', ...args],
+    [
+      '--no-optional-locks',
+      '-c', 'commit.gpgSign=false',
+      '-c', 'merge.autoStash=false',
+      '-c', 'core.fsmonitor=false',
+      '-c', 'core.hooksPath=' + devNull,
+      ...args,
+    ],
     {
       cwd,
+      encoding: 'buffer',
       timeout: 120000,
       maxBuffer: 16 * 1024 * 1024,
       windowsHide: true,
-      env: { ...env, GIT_TERMINAL_PROMPT: '0', GIT_MERGE_AUTOEDIT: 'no', LC_ALL: 'C' },
+      env: { ...env, GIT_TERMINAL_PROMPT: '0', GIT_MERGE_AUTOEDIT: 'no', GIT_NO_REPLACE_OBJECTS: '1', LC_ALL: 'C' },
     },
   );
-  return stdout.replace(/\r?\n$/, '');
+  return stdout;
+}
+export async function git(cwd: string, ...args: string[]) {
+  const stdout = await gitBytes(cwd, ...args);
+  return stdout.toString('utf8').replace(/\r?\n$/, '');
 }
 export type Base = { root: string; sha: string; common: string };
 export type Tree = {
@@ -45,7 +57,7 @@ export async function head(path: string) {
   if (!shaPattern.test(sha)) throw Error('INVALID_HEAD');
   return sha;
 }
-async function common(path: string) {
+export async function common(path: string) {
   return realpathSync(resolve(path, await git(path, 'rev-parse', '--git-common-dir')));
 }
 export async function repository(path: string) {

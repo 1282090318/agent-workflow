@@ -7,6 +7,7 @@ import { Conflict } from '@weave/dao';
 import { operators, kinds } from '@weave/workflow';
 import { collections, builtins, type Collection } from './catalog';
 import { types } from './handlers';
+import { repositoryRoutes } from './repository-http';
 import type { Service } from './service';
 import type { Answer, Workflow } from './public';
 type Change = { reply: unknown; owner?: string };
@@ -135,6 +136,7 @@ export function createHttp(service: Service) {
     ),
   );
   api.get('/artifacts', (_, res) => send(res, db.list('artifacts')));
+  repositoryRoutes(api, service);
   api.use(async (req, res) => {
     const [name, id, verb, operation, action] = req.path.slice(1).split('/');
     const body = req.body ?? {};

@@ -1,7 +1,9 @@
-import test from 'node:test';
+import test, { type TestContext } from 'node:test';
 import assert from 'node:assert/strict';
+import { once } from 'node:events';
 import { writeFileSync, existsSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
+import { createHttp } from '@weave/core';
 import { repositoryFixture } from '../fixtures/git';
 import { environment, candidate, design, review, reply } from '../fixtures/business';
 import { executionModel } from '../fixtures/execution';
@@ -18,6 +20,127 @@ const pending = (s: Service, id: string) => {
   assert.ok(q, JSON.stringify([v.status, v.reason, v.graph.slots.map((s) => [s.node, s.reason])]));
   return q;
 };
+async function repositoryApi(t: TestContext, s: Service) {
+  const server = createHttp(s).listen(0, '127.0.0.1');
+  await once(server, 'listening');
+  t.after(() => {
+    server.closeAllConnections();
+    server.close();
+  });
+  const address = server.address();
+  assert.ok(address && typeof address !== 'string');
+  const base = `http://127.0.0.1:${address.port}/api/v1/`;
+  const session = await fetch(base + 'session');
+  const cookie = session.headers.get('set-cookie')!.split(';')[0];
+  const { csrf } = await session.json();
+  return {
+    get: (route: string) => fetch(base + route, { headers: { Cookie: cookie } }),
+    post: (route: string, key: string, body: object) => fetch(base + route, {
+      method: 'POST',
+      headers: { Cookie: cookie, 'X-Weave-CSRF': csrf, 'Idempotency-Key': key, 'Content-Type': 'application/json' },
+      body: JSON.stringify(body),
+    }),
+  };
+}
+
+test('初始化需要确定的仓库状态，首次提交只包含已暂存文件', async (t) => {
+  const { s, workspaceId, dir } = environment(t, []);
+  t.after(() => s.close());
+  const { get, post } = await repositoryApi(t, s);
+  const route = `workspaces/${workspaceId}/git`;
+  const missing = await (await get(route)).json();
+  assert.equal(missing.status, 'missing');
+  const init = { kind: 'init', expectedVersion: missing.version, confirmation: missing.action.confirmation };
+  assert.equal((await post(route, 'unconfirmed', { ...init, confirmation: '' })).status, 409);
+  const initialized = await (await post(route, 'init', init)).json();
+  assert.equal(initialized.status, 'unborn', JSON.stringify(initialized));
+  assert.deepEqual(await (await post(route, 'init', init)).json(), initialized);
+  const { execFileSync } = await import('node:child_process');
+  const git = (...args: string[]) => execFileSync('git', args, { cwd: dir, encoding: 'utf8' }).trim();
+  git('config', 'user.name', 'Weave Fixture');
+  git('config', 'user.email', 'fixture@example.invalid');
+  writeFileSync(join(dir, '未暂存'), 'untracked');
+  writeFileSync(join(dir, '已暂存'), 'staged');
+  git('add', '已暂存');
+  const first = { kind: 'initial-commit', expectedVersion: missing.version };
+  assert.equal((await post(route, 'stale', { ...first, confirmation: initialized.action.confirmation })).status, 409);
+  const staged = await (await get(route)).json();
+  assert.deepEqual(staged.staged, ['已暂存']);
+  writeFileSync(join(dir, '已暂存'), 'local edit');
+  const committed = await (await post(route, 'first', { ...first, confirmation: staged.action.confirmation })).json();
+  assert.equal(committed.status, 'ready', JSON.stringify(committed));
+  assert.equal(git('show', 'HEAD:已暂存'), 'staged');
+  assert.equal(readFileSync(join(dir, '已暂存'), 'utf8'), 'local edit');
+  assert.deepEqual(await (await post(route, 'first', { ...first, confirmation: staged.action.confirmation })).json(), committed);
+});
+
+test('工作树回收后可访问受审交付，快进须确认版本及分支且保留本地修改', async (t) => {
+  const { s, workspaceId, dir } = environment(t, Array(50).fill(executionModel({ one: true }).send));
+  t.after(() => s.close());
+  const { git } = repositoryFixture(dir);
+  writeFileSync(join(dir, '.git', 'info', 'exclude'), '/.weave/\n');
+  writeFileSync(join(dir, 'demo.html'), '<h1>交付</h1><script>document.body.remove()</script>');
+  git('add', 'demo.html');
+  git('commit', '-m', 'demo');
+  const base = git('rev-parse', 'HEAD');
+  const id = start(s, workspaceId);
+  await s.idle();
+  reply(s, pending(s, id), '批准');
+  await s.idle();
+  const view = s.snapshot(id);
+  assert.equal(view.status, 'completed', view.reason);
+  assert.match(git('worktree', 'list', '--porcelain'), new RegExp(`^worktree .*\nHEAD ${base}\nbranch refs/heads/main$`));
+  const { get, post } = await repositoryApi(t, s);
+  const route = `runs/${id}/delivery`;
+  const overviewResponse = await get(route);
+  assert.equal(overviewResponse.status, 200, await overviewResponse.clone().text());
+  const delivery = await overviewResponse.json();
+  assert.equal(delivery.sha, view.delivery?.sha);
+  assert.equal(delivery.base, base);
+  assert.equal(delivery.currentBranch, 'refs/heads/main');
+  assert.ok(delivery.changes.some((entry: { path: string }) => entry.path === 'save.ts'));
+  const { files } = await (await get(route + '/files')).json();
+  assert.ok(files.some((entry: { path: string }) => entry.path === 'save.ts'));
+  const file = await (await get(route + '/file?path=save.ts')).json();
+  assert.equal(file.text.trim(), git('show', delivery.sha + ':save.ts'));
+  const { patch } = await (await get(route + '/diff?path=save.ts')).json();
+  assert.match(patch, /\+\+\+ b\/save\.ts/);
+  assert.equal((await get(route + '/file?path=..%2Fnote.txt')).status, 400);
+  const zip = await get(route + '/download');
+  assert.equal(zip.status, 200);
+  assert.equal(Buffer.from(await zip.arrayBuffer()).subarray(0, 4).toString('hex'), '504b0304');
+  const html = await get(route + '/preview?path=demo.html');
+  assert.equal(html.status, 200);
+  assert.match(html.headers.get('content-security-policy')!, /^sandbox; default-src 'none'/);
+  assert.match(await html.text(), /<h1>交付<\/h1>/);
+
+  const apply = {
+    confirmed: true, expectedVersion: delivery.version, expectedBranch: delivery.currentBranch,
+    expectedHead: delivery.currentHead, reviewedSha: delivery.sha,
+  };
+  assert.equal((await post(route + '/apply', 'unconfirmed', { ...apply, confirmed: false })).status, 400);
+  writeFileSync(join(dir, 'note.txt'), '未提交');
+  const dirty = await post(route + '/apply', 'dirty', apply);
+  assert.equal(dirty.status, 409);
+  assert.equal((await dirty.json()).code, 'DIRTY_WORKTREE');
+  assert.equal(readFileSync(join(dir, 'note.txt'), 'utf8'), '未提交');
+  assert.equal(git('rev-parse', 'HEAD'), base);
+  git('restore', 'note.txt');
+  git('switch', '-c', 'other');
+  const moved = await post(route + '/apply', 'moved', apply);
+  assert.equal(moved.status, 409);
+  assert.equal((await moved.json()).code, 'CURRENT_BRANCH_MOVED');
+  assert.equal(git('rev-parse', 'HEAD'), base);
+  git('switch', 'main');
+  assert.equal(git('status', '--porcelain'), '');
+  const applied = await post(route + '/apply', 'apply', apply);
+  assert.equal(applied.status, 200, await applied.clone().text());
+  const result = await applied.json();
+  assert.equal(result.merged, true);
+  assert.equal(git('rev-parse', 'HEAD'), delivery.sha);
+  assert.equal(git('status', '--porcelain'), '');
+  assert.deepEqual(await (await post(route + '/apply', 'apply', apply)).json(), result);
+});
 test('从需求版本交接，脏仓库仅使用 HEAD，批准后并行执行并独立审查，固定 SHA 交付', async (t) => {
   const m = executionModel({ stale: true });
   const { s, create, workspaceId, dir, input, root } = environment(t, [
