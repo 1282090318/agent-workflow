@@ -94,6 +94,14 @@ export type PublicFrame = {
 };
 export type Handoff = { workflowId: string; version: number; output: string; input: string };
 export type Snapshot = Summary & {
+  usage: {
+    input: number;
+    output: number;
+    cachedInput: number;
+    incomplete: boolean;
+    cacheUnknown: boolean;
+    context?: { value: number; input: number; occupancy: number };
+  };
   handoff?: Handoff & { runId?: string; error?: string };
   discussion: Trace[];
   delivery?: Values;

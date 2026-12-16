@@ -3,7 +3,7 @@ import { resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import express from 'express';
 import { config } from 'dotenv';
-import { createHttp, Service, diagnostics } from '@weave/core';
+import { createHttp, Service, diagnostics, DEFAULT_MAX_OUTPUT } from '@weave/core';
 
 const root = fileURLToPath(new URL('../../../', import.meta.url));
 config({ path: resolve(root, '.env'), quiet: true });
@@ -32,7 +32,7 @@ const service = new Service({
       providerId: 'default',
       id: env.DEEPSEEK_MODEL || 'deepseek-flash',
       window: number('WEAVE_MODEL_WINDOW', 128000),
-      maxOutput: number('WEAVE_OUTPUT_LIMIT', 8192),
+      maxOutput: number('WEAVE_OUTPUT_LIMIT', DEFAULT_MAX_OUTPUT),
       tools: true,
     },
   },

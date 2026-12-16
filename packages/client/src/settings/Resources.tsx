@@ -39,7 +39,7 @@ export default function Resources({
       providerId: catalog.providers[0]?.id,
       id: '',
       window: 128000,
-      maxOutput: 8192,
+      maxOutput: 65_536,
       tools: true,
     },
     'agent-templates': { name: '新角色', systemPrompt: '', tools: [], model: catalog.models[0]?.id },
@@ -227,7 +227,16 @@ export default function Resources({
               )}
               {input('id', '模型 ID')}
               {input('window', '上下文窗口', true)}
-              {input('maxOutput', '最大输出', true)}
+              {input('maxOutput', '单次最大输出 Token', true)}
+              <label>
+                供应商输出上限 Token
+                <input
+                  type="number"
+                  min={1}
+                  value={String(values.outputCapability ?? '')}
+                  onChange={(e) => change('outputCapability', e.target.value ? Number(e.target.value) : undefined)}
+                />
+              </label>
               <label className="choice">
                 <input
                   type="checkbox"

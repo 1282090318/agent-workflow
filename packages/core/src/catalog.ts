@@ -2,7 +2,7 @@ import { realpathSync, statSync } from 'node:fs';
 import { randomUUID } from 'node:crypto';
 import { isAbsolute } from 'node:path';
 import { Database, Conflict } from '@weave/dao';
-import { validateModel, type Model } from '@weave/llm-api';
+import { DEFAULT_MAX_OUTPUT, validateModel, type Model } from '@weave/llm-api';
 import { json, type Graph, type Values } from '@weave/workflow';
 import type { Catalog, Resources, Workspace, ModelResource, Provider } from './public';
 export const collections = ['providers', 'models', 'workspaces', 'agent-templates', 'workflows'] as const;
@@ -64,8 +64,26 @@ export class Library {
     readonly defaults?: { provider: Provider; model: ModelResource; key?: string },
   ) {
     if (defaults) {
-      if (!db.resource('providers', 'default')) db.publish('providers', 'default', 0, defaults.provider);
-      if (!db.resource('models', 'default')) db.publish('models', 'default', 0, defaults.model);
+      db.transaction(() => {
+        if (!db.resource('providers', 'default')) db.publish('providers', 'default', 0, defaults.provider);
+        const stored = db.resource<ModelResource>('models', 'default');
+        if (!stored) db.publish('models', 'default', 0, defaults.model);
+        else if (
+          !stored.deleted &&
+          stored.version === 1 &&
+          stored.value.maxOutput === 8192 &&
+          defaults.model.maxOutput === DEFAULT_MAX_OUTPUT &&
+          Object.keys(stored.value).length === Object.keys(defaults.model).length &&
+          Object.entries(defaults.model).every(
+            ([key, value]) => key === 'maxOutput' || Object.is(stored.value[key as keyof ModelResource], value),
+          )
+        ) {
+          const provider = db.resource<Provider>('providers', 'default');
+          if (!provider || provider.deleted) return;
+          validateModel(resolveModel(defaults.model, provider.value));
+          db.publish('models', 'default', stored.version, defaults.model);
+        }
+      });
       if (defaults.key)
         this.credentials.set(this.credentialKey('default', defaults.provider), defaults.key);
     }
@@ -174,6 +192,7 @@ export class Library {
               'window',
               'maxInput',
               'maxOutput',
+              'outputCapability',
               'tools',
               'temperature',
               'thinking',

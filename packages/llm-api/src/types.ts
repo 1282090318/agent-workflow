@@ -1,3 +1,5 @@
+export const DEFAULT_MAX_OUTPUT = 65_536;
+
 export type Protocol = 'chat' | 'responses';
 export type Model = {
   id: string;
@@ -5,6 +7,7 @@ export type Model = {
   baseURL: string;
   window: number;
   maxOutput: number;
+  outputCapability?: number;
   maxInput?: number;
   tools?: boolean;
   temperature?: number;
@@ -74,8 +77,10 @@ export function validateModel(m: Model) {
     !m.id?.trim() ||
     !['chat', 'responses'].includes(m.protocol) ||
     !/^https?:$/.test(new URL(m.baseURL).protocol) ||
-    [m.maxOutput, m.window, m.maxInput ?? 1].some((n) => !Number.isSafeInteger(n) || n <= 0) ||
+    [m.maxOutput, m.window, m.maxInput ?? 1, m.outputCapability ?? 1].some((n) => !Number.isSafeInteger(n) || n <= 0) ||
     m.maxOutput >= m.window
   )
     throw Error('INVALID_MODEL');
+  if (m.outputCapability !== undefined && m.maxOutput > m.outputCapability)
+    throw Error('MODEL_OUTPUT_LIMIT ' + m.id + ' ' + m.outputCapability);
 }

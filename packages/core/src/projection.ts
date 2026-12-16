@@ -85,8 +85,17 @@ export function snapshot(j: Job): Snapshot {
       ? [value as Record<string, unknown>]
       : [];
   });
+  const invocations = Object.values(j.agents).flatMap((agent) => agent.invocations);
+  const requests = invocations.flatMap((invocation) => invocation.requests);
+  const context = invocations
+    .flatMap((invocation) => invocation.requests.filter((step) => step.estimate))
+    .reduce<(typeof requests)[number] | undefined>(
+      (latest, step) => !latest || step.startedAt >= latest.startedAt ? step : latest,
+      undefined,
+    )?.estimate;
   return {
     ...summary(j),
+    usage: { ...usage(requests.map((step) => ({ usage: step.reply?.usage }))), context },
     delivery,
     specifications,
     handoff: j.handoff,

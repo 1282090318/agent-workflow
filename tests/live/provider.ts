@@ -9,7 +9,7 @@ const protocol = env.WEAVE_PROTOCOL === 'responses' ? 'responses' : 'chat';
 const model = deepseek(
   env.DEEPSEEK_MODEL || 'deepseek-flash',
   Number(env.WEAVE_MODEL_WINDOW || 128000),
-  Math.min(1024, Number(env.WEAVE_OUTPUT_LIMIT || 8192)),
+  Math.min(1024, Number(env.WEAVE_OUTPUT_LIMIT || 65536)),
   protocol,
 );
 model.baseURL = env.WEAVE_PROVIDER_URL || model.baseURL;

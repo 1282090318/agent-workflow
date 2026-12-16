@@ -285,6 +285,13 @@ export default function Run({
       <div className="toolbar">
         <span className={'state ' + v.status} role="status">
           {online ? status(v.status) : '正在重新连接'}
+          {v.usage && (
+            <small title={v.usage.incomplete ? '部分请求没有上报完整用量' : undefined}>
+              {' · '}输入 {v.usage.input.toLocaleString()} · 输出 {v.usage.output.toLocaleString()}
+              {' · '}缓存 {v.usage.cachedInput.toLocaleString()}{v.usage.cacheUnknown ? '（部分未知）' : ''}
+              {v.usage.context && ' · 最近上下文估算 ' + Math.round(v.usage.context.occupancy * 100) + '%'}
+            </small>
+          )}
         </span>
         {v.actions.map((name) => (
           <button

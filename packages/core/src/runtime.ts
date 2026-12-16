@@ -14,7 +14,7 @@ import {
   type Invocation,
   type Step,
 } from '@weave/agent-node';
-import { createClient, type Model, type Client, type Request } from '@weave/llm-api';
+import { createClient, validateModel, type Model, type Client, type Request } from '@weave/llm-api';
 import { redactor } from '@weave/log';
 import {
   Registry,
@@ -232,6 +232,7 @@ export class Runtime {
     return { model, stream: (r: Request) => run(r, true), complete: (r: Request) => run(r, false) };
   }
   checkModel(m: Model) {
+    validateModel(m);
     const id = m.credential!;
     const provider = item(this.job.catalog, 'providers', id).value;
     const current = this.config.library.current('providers', id).value;

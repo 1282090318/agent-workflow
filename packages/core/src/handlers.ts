@@ -124,6 +124,7 @@ export function handlers(c: Catalog, ext: Extensions = {}, rt?: Runtime) {
               if (typeof template !== 'string' || !template) throw Error('INVALID_TEMPLATE ' + k);
               const role = definition(c, { template }),
                 model = modelFor(c, role);
+              rt?.checkModel(model);
               if (model.tools === false) throw Error('TOOLS_NOT_SUPPORTED ' + template);
               binding(role, model, toolRegistry);
             }

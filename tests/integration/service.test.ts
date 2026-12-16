@@ -399,3 +399,41 @@ test('终态补证要求操作版本，同键只追加一次说明，文件恢�
   assert.deepEqual(next.snapshot(id).actions, ['delete']);
   assert.equal(requests.length, 1);
 });
+
+test('旧默认模型以新版本提升额度，历史与显式能力限制保留', async (t) => {
+  const dir = mkdtempSync(join(tmpdir(), 'weave-output-'));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const filename = join(dir, 'state.db');
+  const transport = scripted(answer('已完成'));
+  const defaults = {
+    provider: { name: 'fixture', baseURL: model.baseURL, protocol: 'chat' as const },
+    model: { name: 'fixture', providerId: 'default', id: 'fixture', window: 128_000, maxOutput: 8192 },
+  };
+  const old = new Service({ filename, defaults });
+  const custom = old.library.publish('models', { ...defaults.model, outputCapability: 8192 });
+  await old.close();
+
+  const create = () => new Service({
+    filename,
+    defaults: { ...defaults, model: { ...defaults.model, maxOutput: 65_536 } },
+    client: (pinned) => ({ ...transport.client, model: pinned }),
+  });
+  const service = create();
+  assert.equal(service.library.current('models', 'default').version, 2);
+  assert.equal(service.db.resource<typeof defaults.model>('models', 'default', 1)?.value.maxOutput, 8192);
+  assert.equal(service.library.current('models', custom.id).value.maxOutput, 8192);
+  assert.throws(
+    () => service.library.publish('models', { ...defaults.model, outputCapability: 8192, maxOutput: 65_536 }),
+    /MODEL_OUTPUT_LIMIT/,
+  );
+  const workspace = service.library.publish('workspaces', { name: '工作区', path: dir, grants: defaultGrants });
+  const flow = service.library.publish('workflows', { name: '验证模型额度', graph });
+  const run = service.start({ workflowId: flow.id, workspaceId: workspace.id, inputs: { task: '完成' } });
+  await service.idle();
+  assert.equal(transport.requests[0].maxOutput, 65_536);
+  assert.equal(service.snapshot(run.id).usage.output, 10);
+  await service.close();
+  const reopened = create();
+  assert.equal(reopened.library.current('models', 'default').version, 2);
+  await reopened.close();
+});
