@@ -41,11 +41,11 @@
 
 ## 任务执行与独立审查
 
-[执行模板](../../templates/workflows/task-execution/workflow.json) 串联 `git-baseline`、`task-planning`、`task-execution`。仓库检查先于编排。未初始化或缺少提交时用户在本机自行选择内容后重查。有未提交改动时选择现有 HEAD、自行整理后重查或取消。模板只接收当前工作区的固定设计引用。执行模块的 `base` 和 `plan` 由前置模块生成，客户端不能直接构造。每版确认默认开启，`confirm:false` 仅关闭计划确认。`concurrency` 默认 4，仍受图引擎根并发限制。
+[执行模板](../../templates/workflows/task-execution/workflow.json) 串联 `git-baseline`、`task-planning`、`task-execution`。仓库检查先于编排。缺少仓库或提交时，用户可通过[工作区 Git 接口](../../docs/backend/api.md#10-仓库和受审文件)分别确认初始化和首次提交，也可自行处理后重查。有未提交改动时选择现有 HEAD、自行整理后重查或取消。模板只接收当前工作区的固定设计引用。执行模块的 `base` 和 `plan` 由前置模块生成，客户端不能直接构造。每版确认默认开启，`confirm:false` 仅关闭计划确认。`concurrency` 默认 4，仍受图引擎根并发限制。
 
 - 执行 Agent 绑定独立目录与实例。通过 `list_evidence` 查看成功的文件访问和已确认的前台命令，`submit_task_result` 逐条引用本调用的证据并列明全部实际变更。收集器核验工作树状态及提交。无修改记录受检 SHA。提交任务结果或阻塞后不再接受新的写入。
 - `report_blocker` 登记原因、受影响任务、进展和证据。业务阻塞冻结当前子图，独立且已启动的任务可完成收集。遇到待答时用户可等待或取消这些任务。重编排使用新实例并保留旧图，旧待办不能再驱动执行。复用需要显式提供 `reuse`，核验来源版本、交付物、验收条件、证据、实际依赖和提交。
-- 汇总角色处理前置或汇总冲突并调用 `submit_integration`。独立审查者查看候选 SHA，调用 `report_issue`、`submit_review`。只有在当前候选上逐项核验通过、无阻塞且分支仍指向受审 SHA 才能交付。返回的 `delivery` 包含独立分支、固定提交、逐任务检查、计划、审查和保留路径。宿主不向远端发送变更。
+- 汇总角色处理前置或汇总冲突并调用 `submit_integration`。独立审查者查看候选 SHA，调用 `report_issue`、`submit_review`。只有在当前候选上逐项核验通过、无阻塞且分支仍指向受审 SHA 才能交付。返回的 `delivery` 包含独立分支、固定提交、逐任务检查、计划、审查和保留路径。宿主不向远端发送变更。交付后的[文件读取和快进](../core/README.md#受审交付)由 Core 处理。
 - 阻塞和审查退回共用 `repairs` 次自动重编排，默认 3。额度耗尽时每次同意只增加一次。用户在确认前要求修改会派生新版本，保留旧版并重新申请批准，不扣修复额度。
 
 [端到端集成场景](../../tests/integration/execution.test.ts) 使用临时仓库、实际提交和模拟模型。覆盖两模板交接、旧审批、手改任务文件、拒绝过期证据、交付分支与审查一致、冻结等待后重启和成果复用。

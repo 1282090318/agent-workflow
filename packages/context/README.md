@@ -24,12 +24,12 @@
 import { budget, estimate } from '@weave/context';
 import { deepseek, message } from '@weave/llm-api';
 
-const model = deepseek('example', 128000, 8000);
-const limits = budget(model, 8000);
-const measured = estimate(model, [message('检查标题')], [], 8000, {});
+const model = deepseek('example', 128000, 65536);
+const limits = budget(model, model.maxOutput);
+const measured = estimate(model, [message('检查标题')], [], model.maxOutput, {});
 ```
 
-该示例只做本地计算。有效窗口为 115200，扣除 8000 输出和 5760 安全余量后，输入预算为 101440。默认压缩压力线为 91296。估算还包含工具声明的开销，因此接入新工具后要重新计算。`measured.basis` 可区分完整估算和有实际输入基准的估算。
+该示例只做本地计算。有效窗口为 115200，扣除 65536 输出和 5760 安全余量后，输入预算为 43904。默认压缩压力线为 90%，即估计输入达到 39514 Token 时触发。估算还包含工具声明的开销，因此接入新工具后要重新计算。`measured.basis` 可区分完整估算和有实际输入基准的估算。
 
 ## 调用方检查清单
 

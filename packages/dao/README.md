@@ -42,6 +42,10 @@ try {
 
 `owner` 关联回执到对应资源。一次命令的载荷变化需要换键，修改资源还需要读取当前版本。`VERSION_CONFLICT` 表示目标已变化，`IDEMPOTENCY_CONFLICT` 表示同键绑定了不同载荷，`TARGET_DELETED` 表示原回执已退役。
 
+## 外部命令回执
+
+[仓库命令](../core/src/repositories.ts)在 `command` 的同步回调中保存 `repository-commands` 资源，回执只引用该资源的 ID。候选提交和最终结果随后按资源版本发布。同键重发取回相同 ID，调用方仍须检查持久化结果和 Git 现场。数据库事务不能回滚已产生的仓库变更。
+
 ## 存储检查
 
 使用完整备份时关闭写入进程，避免只复制仍在 WAL 写入的主文件。遇到 `INCOMPATIBLE_DATABASE` 时保留原文件并检查版本和数据库路径。重启恢复的工作由 [Core](../core/README.md#运行与恢复)负责，数据库只提供已提交的记录。

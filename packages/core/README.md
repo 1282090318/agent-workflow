@@ -22,13 +22,16 @@
 | `POST /{集合}`、`DELETE /{集合}/:id`                                         | 发布 `{value,id?,expectedVersion?}` 或写入删除标记      |
 | `PUT /providers/:id/credential`、`/workspaces/:id/grants`                    | 会话凭据和工作区授权，凭据不入库，不回传原值            |
 | `POST /workflows/validate`                                                   | 检查 `{graph}` 的嵌套结构、资源引用和端口               |
-| `POST /runs`、`GET /runs`、`GET /runs/:id`                                   | 启动、查询历史和快照。删除仅限无未决效果的终态          |
+| `POST /runs`、`GET /runs`、`GET /runs/:id`                                   | 启动、查询历史和快照          |
+| `DELETE /runs/:id`、`POST /runs/:id/rerun` | 终态删除与失败重开，资格见快照 `actions` |
+| `PUT /runs/:id/shell-policy` | 运行级策略，参数和优先级见 [Shell 授权](../../docs/backend/api.md#9-shell-授权) |
+| `GET /workspaces/:id/git`、`POST /workspaces/:id/git` | 查看基线或确认初始化、首次提交，见[仓库接口](../../docs/backend/api.md#10-仓库和受审文件) |
 | `POST /runs/:id/pause`、`resume`、`cancel`                                   | 返回已受理状态。最终结果以快照为准                      |
 | `GET /runs/:id/graph`、`trace`、`events`                                     | 展开图、调用分页和 SSE。trace 可带 node、after 和 limit |
-| `PUT /interactions/:id/draft`、`POST /interactions/:id/answer`               | answers 按问题 ID 保存 text、selected 或 skip           |
+| `PUT /interactions/:id/draft`、`POST /interactions/:id/answer`               | 普通问答用 answers，Shell 审批用 decision           |
 | `GET /runs/:id/operations/:op`、`POST /runs/:id/operations/:op/reconcile`    | 查效果和补证。不会重新执行原命令                        |
 
-SSE 初次使用 `after`，重连优先 `Last-Event-ID`。持久事件有连续序号，`stream.delta` 和 `stream.gap` 不更新游标。慢消费者超限时丢弃瞬时输出并提示，持久队列超限时断开补读。详见[事件发送器](src/events.ts)。
+SSE 初次使用 `after`，重连优先 `Last-Event-ID`。持久事件有连续序号，`stream.delta`、`stream.gap`、`artifact.changed`、`workspace.policy` 和 `delivery.changed` 不更新游标。断线重连时要主动查询这些状态。游标越过持久事件高水位时收到 `snapshot.required`。慢消费者超限时丢弃瞬时输出并提示，持久队列超限时断开补读。详见[事件发送器](src/events.ts)。
 
 ## 内置目录
 
@@ -39,6 +42,22 @@ SSE 初次使用 `after`，重连优先 `Last-Event-ID`。持久事件有连续�
 `POST /specs/import` 接收 `workspaceId`、`title`、`markdown` 和非空字符串数组 `criteria`，返回固定的 `{id,version}`。`GET /specs?workspaceId=…` 列出可交接设计，`GET /specs/:id?workspaceId=…&version=…` 返回指定快照。运行入口的规格端口接收版本引用，服务从已绑定的工作区读取正文。
 
 `GET /artifacts` 与运行快照展示独立的导出结果。`POST /artifacts/:id/retry` 接收 `expectedVersion` 和 `action`，支持 `retry`、`copy`、`keep` 和仅限冲突状态的 `overwrite`。重试无需模型请求。导出操作的响应只表示受理，可再次获取状态。
+
+## 受审交付
+
+下列相对路径均以 `/api/v1/runs/:id/delivery` 开头。只有已完成的根运行输出包含执行模块正式交付，且通过审查的候选 SHA、基线与仓库身份核验后，才能查看成果。文件读取使用 Git 对象，不依赖临时工作树或当前分支内容。
+
+| 方法与后缀 | 返回内容 |
+| --- | --- |
+| GET，无后缀 | `DeliveryRepository`，含基线、受审 SHA、变更路径、分支状态和快进限制 |
+| `GET /files` | `{sha, files}`，按路径列出类型、大小、可执行标记与对象 ID |
+| `GET /file?path=…` | 文件元数据、`sha` 与 `text` |
+| `GET /diff` | `{sha, base, patch}`，可用 `path` 限定路径 |
+| `GET /download` | 整个提交的 ZIP，指定 `path` 时返回单文件字节 |
+| `GET /preview?path=…` | 受限 HTML 响应，见[文件约束](../../docs/backend/api.md#10-仓库和受审文件) |
+| `POST /apply` | 确认并尝试快进，见[命令字段与错误](../../docs/backend/api.md#11-应用到当前分支) |
+
+[仓库路由](src/repository-http.ts)对文件、差异和下载直接返回提交中的内容。交付文件不会经过诊断日志脱敏，分享前需自行核对内容。验证用例见[执行和交付](../../tests/integration/execution.test.ts)。
 
 ## 自动交接与公开快照
 

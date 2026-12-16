@@ -4,15 +4,30 @@
 
 ## 1. 身份与版本
 
-浏览器同源访问 `/api/v1/session`。后续命令使用会话 Cookie、`X-Weave-CSRF` 和 `Idempotency-Key`。同一命令超时后保持原键与载荷重发。已有资源编辑校验 `expectedVersion`，创建工作流时的 `value` 包含名称、图与可选布局。启动固定 `workflowId`、`version`、`workspaceId` 与 `inputs`。
+浏览器同源访问 `/api/v1/session`。后续请求带会话 Cookie，写入命令再带 `X-Weave-CSRF` 和 `Idempotency-Key`。同一命令超时后保持原键与载荷重发。
+
+编辑资源时校验 `expectedVersion`。创建工作流时的 `value` 包含名称、图与可选布局。启动传入 `workflowId`、`workspaceId` 和 `inputs`，可用 `version` 校验当前工作流版本。服务端从当前目录固定本次运行使用的资源。
+
+| 操作 | `expectedVersion` 来源 |
+| --- | --- |
+| 编辑资源、授权、初始化仓库 | 对应资源的 `version` |
+| 运行控制、调整 Shell 策略、重新运行、应用交付 | 运行的 `version` |
+| 草稿、正式回答、Shell 决定 | 待办的 `revision` |
+| 核对外部效果、处理导出 | 对应操作或导出记录的 `version` |
 
 ## 2. 查询与等待
 
-[公开类型](../../packages/core/src/public.ts)中的 Summary 描述列表项，Snapshot 提供展开图、待办、允许动作和结果。交互使用自身 revision，答案以问题标识为键，选择项用选项标识。草稿与正式提交分离。节点报告按调用 ID 与游标查询。
+[公开类型](../../packages/core/src/public.ts)中的 `Summary` 描述列表项，`Snapshot` 提供展开图、待办、允许动作和结果。普通问答的回答以问题标识为键，选择项用选项标识。草稿与正式提交分离。节点报告按调用 ID 与游标查询。
+
+`Snapshot.usage` 汇总本次运行的业务和总结请求。`input`、`output`、`cachedInput` 只累计已知值，`incomplete` 和 `cacheUnknown` 分别标记输入输出和缓存统计缺失。
+
+`usage.context` 取最近一次有估算的请求，`value` 是估算输入，`window` 是有效窗口，`occupancy` 为两者的比值。`input` 在这个子对象中表示扣除输出预留和安全余量后的可用输入预算。
+
+`stream.delta` 事件的 `payload.invocationId` 关联角色调用。`payload.payload.publicSpeaker` 仅随被点名且未配置工具的参与者业务正文发送，提供 `role`、`nodeInvocationId`、`discussion` 和 `topic`。流式片段只供临时预览，正式发言以 `discussion.speech` 为准。重连时按[事件游标](../../packages/core/README.md#本机-api)补读并刷新快照。
 
 ## 3. 失败与重试
 
-参数错误返回 400，来源与授权错误返回 403，缺失资源返回 404，版本或幂等冲突返回 409。状态命令成功只表示已受理。不可恢复的当前状态从最新快照读取。界面重连见[浏览器同步](../frontend/api-integration.md)。
+参数错误返回 400，来源与授权错误返回 403，缺失资源返回 404，版本或幂等冲突返回 409。响应中的 `code` 标识原因，`currentVersion` 可用时指出服务端版本。状态命令成功只表示已受理。运行的最终状态从最新快照读取。界面重连见[浏览器同步](../frontend/api-integration.md)。
 
 ## 4. 规格和导出
 
@@ -32,12 +47,41 @@
 
 ## 8. 运行中断与重新运行
 
-`model_interrupted` 待办返回原因代码、请求标识、角色、请求额度和供应商已上报用量。用户可以结束调用，也可以根据当前角色上限调整本次调用的输出额度后发起新的请求。恢复使用最近完整步骤。
+`model_interrupted` 待办返回原因代码、角色和请求额度，若存在对应请求还会提供请求标识及已上报用量。第一题选择“重新请求”或“结束调用”。第二题可通过 `text` 指定从 1 到 `details.maxOutput` 的十进制整数。重新请求使用最近完整步骤，新额度只在这次调用内生效。中断前的片段不作为下一次工具输入。
 
-`POST /api/v1/runs/:id/rerun` 对保留了原输入且不存在待核对外部效果的失败运行创建新运行。命令校验原运行版本，并使用当前工作流、工作区和资源。
+`POST /api/v1/runs/:id/rerun` 为 `actions` 包含 `rerun` 的失败运行创建新运行。原运行必须保留输入，且没有未决清理和未知外部效果。新运行按当前目录解析工作流、工作区和资源，沿用原交接配置并重新校验。已完成的外部操作也可能再次发生。
 
 ## 9. Shell 授权
 
-`shell_approval` 携带实际预检命令、目录、解释器、执行方式和超时。通过 `POST /api/v1/interactions/:id/answer` 发送 `decision`，取值为 `approve`、`reject` 或 `approve_run`。修改使用待办版本。
+`shell_approval` 携带实际预检命令、目录、解释器、执行方式和超时。通过 `POST /api/v1/interactions/:id/answer` 发送 `decision`，取值为 `approve`、`reject` 或 `approve_run`。依次表示仅允许本次、拒绝、允许本次及本运行后续命令。该类型不接受草稿，不能仅提交普通 `answers`。已排队的其他命令仍需单独处理，关闭弹窗不产生决定。
 
-`PUT /api/v1/runs/:id/shell-policy` 使用运行版本修改 `mode`，可取 `ask`、`allow` 或 `workspace`。运行、子图和重启后的检查点共用同一授权，工作区的禁止执行优先。工作区配置通过带版本的授权资源修改。
+`PUT /api/v1/runs/:id/shell-policy` 使用运行版本修改 `mode`，可取 `ask`、`allow` 或 `workspace`。分别表示逐次询问、运行免审批和跟随工作区。`shell.override` 是本次运行的设置，`shell.effective` 是实际策略。工作区 `deny` 优先。设置覆盖该根运行及其子图，重启保留，交接与重新运行另起作用域。
+
+`PUT /api/v1/workspaces/:id/grants` 发布完整 `grants`，省略项取默认值。修改 `shell` 时需保留其他工具策略。收到 `workspace.policy` 时刷新工作区和运行快照。
+
+## 10. 仓库和受审文件
+
+`GET /api/v1/workspaces/:id/git` 返回仓库根目录、分支、HEAD、变更与暂存文件。`missing` 表示无仓库，`unborn` 表示无首次提交，`ready` 表示已有基线。位于仓库子目录时返回 `WORKSPACE_NOT_REPOSITORY_ROOT`。
+
+仅当响应含 `action` 且用户确认时，向同一路径发送 POST 请求。正文使用 `expectedVersion`、`kind` 和 `confirmation`，后两项分别取自 `action.kind` 和 `action.confirmation`。
+
+`init` 只创建仓库。`initial-commit` 基于当前暂存区创建首次提交，允许空树，不会自动暂存文件。仓库、分支或暂存状态改变导致 `GIT_STATE_CHANGED` 时，重新查询并再次确认。
+
+[交付查询](../../packages/core/README.md#受审交付)读取已通过审查的提交。单文件路径使用仓库内相对路径，拒绝空段、`.`、`..` 和 NUL。读取和单文件下载限 8 MiB 以内的普通文件，符号链接和子模块仅列出条目。含 NUL 或无法按 UTF-8 解码时 `text` 为 `null`。
+
+预览仅接受可解码的 `.htm` 和 `.html` 文件。响应设置沙箱和内容安全策略，仅放行内联样式、数据图片与数据字体。工作台通过 `sandbox=""` 的 iframe 嵌入预览，脚本与表单提交被禁用。
+
+## 11. 应用到当前分支
+
+应用前核对交付概览的 `currentBranch`、`currentHead` 与 `sha`。只有明确确认后才向 `POST /api/v1/runs/:id/delivery/apply` 发送 `confirmed: true`、`expectedVersion`、`expectedBranch`、`expectedHead` 和 `reviewedSha`。分支使用完整引用，提交使用完整 SHA。成功响应包含 `branch`、`before`、`sha` 和 `merged`。收到 `delivery.changed` 后重新获取概览。
+
+| 概览的 `applyError` 或写入冲突 | 含义 |
+| --- | --- |
+| `WORKSPACE_READ_ONLY`、`BRANCH_REQUIRED` | 工作区不可写，或没有已提交的当前分支 |
+| `CURRENT_BRANCH_MOVED`、`DELIVERY_BRANCH_MOVED` | 当前分支或 HEAD 与确认时不同，或交付分支已偏离受审提交 |
+| `DELIVERY_BRANCH_CHECKED_OUT`、`ALREADY_APPLIED` | 正在交付分支上，或当前历史已包含受审提交 |
+| `GIT_OPERATION_IN_PROGRESS`、`DIRTY_WORKTREE` | 有未结束的 Git 操作，或仓库存在变更，包括未忽略的未跟踪文件 |
+| `UNSUPPORTED_GIT_INDEX`、`SHALLOW_REPOSITORY` | 索引含跳过检查的条目，或仓库为浅克隆 |
+| `FAST_FORWARD_REQUIRED` | 当前 HEAD 不是受审提交的祖先 |
+
+应用只允许快进，不会自动暂存、贮藏或推送。若返回 `GIT_RESULT_UNKNOWN`，先核对现场，再按[仓库写入边界](backend-design.md#4-执行目录)处理。

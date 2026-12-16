@@ -1,10 +1,10 @@
 # @weave/tool-file
 
-通过[通用工具执行器](../tool/README.md)注册和调用此包提供的工具。
+本包提供按目录授权的文本读写和搜索工具。由[通用工具执行器](../tool/README.md)绑定并调度。文件工具的目录规则不限制本机 [Shell](../tool-shell/README.md)。
 
 ## 文件工具
 
-`createFileTools({cwd, writable, roots, timeout})` 从 `@weave/tool-file` 创建五项操作。工作目录默认可写，额外授权形如 `{path, write: false}`。真实路径按最具体的授权根匹配。新路径解析最近已有祖先。工具拒绝写入 `.git` 和 `.weave`。宿主可以共享 `WriteCoordinator`，重启时用 `hold` 恢复未核对占用，核对后用 `clear` 释放。
+`createFileTools({cwd, writable, roots, timeout})` 从 `@weave/tool-file` 创建五项操作。工作目录默认可写，额外授权形如 `{path, write: false}`。真实路径按最具体的授权根匹配。新路径解析最近已有祖先。工具拒绝写入 `.git` 和 `.weave`。通过第二个参数 `createFileTools(access, locks)`，宿主可以在多个注册表和规格导出之间共享 `WriteCoordinator`，重启时用 `hold` 恢复未核对占用，核对后用 `clear` 释放。
 
 | 名称          | 必填参数        | 结果与后续操作                                                                                           |
 | ------------- | --------------- | -------------------------------------------------------------------------------------------------------- |

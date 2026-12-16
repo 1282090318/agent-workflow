@@ -1,6 +1,6 @@
 # 工程结构与依赖方向
 
-目标工程使用 TypeScript 严格模式、ESM 和 npm workspaces。两个应用、十四个私有包共用根锁文件。包名使用 `@weave/` 前缀。目录展示第二阶段的目标布局。
+目标工程使用 TypeScript 严格模式、ESM 和 npm workspaces。两个应用、十四个私有包共用根锁文件。包名使用 `@weave/` 前缀。源码边界由[工作区检查](../../scripts/check-boundaries.mjs)约束。
 
 ```text
 apps/
@@ -36,6 +36,7 @@ tests/
   fixtures/
   integration/
   e2e/
+  live/                 显式启用的供应商实测
 ```
 
 ## 源码依赖
@@ -53,7 +54,7 @@ tests/
 | 四种具体工具包 | tool，其他能力通过工厂参数传入 |
 | llm-api、tool、dao、log | 各自独立，公共日志通过参数传入 |
 
-Core 将具体 Agent、工具和模块适配到图节点接口。DAO 接收可序列化记录，Core 将事务实现绑定到运行存储接口。没有模块反向导入 Core。Web 的契约可通过类型导入或生成声明复用。
+Core 将具体 Agent、工具和模块适配到图节点接口。DAO 接收可序列化记录，Core 将事务实现绑定到运行存储接口。没有模块反向导入 Core。Client 仅通过 `import type` 复用 `@weave/core/public` 的公开声明。
 
 ## 功能目录与导出
 

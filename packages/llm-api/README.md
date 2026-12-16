@@ -19,6 +19,10 @@ const reply = await client.stream({
 
 示例容量由调用方提供。`baseURL` 填协议根地址。`window`、`maxOutput` 和可选 `maxInput` 按 Token 计。可自定义 `Model` 或用 `deepseek` 创建预设。`credential` 仅标识引用，实际值经客户端选项传入。`fetch` 可注入固定响应，`transport` 直接返回对象或异步序列，需响应取消信号。
 
+## 本地模型校验
+
+`DEFAULT_MAX_OUTPUT` 为 65,536，供应用创建默认资源。直接使用 `deepseek` 时仍须传入实际容量。[validateModel](src/types.ts) 要求容量为正安全整数，且 `maxOutput < window`。显式 `outputCapability` 限制输出。对源地址为 `https://api.deepseek.com` 且命中本地模型清单的配置，还会与代码中 393,216 的上限取较小值。超过上限会抛出 `MODEL_OUTPUT_LIMIT`。这些是静态校验规则，校验过程不查询供应商。
+
 ## 调用与回填
 
 `complete` 与 `stream` 均返回一次终态。后者通过 `onEvent` 发送正文、公开摘要、参数、用量和重试进度。`completed` 时将 `blocks` 整体存作助手消息，再为其中每个 `tool-call` 添加一个匹配 `callId` 的工具结果。`invalid` 保留解析失败的参数，用于回传错误。`provider-data` 只在原供应商、地址、模型和协议一致时回传，禁止展示或记录到诊断文件。用量缺失保留未知值。
