@@ -3,6 +3,8 @@ import {
   ReactFlow,
   ReactFlowProvider,
   Background,
+  BaseEdge,
+  type EdgeProps,
   Controls,
   Handle,
   Position,
@@ -18,6 +20,18 @@ export const from = (e: Edge) => (e.kind === 'data' ? e.from[0] : e.from);
 export const to = (e: Edge) => (e.kind === 'data' ? e.to[0] : e.to);
 export function ports(n: Node, types: NodeCatalog): Shape {
   const config = n.config;
+  if (n.type === 'agent' && config.execution)
+    return { inputs: { work: 'JSON' }, outputs: { submission: 'JSON' } };
+  if (n.type === 'module' && config.name === 'task-prepare')
+    return {
+      inputs: {
+        base: 'String',
+        ...Object.fromEntries(((config.dependencies as string[]) ?? []).map((id) => [id, 'JSON'])),
+      },
+      outputs: { work: 'JSON' },
+    };
+  if (n.type === 'module' && config.name === 'task-collect')
+    return { inputs: { submission: 'JSON' }, outputs: { result: 'JSON' } };
   if (n.type === 'start') return { inputs: {}, outputs: (config.outputs as Ports) ?? {} };
   if (n.type === 'end') return { inputs: (config.inputs as Ports) ?? {}, outputs: {} };
   if (n.type === 'condition')
@@ -59,9 +73,37 @@ export function checkEdge(g: Graph, e: Edge, types: NodeCatalog) {
   }
   if (g.edges.some((edge) => JSON.stringify(edge) === JSON.stringify(e))) throw Error('连线已存在。');
 }
-type Card = { name: string; kind: string; shape: Shape; state?: string; label: string; selected: boolean };
+type Card = {
+  id: string;
+  round?: number;
+  reason?: string;
+  name: string;
+  kind: string;
+  shape: Shape;
+  state?: string;
+  label: string;
+  selected: boolean;
+};
 function PortCard({ data }: NodeProps) {
-  const { name, kind, shape, state, label, selected } = data as Card;
+  const { id, name, kind, shape, state, label, selected, round, reason } = data as Card;
+  if (state)
+    return (
+      <div className={'node-card compact ' + (selected ? 'selected ' : '') + state}>
+        <Handle type="target" position={Position.Top} id="in" />
+        <header>
+          <span>{id}</span>
+          <small>
+            {label} · 第 {round} 轮
+          </small>
+        </header>
+        <strong title={name}>{name}</strong>
+        <small title={reason}>
+          ● {status(state)}
+          {reason ? ' · ' + reason : ''}
+        </small>
+        <Handle type="source" position={Position.Bottom} id="out" />
+      </div>
+    );
   function handles(ports: Ports, input: boolean) {
     return (
       <div className="ports">
@@ -75,8 +117,8 @@ function PortCard({ data }: NodeProps) {
             />
             <b>{k}</b>
             <small>
-              {t}
-              {!t.endsWith('?') ? ' *' : ''}
+              {String(t)}
+              {!String(t).endsWith('?') ? ' *' : ''}
             </small>
           </div>
         ))}
@@ -104,7 +146,28 @@ function PortCard({ data }: NodeProps) {
   );
 }
 const nodeTypes = { card: PortCard };
-function place(g: Graph) {
+function Bypass({
+  sourceX: x,
+  sourceY: y,
+  targetX: tx,
+  targetY: ty,
+  style,
+  markerEnd,
+  data,
+  id,
+}: EdgeProps) {
+  const lane = Number(data?.lane);
+  return (
+    <BaseEdge
+      id={id}
+      style={style}
+      markerEnd={markerEnd}
+      path={['M', x, y, 'V', y + 15, 'H', lane, 'V', ty - 15, 'H', tx, 'V', ty].join(' ')}
+    />
+  );
+}
+const edgeTypes = { bypass: Bypass };
+function place(g: Graph, types: NodeCatalog, runtime: boolean) {
   const depth = new Map<string, number>();
   for (let i = 0; i < g.nodes.length; i++) {
     let changed = false;
@@ -118,13 +181,36 @@ function place(g: Graph) {
       }
     if (!changed) break;
   }
+  const widths = new Map<number, number>(),
+    heights = new Map<number, number>(),
+    top = new Map<number, number>();
+  for (const n of g.nodes) {
+    const level = depth.get(n.id) ?? 0;
+    widths.set(level, (widths.get(level) ?? 0) + 1);
+    const p = ports(n, types);
+    heights.set(
+      level,
+      Math.max(
+        heights.get(level) ?? 0,
+        runtime
+          ? 152
+          : 150 + Math.max(Object.keys(p.inputs ?? {}).length, Object.keys(p.outputs ?? {}).length) * 42,
+      ),
+    );
+  }
+  let y = 0;
+  for (const l of [...widths.keys()].sort((a, b) => a - b)) {
+    top.set(l, y);
+    y += heights.get(l)!;
+  }
   const offsets = new Map<number, number>();
   return Object.fromEntries(
     g.nodes.map((n) => {
       const level = depth.get(n.id) ?? 0;
-      const x = offsets.get(level) ?? 0;
-      offsets.set(level, x + 320);
-      return [n.id, { x, y: level * 240 }];
+      const step = runtime ? 288 : 340;
+      const x = offsets.get(level) ?? (-(widths.get(level)! - 1) * step) / 2;
+      offsets.set(level, x + step);
+      return [n.id, { x, y: top.get(level)! }];
     }),
   );
 }
@@ -154,14 +240,18 @@ function View(props: Props) {
   const [edge, setEdge] = useState<number>();
   const panel = useRef<HTMLElement>(null);
   const flow = useReactFlow();
-  const positions = useMemo(() => place(g), [g]);
+  const positions = useMemo(() => place(g, types, !!frame), [g, types, !!frame]);
   const chosen = edge !== undefined ? g.edges[edge] : undefined;
   const nodes = g.nodes.map((n) => {
     const meta = types.nodes.find(
       (t) => t.type === n.type && ((n.type !== 'module' && n.type !== 'tool') || n.config.name === t.name),
     );
-    const state = frame?.slots.find((s) => s.node === n.id)?.status;
+    const slot = frame?.slots.find((s) => s.node === n.id);
+    const state = slot?.status;
     const data: Card = {
+      id: n.id,
+      round: slot?.round,
+      reason: slot?.reason,
       label: meta?.title ?? n.type,
       name: n.label || n.id,
       kind: n.type,
@@ -177,23 +267,38 @@ function View(props: Props) {
       ariaLabel: data.name,
     };
   });
-  const edges = g.edges.map((e, i) => ({
-    id: String(i),
-    source: from(e),
-    target: to(e),
-    type: 'smoothstep',
-    sourceHandle: e.kind === 'data' ? e.from[1] : '$control',
-    targetHandle: e.kind === 'data' ? e.to[1] : '$control',
-    markerEnd: { type: MarkerType.ArrowClosed },
-    label:
-      (e.kind === 'data' ? e.from[1] : e.kind === 'feedback' ? '反馈' : '控制') +
-      (e.when === undefined ? '' : e.when ? ' · 是' : ' · 否'),
-    style: {
-      strokeWidth: edge === i ? 3 : 1.5,
-      stroke: edge === i ? '#0F766E' : e.kind === 'feedback' ? '#96530E' : '#93a7a5',
-      strokeDasharray: e.kind === 'control' ? '6 4' : undefined,
-    },
-  }));
+  const positionsById = new Map(nodes.map((n) => [n.id, n.position]));
+  const right = Math.max(...nodes.map((n) => n.position.x)) + 250;
+  const paths = new Set<string>();
+  let lane = 0;
+  const edges = g.edges.flatMap((e, i) => {
+    const key = JSON.stringify([e.kind, from(e), to(e), e.when]);
+    if (frame && paths.has(key)) return [];
+    paths.add(key);
+    const bypass = frame && Math.abs(positionsById.get(from(e))!.y - positionsById.get(to(e))!.y) > 200;
+    return [
+      {
+        id: String(i),
+        source: from(e),
+        target: to(e),
+        type: bypass ? 'bypass' : 'smoothstep',
+        data: bypass ? { lane: right + 12 * lane++ } : undefined,
+        sourceHandle: frame ? 'out' : e.kind === 'data' ? e.from[1] : '$control',
+        targetHandle: frame ? 'in' : e.kind === 'data' ? e.to[1] : '$control',
+        markerEnd: { type: MarkerType.ArrowClosed },
+        label:
+          frame && e.kind === 'data' && e.when === undefined
+            ? ''
+            : (e.kind === 'data' ? e.from[1] : e.kind === 'feedback' ? '反馈' : '控制') +
+              (e.when === undefined ? '' : e.when ? ' · 是' : ' · 否'),
+        style: {
+          strokeWidth: edge === i ? 3 : 1.5,
+          stroke: edge === i ? '#0F766E' : e.kind === 'feedback' ? '#96530E' : '#93a7a5',
+          strokeDasharray: e.kind === 'control' ? '6 4' : undefined,
+        },
+      },
+    ];
+  });
   const connect = (c: Connection) => {
     if (!c.sourceHandle || !c.targetHandle) return;
     if ((c.sourceHandle === '$control') !== (c.targetHandle === '$control'))
@@ -222,7 +327,27 @@ function View(props: Props) {
           <small>
             {g.nodes.length} 个节点 · {g.edges.length} 条连线
           </small>
-          {!list && <button onClick={() => flow.fitView({ maxZoom: 1 })}>适应</button>}
+          {!list && (
+            <div className="row">
+              {selected && (
+                <button
+                  onClick={() => flow.fitView({ nodes: [{ id: selected }], maxZoom: 1.25, padding: 0.15 })}
+                >
+                  定位
+                </button>
+              )}
+              <button
+                onClick={() => {
+                  setLocal(positions);
+                  onMove?.(positions);
+                  requestAnimationFrame(() => void flow.fitView({ maxZoom: 1 }));
+                }}
+              >
+                重新布局
+              </button>
+              <button onClick={() => flow.fitView({ maxZoom: 1 })}>适应</button>
+            </div>
+          )}
         </div>
         {list ? (
           <div className="node-list">
@@ -247,13 +372,15 @@ function View(props: Props) {
             onDragOver={(e) => e.preventDefault()}
             onDrop={(e) => {
               const index = e.dataTransfer.getData('application/weave');
-              if (index) onAdd?.(Number(index), flow.screenToFlowPosition({ x: e.clientX, y: e.clientY }));
+              if (index && types.nodes[Number(index)])
+                onAdd?.(Number(index), flow.screenToFlowPosition({ x: e.clientX, y: e.clientY }));
             }}
           >
             <ReactFlow
               nodes={nodes}
               edges={edges}
               nodeTypes={nodeTypes}
+              edgeTypes={edgeTypes}
               fitView
               fitViewOptions={{ maxZoom: 1, padding: 0.2 }}
               minZoom={0.1}
@@ -277,8 +404,12 @@ function View(props: Props) {
                 onSelect();
               }}
             >
-              <Background gap={20} color="#cbd6d5" />
-              <Controls showInteractive={false} />
+              <Background gap={22} size={1.2} color="#dfe8e5" />
+              <Controls
+                position={frame ? 'bottom-right' : 'bottom-left'}
+                orientation={frame ? 'horizontal' : 'vertical'}
+                showInteractive={false}
+              />
             </ReactFlow>
           </div>
         )}

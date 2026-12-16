@@ -66,7 +66,7 @@ function team(rt: ModuleRuntime, ctx: Execution, d: Debate, o: Session, inv: Inv
     max = limits(c),
     current = () => d.topics.find((t) => !t.conclusion);
   const log = (type: string, detail: Values) =>
-    rt.log(ctx.slot, 'discussion.' + type, { discussion: d.id, ...detail });
+    rt.log(ctx.slot, 'discussion.' + type, { discussion: d.id, invocationId: inv.id, ...detail });
   const tools: Tool[] = [
     define('create_topic', '按顺序添加讨论议题，返回议题 ID。', schema({ title: text }), ({ title }) => {
       if (d.topics.length >= max.topics) return fail('TOPIC_LIMIT');
@@ -293,7 +293,7 @@ export async function discuss(
         d.speeches.push(speech);
         p.cursor = d.speeches.length;
         d.results[id] = ok(speech);
-        rt.log(ctx.slot, 'discussion.speech', { discussion: d.id, ...speech });
+        rt.log(ctx.slot, 'discussion.speech', { discussion: d.id, invocationId: child.inv.id, ...speech });
       } else d.results[id] = fail('MISSING_REQUIRED_OUTPUT');
       delete d.selection;
       ctx.save('discussion.spoken');

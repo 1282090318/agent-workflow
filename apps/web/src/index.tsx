@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from 'react';
 import { createRoot } from 'react-dom/client';
-import type { Catalog, Workflow, Summary, Resource, Values } from '@weave/core/public';
+import { SpecField, HandoffField, targets } from './Specifications';
+import type { Catalog, Workflow, Handoff, Summary, Resource, Values } from '@weave/core/public';
 import { api, request, status, type NodeCatalog } from './api';
 import Resources from './Resources';
 import Editor, { blank } from './Editor';
@@ -29,6 +30,11 @@ function App() {
   const [workspace, bind] = useState(localStorage.getItem('workspace') ?? ''),
     [flow, choose] = useState(''),
     [inputs, fill] = useState<Record<string, string>>({});
+  const [handoff, setHandoff] = useState<Handoff>();
+  function selectFlow(value: string) {
+    choose(value);
+    setHandoff(undefined);
+  }
   const side = useRef<HTMLElement>(null),
     trigger = useRef<HTMLButtonElement>(null),
     menu = useRef<HTMLButtonElement>(null);
@@ -142,6 +148,7 @@ function App() {
         workflowId: wf.id,
         version: wf.version,
         inputs: values,
+        handoff,
       });
       fill({});
       navigate('run/' + result.id);
@@ -299,6 +306,14 @@ function App() {
                 load();
               }}
               copy={copy}
+              targets={targets(catalog)}
+              handoff={(target, source, value) => {
+                bind(source);
+                localStorage.setItem('workspace', source);
+                selectFlow(target.workflowId);
+                fill({ [target.input]: JSON.stringify(value) });
+                navigate('home');
+              }}
             />
           ) : route === 'settings' ? (
             <Resources catalog={catalog} types={types} reload={load} />
@@ -334,7 +349,7 @@ function App() {
                   <div className="row">
                     <button
                       onClick={() => {
-                        choose(w.id);
+                        selectFlow(w.id);
                         navigate('home');
                       }}
                     >
@@ -392,16 +407,25 @@ function App() {
                   )}
                   {Object.entries(fields)
                     .filter(([k]) => k !== first)
-                    .map(([k, type]) => (
-                      <label key={k} className="additional">
-                        {k} · {type}
-                        <textarea
+                    .map(([k, type]) =>
+                      type === 'DesignSpec' ? (
+                        <SpecField
+                          key={workspace + k}
+                          workspaceId={workspace}
                           value={inputs[k] ?? ''}
-                          onChange={(e) => fill({ ...inputs, [k]: e.target.value })}
-                          placeholder={type.startsWith('String') ? '输入文本' : '输入 JSON'}
+                          change={(v) => fill({ ...inputs, [k]: v })}
                         />
-                      </label>
-                    ))}
+                      ) : (
+                        <label key={k} className="additional">
+                          {k} · {type}
+                          <textarea
+                            value={inputs[k] ?? ''}
+                            onChange={(e) => fill({ ...inputs, [k]: e.target.value })}
+                            placeholder={type.startsWith('String') ? '输入文本' : '输入 JSON'}
+                          />
+                        </label>
+                      ),
+                    )}
                   {!wf && (
                     <button type="button" className="quiet empty" onClick={() => navigate('library')}>
                       从空白图创建工作流
@@ -427,6 +451,11 @@ function App() {
                         value={ws?.id ?? ''}
                         onChange={(e) => {
                           bind(e.target.value);
+                          fill(
+                            Object.fromEntries(
+                              Object.entries(inputs).filter(([k]) => fields[k] !== 'DesignSpec'),
+                            ),
+                          );
                           localStorage.setItem('workspace', e.target.value);
                         }}
                       >
@@ -442,7 +471,7 @@ function App() {
                       className="chip"
                       aria-label="选择工作流"
                       value={wf?.id ?? ''}
-                      onChange={(e) => choose(e.target.value)}
+                      onChange={(e) => selectFlow(e.target.value)}
                     >
                       {catalog.workflows.map((w) => (
                         <option key={w.id} value={w.id}>
@@ -454,13 +483,19 @@ function App() {
                       <button
                         className="send"
                         aria-label="启动工作流"
-                        disabled={!wf || !ws || busy || (!!first && !inputs[first]?.trim())}
+                        disabled={
+                          !wf ||
+                          !ws ||
+                          busy ||
+                          Object.entries(fields).some(([k, t]) => !t.endsWith('?') && !inputs[k]?.trim())
+                        }
                       >
                         <Icon name="arrow-up" size={18} />
                       </button>
                     </div>
                   </div>
                 </form>
+                {wf && <HandoffField source={wf} catalog={catalog} value={handoff} change={setHandoff} />}
                 <div className="home-hints">
                   <button onClick={() => navigate('library')}>
                     <Icon name="diagram-3-fill" size={13} />
@@ -496,6 +531,7 @@ function App() {
           onBind={(w) => {
             localStorage.setItem('workspace', w.id);
             bind(w.id);
+            fill(Object.fromEntries(Object.entries(inputs).filter(([k]) => fields[k] !== 'DesignSpec')));
             browse(false);
             load();
           }}

@@ -87,7 +87,13 @@ export type PublicFrame = {
   history: PublicSlot[];
   reason?: string;
 };
+export type Handoff = { workflowId: string; version: number; output: string; input: string };
 export type Snapshot = Summary & {
+  handoff?: Handoff & { runId?: string; error?: string };
+  discussion: Trace[];
+  delivery?: Values;
+  specifications: Values[];
+  cleanup?: string[];
   workflow: Workflow;
   workflowVersion: number;
   workspace: Workspace;

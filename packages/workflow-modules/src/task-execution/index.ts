@@ -250,7 +250,7 @@ async function execute(rt: ModuleRuntime, ctx: Execution): Promise<Outcome> {
           'plan',
           '确认执行计划 v' + plan.version + '？',
           ['批准', '提出修改', '取消'],
-          { plan, base: base.sha },
+          { plan, base: base.sha, previous: s.cycles.at(-2)?.plan },
         );
         prompt.questions.push({ type: 'text', question: '修改意见', required: false });
         const answer = rt.result(slot, id, prompt);

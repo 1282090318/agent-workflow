@@ -15,7 +15,7 @@
     "verify-notes": "tsx .agents/skills/write-notes-like-deepseek/scripts/verify-agent-note-tree.ts && tsx .agents/skills/write-notes-like-deepseek/scripts/verify-agent-note-format.ts && tsx .agents/skills/write-notes-like-deepseek/scripts/verify-archived-agent-notes.ts",
     "check": "tsc --noEmit && node scripts/check-boundaries.mjs",
     "baseline:dev": "vite --host 127.0.0.1 --port 4317 --strictPort --config tests/e2e/reference.config.ts",
-    "test:e2e": "node tests/e2e/workbench.mjs",
+    "test:e2e": "node tests/e2e/workbench.mjs && node --import tsx tests/e2e/business.ts",
     "test:reference": "node --import tsx --test \"src/client/reference/tests/*.test.ts\""
   },
   "dependencies": {

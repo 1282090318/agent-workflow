@@ -38,7 +38,8 @@ try {
     await sleep(100);
   }
   browser = await chromium.launch({ executablePath: process.env.CHROMIUM });
-  const p = await browser.newPage({ locale: 'zh-CN', viewport: { width: 1440, height: 900 } });
+  const context = await browser.newContext({ locale: 'zh-CN', viewport: { width: 1440, height: 900 } });
+  const p = await context.newPage();
   const errors = [];
   p.on('pageerror', (e) => errors.push(e.message));
   p.setDefaultTimeout(7000);
@@ -83,10 +84,20 @@ try {
           arguments: { questions: [{ type: 'text', question: '是否拒绝空标题？' }] },
         },
       },
-      { id: 'out', type: 'end', config: { inputs: { text: 'String' } } },
+      {
+        id: 'extra',
+        type: 'tool',
+        config: {
+          name: 'ask_user',
+          arguments: { questions: [{ type: 'text', question: '去掉首尾空格吗？' }] },
+        },
+      },
+      { id: 'out', type: 'end', config: { inputs: { text: 'String', other: 'String' } } },
     ],
     edges: [
       { kind: 'control', from: 'in', to: 'q' },
+      { kind: 'control', from: 'in', to: 'extra' },
+      { kind: 'data', from: ['extra', 'text'], to: ['out', 'other'] },
       { kind: 'data', from: ['q', 'text'], to: ['out', 'text'] },
     ],
   };
@@ -101,9 +112,26 @@ try {
   await button('保存版本').click();
   await p.locator('.resource-row').filter({ hasText: '问题.json' }).getByText('使用').click();
   await button('启动工作流').click();
-  await button('1 待处理').click();
+  await button('2 待处理').click();
   await p.getByLabel('是否拒绝空标题？').fill('拒绝保存');
+  const selectTask = (id) => p.locator('.pending-panel > .row button').filter({ hasText: id }).click();
+  await selectTask('extra');
+  await p.getByLabel('去掉首尾空格吗？').fill('去掉');
+  await button('收起').click();
+  await selectTask('extra');
+  assert.equal(await p.getByLabel('去掉首尾空格吗？').inputValue(), '去掉');
+  await button('提交回答').click();
+  await button('1 待处理').click();
+  assert.equal(await p.getByLabel('是否拒绝空标题？').inputValue(), '拒绝保存');
+  const second = await p.context().newPage();
+  await second.goto(p.url());
+  await second.getByRole('button', { name: '1 待处理', exact: true }).click();
+  await second.getByLabel('是否拒绝空标题？').fill('未保存的意见');
   await button('保存草稿').click();
+  await second.getByText(/其他窗口已保存/).waitFor({ timeout: 6000 });
+  assert.equal(await second.getByLabel('是否拒绝空标题？').inputValue(), '未保存的意见');
+  assert.equal(await second.getByRole('button', { name: '提交回答' }).isDisabled(), true);
+  await second.close();
   await p.getByText('草稿已保存').waitFor();
   await p.reload();
   await button('1 待处理').click();

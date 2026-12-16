@@ -49,8 +49,36 @@ export function snapshot(j: Job): Snapshot {
           .flatMap((s) => s.waits ?? []),
       ),
   );
+  const completed = status === 'completed' ? Object.values(j.run.root.output ?? {}) : [];
+  const delivery = [...frames(j.run.root)].flatMap((f) =>
+    slots(f).flatMap((s) => {
+      const node = f.graph.nodes.find((n) => n.id === s.node);
+      const value = s.output?.delivery;
+      return node?.type === 'module' &&
+        node.config.name === 'task-execution' &&
+        s.status === 'completed' &&
+        value &&
+        completed.some((x) => JSON.stringify(x) === JSON.stringify(value))
+        ? [value as Record<string, unknown>]
+        : [];
+    }),
+  )[0];
+  const exit = j.run.root.graph.nodes.find(
+    (n) => n.type === 'end' && j.run.root.slots[n.id]?.status === 'completed',
+  );
+  const specifications = Object.entries(exit?.config.inputs ?? {}).flatMap(([name, type]) => {
+    const value = j.run.root.output?.[name];
+    return value && /^(Requirement|Design)Spec\??$/.test(String(type))
+      ? [value as Record<string, unknown>]
+      : [];
+  });
   return {
     ...summary(j),
+    delivery,
+    specifications,
+    handoff: j.handoff,
+    cleanup: j.cleanup,
+    discussion: j.trace.filter((t) => t.type.startsWith('discussion.') || t.type === 'review.result'),
     workflow: j.workflow,
     workflowVersion: j.workflowVersion,
     workspace: getWorkspace(j),

@@ -266,6 +266,91 @@ function Properties({
           </fieldset>
         </>
       )}
+      {n.type === 'module' && meta && (
+        <>
+          <strong>
+            {meta.title} · v{meta.version}
+          </strong>
+          {Object.entries(meta.form ?? {}).map(([key, field]) => {
+            const f = field as Values,
+              value = c[key] ?? f.default,
+              title = String(f.title ?? key);
+            if (f.type === 'boolean')
+              return (
+                <label key={key} className="choice">
+                  <input
+                    type="checkbox"
+                    checked={value === true}
+                    onChange={(e) => patch({ [key]: e.target.checked })}
+                  />
+                  {title}
+                </label>
+              );
+            if (f.type === 'integer')
+              return (
+                <label key={key}>
+                  {title}
+                  <input
+                    type="number"
+                    min={Number(f.minimum ?? 1)}
+                    step={1}
+                    value={String(value)}
+                    onChange={(e) => patch({ [key]: e.target.value === '' ? '' : Number(e.target.value) })}
+                  />
+                </label>
+              );
+            if (f.type === 'array')
+              return (
+                <fieldset key={key}>
+                  <legend>{title}</legend>
+                  {catalog['agent-templates'].map((row) => {
+                    const selected = Array.isArray(value) ? value : [];
+                    return (
+                      <label key={row.id} className="choice">
+                        <input
+                          type="checkbox"
+                          checked={selected.includes(row.id)}
+                          onChange={(e) =>
+                            patch({
+                              [key]: e.target.checked
+                                ? [...selected, row.id]
+                                : selected.filter((id) => id !== row.id),
+                            })
+                          }
+                        />
+                        {row.value.name}
+                      </label>
+                    );
+                  })}
+                </fieldset>
+              );
+            return (
+              <label key={key}>
+                {title}
+                <select value={String(value)} onChange={(e) => patch({ [key]: e.target.value })}>
+                  {catalog['agent-templates'].map((row) => (
+                    <option key={row.id} value={row.id}>
+                      {row.value.name} · v{row.version}
+                    </option>
+                  ))}
+                </select>
+              </label>
+            );
+          })}
+          <small>
+            输入{' '}
+            {Object.entries(meta.inputs)
+              .map(([key, type]) => key + ' · ' + type)
+              .join('，')}
+          </small>
+          <small>
+            输出{' '}
+            {Object.entries(meta.outputs)
+              .map(([key, type]) => key + ' · ' + type)
+              .join('，')}
+          </small>
+        </>
+      )}
       {n.type === 'tool' && (
         <>
           <small>参数名 · {Object.keys(meta?.form?.properties ?? {}).join('、')}</small>
@@ -291,6 +376,16 @@ function Properties({
           value={c}
           change={(v) => {
             if (!v || typeof v !== 'object' || Array.isArray(v)) throw Error();
+            for (const p of [v.inputs, v.outputs])
+              if (
+                p != null &&
+                (!p ||
+                  typeof p !== 'object' ||
+                  Array.isArray(p) ||
+                  Object.values(p).some((t) => typeof t !== 'string'))
+              )
+                throw Error();
+            if (v.tools !== undefined && !Array.isArray(v.tools)) throw Error();
             change({ ...n, config: v });
           }}
         />

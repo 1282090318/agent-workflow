@@ -49,6 +49,8 @@ export default function Resources({
     pending(true);
     problem('');
     try {
+      if (action === 'save' && document.querySelector('.code-field + [role=alert]'))
+        throw Error('请先修正配置格式。');
       if (action === 'delete') {
         if (!confirm('删除该资源？工作区中的文件会保留。')) return;
         await request(key + '/' + draft.id, { expectedVersion: draft.version }, 'DELETE');
@@ -114,9 +116,21 @@ export default function Resources({
             <button
               className="resource-row"
               key={row.id}
-              onClick={() => edit(structuredClone(row) as Resource<Values>)}
+              onClick={() => {
+                const data = structuredClone(row) as Resource<Values>;
+                if (data.value.builtIn) {
+                  delete data.value.builtIn;
+                  data.value.name += ' 副本';
+                  data.id = '';
+                  data.version = 0;
+                }
+                edit(data);
+              }}
             >
-              <strong>{row.value.name}</strong>
+              <strong>
+                {row.value.name}
+                {'builtIn' in row.value && row.value.builtIn ? ' · 复制编辑' : ''}
+              </strong>
               <small>
                 {'available' in row.value
                   ? row.value.available
@@ -263,7 +277,20 @@ export default function Resources({
           )}
           <details>
             <summary>高级配置</summary>
-            <JsonField label="资源 JSON" value={values} change={(v) => set({ ...draft, value: v })} />
+            <JsonField
+              label="资源 JSON"
+              value={values}
+              change={(v) => {
+                if (
+                  !v ||
+                  typeof v !== 'object' ||
+                  Array.isArray(v) ||
+                  (v.tools != null && key === 'agent-templates' && !Array.isArray(v.tools))
+                )
+                  throw Error();
+                set({ ...draft, value: v });
+              }}
+            />
           </details>
           {error && <p role="alert">{error}</p>}
           <div className="row">

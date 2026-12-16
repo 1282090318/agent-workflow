@@ -3,6 +3,7 @@ import type { Document, Ref } from '@weave/workflow-modules/shared';
 import { Database, Conflict } from '@weave/dao';
 import {
   createWorkflow,
+  endpoints,
   terminal,
   frames,
   slots,
@@ -19,7 +20,7 @@ import { handlers, checkGraph, type Extensions } from './handlers';
 import { summary, trace, snapshot } from './projection';
 import { Events } from './events';
 import { install, business } from './templates';
-import type { Summary } from './public';
+import type { Summary, Handoff } from './public';
 
 export type Options = {
   filename?: string;
@@ -35,7 +36,14 @@ export type Options = {
   log?: (event: string, fields: Record<string, string | number>) => void;
 };
 type Session = { job: Job; rt: Runtime; engine: ReturnType<typeof createWorkflow> };
-type Start = { workflowId: string; workspaceId: string; version?: number; inputs: Values; title?: string };
+type Start = {
+  handoff?: Handoff;
+  workflowId: string;
+  workspaceId: string;
+  version?: number;
+  inputs: Values;
+  title?: string;
+};
 const format = 'weave/1;engine/1;agent/1;tool/1;presenters/lines-v1,search-v1,shell-v1';
 export class Service {
   readonly db: Database;
@@ -95,6 +103,23 @@ export class Service {
     const result = this.db.transaction(() => {
       if (event === 'document.published' && slot?.state.document)
         this.documents.register(job, slot.state.document as Document);
+      const handoff = job.handoff;
+      if (event === 'run.completed' && handoff && !handoff.runId && !handoff.error) {
+        const source = job.run.root.output?.[handoff.output] as Ref | undefined;
+        try {
+          if (!source) throw Error('MISSING_DESIGN');
+          this.documents.design(job.workspaceId, source);
+          handoff.runId = this.start({
+            workflowId: handoff.workflowId,
+            workspaceId: job.workspaceId,
+            version: handoff.version,
+            title: job.title + ' · 执行',
+            inputs: { [handoff.input]: { id: source.id, version: source.version } },
+          }).id;
+        } catch (e) {
+          handoff.error = (e as Error).message;
+        }
+      }
       return this.db.save({
         id: run.id,
         expectedVersion: before,
@@ -197,6 +222,19 @@ export class Service {
       title,
       run: undefined!,
     };
+    if (input.handoff) {
+      const { workflowId, version, input: port, output } = input.handoff;
+      const target = item(catalog, 'workflows', workflowId);
+      const shape = endpoints(target.value.graph);
+      if (
+        target.version !== version ||
+        endpoints(workflow.value.graph).outputs[output] !== 'DesignSpec' ||
+        shape.inputs[port] !== 'DesignSpec' ||
+        Object.entries(shape.inputs).some(([k, t]) => k !== port && !t.endsWith('?'))
+      )
+        throw Error('INVALID_HANDOFF');
+      job.handoff = { workflowId, version, input: port, output };
+    }
     const s = this.build(job);
     s.rt.current();
     const inputs = structuredClone(input.inputs ?? {});
@@ -273,8 +311,12 @@ export class Service {
     view.artifacts = this.db.list<Values>('artifacts').filter((a) => a.value.runId === id);
     return this.filter.clean(view);
   }
-  trace(id: string, after = 0, limit = 100, slot?: string) {
-    const all = trace(this.load(id)).filter((r) => !slot || r.nodeInvocationId === slot);
+  trace(id: string, after = 0, limit = 100, slot?: string, invocation?: string) {
+    const all = trace(this.load(id)).filter(
+      (r) =>
+        (!slot || r.nodeInvocationId === slot) &&
+        (!invocation || r.id === invocation || (r.detail as Values)?.invocationId === invocation),
+    );
     const entries = all.slice(after, after + limit);
     return this.filter.clean({
       entries,

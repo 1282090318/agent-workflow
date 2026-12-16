@@ -74,6 +74,7 @@ export type Job = {
   operations: Record<string, Operation>;
   trace: Trace[];
   title: string;
+  handoff?: import('./public').Snapshot['handoff'];
   cleanup?: string[];
 };
 export type Config = {

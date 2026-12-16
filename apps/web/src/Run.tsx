@@ -10,9 +10,20 @@ import type {
 } from '@weave/core/public';
 import { api, prefix, request, status, toText, type NodeCatalog } from './api';
 import Canvas from './Canvas';
-import MarkdownText from './MarkdownText';
+import { Delivery, Discussion, type Transfer } from './Delivery';
+import PromptDetails, { RequestUsage } from './PromptDetails';
 
-function Todo({ item, refresh, online }: { item: Interaction; refresh: () => void; online: boolean }) {
+function Todo({
+  item,
+  refresh,
+  online,
+  visible,
+}: {
+  visible: boolean;
+  item: Interaction;
+  refresh: () => void;
+  online: boolean;
+}) {
   const [answers, set] = useState<Answer>(item.draft ?? {});
   const [version, rev] = useState(item.revision);
   const [error, problem] = useState(''),
@@ -41,6 +52,7 @@ function Todo({ item, refresh, online }: { item: Interaction; refresh: () => voi
   return (
     <form
       className="todo"
+      hidden={!visible}
       onSubmit={(e) => {
         e.preventDefault();
         void send();
@@ -53,7 +65,32 @@ function Todo({ item, refresh, online }: { item: Interaction; refresh: () => voi
         </small>
       </header>
       <div className="todo-body stack">
-        {item.details != null && <pre>{toText(item.details)}</pre>}
+        {item.revision > version && (
+          <div className="notice">
+            <p>其他窗口已保存 v{item.revision}。请先核对，当前填写的内容已保留。</p>
+            <pre>{toText(item.draft)}</pre>
+            <button
+              type="button"
+              onClick={() => {
+                set(item.draft ?? {});
+                rev(item.revision);
+                problem('');
+              }}
+            >
+              载入新版草稿
+            </button>
+            <button
+              type="button"
+              onClick={() => {
+                rev(item.revision);
+                problem('');
+              }}
+            >
+              保留我的内容继续编辑
+            </button>
+          </div>
+        )}
+        <PromptDetails item={item} />
         {item.questions.map((q) => {
           const a = answers[q.id] ?? {};
           const change = (v: typeof a) => {
@@ -120,17 +157,31 @@ function Todo({ item, refresh, online }: { item: Interaction; refresh: () => voi
       </div>
       <footer>
         <small role="status">{notice}</small>
-        <button type="button" disabled={busy || !online} onClick={() => send(true)}>
+        <button
+          type="button"
+          disabled={busy || !online || item.revision > version}
+          onClick={() => send(true)}
+        >
           保存草稿
         </button>
-        <button className="primary" disabled={busy || !online}>
+        <button className="primary" disabled={busy || !online || item.revision > version}>
           提交回答
         </button>
       </footer>
     </form>
   );
 }
-function Report({ id, node, close }: { id: string; node?: string; close: () => void }) {
+function Report({
+  id,
+  node,
+  invocation,
+  close,
+}: {
+  invocation?: string;
+  id: string;
+  node?: string;
+  close: () => void;
+}) {
   const modal = useRef<HTMLDialogElement>(null);
   const [rows, set] = useState<Trace[]>([]),
     [more, next] = useState(false),
@@ -138,7 +189,7 @@ function Report({ id, node, close }: { id: string; node?: string; close: () => v
     [error, problem] = useState('');
   async function load(offset: number) {
     try {
-      const r = await api.trace(id, offset, node);
+      const r = await api.trace(id, offset, node, invocation);
       set((prev) => (offset ? [...prev, ...r.entries] : r.entries));
       next(r.more);
     } catch (e) {
@@ -171,6 +222,7 @@ function Report({ id, node, close }: { id: string; node?: string; close: () => v
               {r.type} · {String((r.detail as Values).agent ?? r.id)} ·{' '}
               {new Date(r.time).toLocaleTimeString()}
             </summary>
+            <RequestUsage data={r.detail as Values} />
             <pre>{toText(r.detail)}</pre>
             <button onClick={() => navigator.clipboard.writeText(r.id)}>复制标识</button>
           </details>
@@ -198,7 +250,9 @@ export default function Run({
   changed,
   back,
   copy,
-}: {
+  targets,
+  handoff,
+}: Transfer & {
   id: string;
   types: NodeCatalog;
   changed: () => void;
@@ -210,13 +264,30 @@ export default function Run({
     [error, problem] = useState(''),
     [busy, pending] = useState(false);
   const [tab, selectTab] = useState('执行画布'),
-    [report, open] = useState<string>(),
+    [report, setReport] = useState<{ node: string; invocation?: string }>(),
     [selected, select] = useState<string>(),
     [level, go] = useState<string>(),
     [todo, pick] = useState<string>();
   const [notice, notify] = useState(''),
     [refreshToken, bump] = useState(0);
-  const [history, records] = useState<Trace[]>([]);
+  const open = (node?: string, invocation?: string) =>
+    setReport(node === undefined ? undefined : { node, invocation });
+  const [live, stream] = useState<Record<string, string>>({});
+  const [started, init] = useState(false);
+  useEffect(() => {
+    if (started || !view) return;
+    if (view.status === 'completed' && (view.delivery || view.specifications.length)) selectTab('交付');
+    else if (
+      view.discussion.length ||
+      view.workflow.graph.nodes.some((n) =>
+        types.nodes.some(
+          (t) => t.name === n.config.name && (t.outputs.requirement || t.outputs.discussion),
+        ),
+      )
+    )
+      selectTab('讨论');
+    init(true);
+  }, [view, started]);
   const refresh = () => bump((v) => v + 1);
   useEffect(() => {
     let source: EventSource | undefined,
@@ -228,15 +299,27 @@ export default function Run({
         const snap = await api.snapshot(id);
         if (removed) return;
         set((old) => (old && old.version > snap.version ? old : snap));
+        if (source?.readyState === EventSource.OPEN) connect(true);
         changed();
         if (!source) {
           let last = snap.lastEventSeq;
           source = new EventSource(prefix + 'runs/' + id + '/events?after=' + last);
+          source.addEventListener('artifact.changed', () => void load());
+          source.addEventListener('stream.delta', (e) => {
+            const { invocationId, payload } = JSON.parse((e as MessageEvent).data).payload;
+            if (payload.type === 'text' && payload.text)
+              stream((old) => ({
+                ...old,
+                [invocationId]: ((old[invocationId] ?? '') + payload.text).slice(-4096),
+              }));
+          });
           source.onopen = () => {
             connect(true);
-            notify('');
+            problem('');
           };
           source.onerror = () => {
+            if (removed) return;
+            notify('实时预览可能有缺口，请以调用报告为准。');
             connect(false);
             source?.close();
             source = undefined;
@@ -293,12 +376,34 @@ export default function Run({
             'artifact.exported',
             'artifact.failed',
             'module.progress',
+            'discussion.spoken',
+            'requirements.proposed',
+            'requirements.reviewed',
+            'requirements.decision',
+            'document.published',
+            'integration.completed',
+            'execution.reviewed',
+            'execution.repair',
+            'plan.approved',
+            'plan.revised',
+            'plan.amendment',
+            'plan.repair',
+            'git.cleanup',
+            'git.resolved',
+            'operation.confirmed',
+            'node.blocked',
+            'node.paused',
+            'node.cancelled',
+            'node.skipped',
+            'subgraph.completed',
           ])
             source.addEventListener(name, event as EventListener);
         }
       } catch (e) {
         if (!removed) {
-          problem((e as Error).message);
+          source?.close();
+          source = undefined;
+          if (!view) problem((e as Error).message);
           connect(false);
           retry = window.setTimeout(load, 3000);
         }
@@ -312,19 +417,6 @@ export default function Run({
       clearTimeout(timer);
     };
   }, [id, refreshToken]);
-  useEffect(() => {
-    if (!view || tab !== '讨论') return;
-    let active = true;
-    api
-      .trace(id)
-      .then((r) => {
-        if (active) records(r.entries);
-      })
-      .catch((e) => problem(e.message));
-    return () => {
-      active = false;
-    };
-  }, [tab, view?.version]);
   if (!view) return <p className="notice">{error || '正在读取运行…'}</p>;
   const v = view;
   const frames = all(v.graph),
@@ -333,7 +425,12 @@ export default function Run({
   const todoItems = v.interactions.filter((x) => x.status === 'Pending');
   const current = todoItems.find((x) => x.id === todo);
   const tabs = [
-    ...(v.workflow.graph.nodes.some((n) => n.type === 'module') ? ['讨论'] : []),
+    ...(v.discussion.length ||
+    v.workflow.graph.nodes.some((n) =>
+      types.nodes.some((t) => t.name === n.config.name && (t.outputs.requirement || t.outputs.discussion)),
+    )
+      ? ['讨论']
+      : []),
     '执行画布',
     '调用轨迹',
     ...(v.output || v.artifacts.length || v.operations.some((o) => o.status === 'unknown') ? ['交付'] : []),
@@ -425,7 +522,14 @@ export default function Run({
             >
               {frames.map((f, i) => (
                 <option key={f.id} value={f.id}>
-                  {i ? '子图 ' + i : '根图'} · {status(f.status)} · {f.id.slice(0, 8)}
+                  {i
+                    ? '子图 ' +
+                      i +
+                      (f.graph.nodes[1]?.config.planId
+                        ? ' · 计划 v' + String(f.graph.nodes[1].config.version)
+                        : '')
+                    : '根图'}{' '}
+                  · {status(f.status)} · {f.id.slice(0, 8)}
                 </option>
               ))}
             </select>
@@ -472,6 +576,15 @@ export default function Run({
       {tab === '调用轨迹' && (
         <section className="page stack">
           <h2>节点调用</h2>
+          {v.status === 'running' &&
+            Object.entries(live)
+              .slice(-4)
+              .map(([key, text]) => (
+                <details key={key}>
+                  <summary>实时正文片段 · {key.slice(0, 8)}</summary>
+                  <pre>{text}</pre>
+                </details>
+              ))}
           <button onClick={() => open('')}>查看完整报告</button>
           {frames.flatMap((f) =>
             [...f.history, ...f.slots].map((s) => (
@@ -485,30 +598,13 @@ export default function Run({
       )}
       {tab === '讨论' && (
         <section className="page discussion">
-          {history.map((row) => {
-            const d = row.detail as Values;
-            const text = String(d.text ?? (d.reply as Values)?.text ?? '');
-            return text ? (
-              <article key={row.id}>
-                <header>
-                  <strong>{String(d.agent ?? row.type)}</strong>
-                  <small>{new Date(row.time).toLocaleTimeString()}</small>
-                  <button onClick={() => open(row.nodeInvocationId)}>报告</button>
-                </header>
-                <MarkdownText text={text} />
-              </article>
-            ) : null;
-          })}
+          <Discussion entries={v.discussion} open={open} />
         </section>
       )}
       {tab === '交付' && (
         <section className="page stack">
           <h2>运行结果</h2>
-          {v.output?.text != null && <MarkdownText text={String(v.output.text)} />}
-          <pre>{toText(v.output ?? v.reason ?? '没有可交付结果')}</pre>
-          {v.artifacts.map((row) => (
-            <pre key={row.id}>{toText(row.value)}</pre>
-          ))}
+          <Delivery v={v} online={online} refresh={refresh} targets={targets} handoff={handoff} />
           {v.operations
             .filter((o) => o.status === 'unknown')
             .map((o) => (
@@ -516,6 +612,11 @@ export default function Run({
                 <h3>待核对</h3>
                 <pre>{toText(o)}</pre>
                 <button
+                  disabled={
+                    !online ||
+                    !['completed', 'failed', 'cancelled', 'blocked'].includes(v.status) ||
+                    o.kind !== 'files'
+                  }
                   onClick={() =>
                     request('runs/' + id + '/operations/' + o.id + '/reconcile', {
                       expectedVersion: o.version,
@@ -530,6 +631,9 @@ export default function Run({
             ))}
         </section>
       )}
+      <div className="sr-only" aria-live="polite">
+        {todoItems.length} 项待办 · {status(v.status)}
+      </div>
       {!!todoItems.length && (
         <section className="pending-panel" aria-label="待处理请求">
           <div className="row">
@@ -540,15 +644,26 @@ export default function Run({
                 aria-expanded={current === q}
                 onClick={() => pick(current === q ? undefined : q.id)}
               >
-                {q.title} · {v.graph.slots.find((s) => s.id === q.source)?.node ?? q.source.slice(0, 8)}
+                {q.title} ·{' '}
+                {frames.flatMap((f) => f.slots).find((s) => s.id === q.source)?.node ??
+                  q.source.slice(0, 8)}
               </button>
             ))}
             {current && <button onClick={() => pick(undefined)}>收起</button>}
           </div>
-          {current && <Todo key={current.id} item={current} refresh={refresh} online={online} />}
+          {todoItems.map((q) => (
+            <Todo key={q.id} item={q} visible={current === q} refresh={refresh} online={online} />
+          ))}
         </section>
       )}
-      {report !== undefined && <Report id={id} node={report || undefined} close={() => open(undefined)} />}
+      {report !== undefined && (
+        <Report
+          id={id}
+          node={report.node || undefined}
+          invocation={report.invocation}
+          close={() => open(undefined)}
+        />
+      )}
     </div>
   );
 }

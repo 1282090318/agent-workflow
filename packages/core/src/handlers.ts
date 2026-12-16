@@ -133,6 +133,9 @@ export function types(ext: Extensions): NodeType[] {
       title: m.title ?? name,
       version: m.version,
       form: m.form,
+      defaults: Object.fromEntries(
+        Object.entries(m.form ?? {}).map(([key, field]) => [key, (field as Values).default]),
+      ),
       ...m.ports({}),
     });
   return result;

@@ -176,6 +176,7 @@ export function validate(
   for (const n of graph.nodes) {
     if (
       !valid(n?.id) ||
+      (n.label !== undefined && typeof n.label !== 'string') ||
       nodes.has(n.id) ||
       !kinds.includes(n.type) ||
       !n.config ||
