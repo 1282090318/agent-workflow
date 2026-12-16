@@ -1,0 +1,14 @@
+{
+  "name": "@weave/tool-file",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "exports": {
+    ".": "./src/index.ts"
+  },
+  "dependencies": {
+    "@weave/tool": "1.0.0",
+    "ignore": "^7.0.5",
+    "tsx": "^4.20.6"
+  }
+}

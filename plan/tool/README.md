@@ -12,7 +12,7 @@
 
 ### 工具组织与依赖
 
-`@weave/tool` 定义通用契约，不认识任务草稿或讨论议程。环境工具按目录收在 `@weave/tools`；协作工具按业务能力归组，由拥有状态的组件提供。例如[讨论组件](../workflow-modules/multi-agent-debate/README.md)提供点名和结束议题工具，[任务编排组件](../workflow-modules/task-planning/README.md)提供增改任务与提交计划工具。
+`@weave/tool` 定义通用契约，不认识任务草稿或讨论议程。文件、Shell、业务提问和角色管理各有独立工具包；协作工具按业务能力归组，由拥有状态的组件提供。例如[讨论组件](../workflow-modules/multi-agent-debate/README.md)提供点名和结束议题工具，[任务编排组件](../workflow-modules/task-planning/README.md)提供增改任务与提交计划工具。
 
 工厂注入特定依赖，例如文件服务、当前轮计划草稿或用户交互服务。`ToolContext` 只传本次调用的公共信息，如调用 ID、取消信号、工作目录和进度回调。不能通过它获取整个应用容器。两个运行使用同名工具时，各自绑定自己的状态。
 

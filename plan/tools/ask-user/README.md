@@ -1,6 +1,6 @@
 # 用户交互与 ask_user
 
-公共交互规则由 `@weave/tool` 定义。业务提问由 `@weave/tools/ask-user` 提供。
+公共交互规则由 `@weave/tool` 定义。业务提问由 `@weave/tool-ask-user` 提供。
 
 ## 用户交互契约
 

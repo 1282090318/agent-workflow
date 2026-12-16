@@ -1,10 +1,7 @@
 import { Worker } from 'node:worker_threads';
 import { define, ok, fail, schema, type Presenter, type Result } from '@weave/tool';
-import { read } from './read';
-import { writes } from './write';
-import { sharedWrites, type FileAccess } from './paths';
+import type { FileAccess } from './paths';
 import type { Query, Page } from './search';
-export { WriteCoordinator, sharedWrites, canonical, target, digest, type FileAccess } from './paths';
 
 type Cursor = NonNullable<Page['next']>;
 const token = (p: Cursor) => Buffer.from(JSON.stringify(p)).toString('base64url');
@@ -44,7 +41,7 @@ const presenter: Presenter = {
     ),
   render: (r, n) => (r.status === 'success' ? format(r.data as Page, n) : r.modelContent),
 };
-function finder(access: FileAccess, kind: 'glob' | 'grep') {
+export function finder(access: FileAccess, kind: 'glob' | 'grep') {
   const string = { type: 'string', minLength: 1 };
   const boolean = { type: 'boolean' };
   return define<Query>(
@@ -93,7 +90,4 @@ function finder(access: FileAccess, kind: 'glob' | 'grep') {
       }),
     { concurrency: 'parallel', presenter },
   );
-}
-export function createFileTools(access: FileAccess, locks = sharedWrites) {
-  return [read(access), finder(access, 'glob'), finder(access, 'grep'), ...writes(access, locks)];
 }

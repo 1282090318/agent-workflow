@@ -16,7 +16,7 @@ React 本地工作台。浏览器只导入 [Core 公开类型](../../packages/co
 
 ## 组件与验证
 
-[画布](src/Canvas.tsx)管理布局及连接，[编辑器](src/Editor.tsx)持有模板副本，[运行视图](src/Run.tsx)展示服务端状态。[目录弹窗](src/WorkspaceDialog.tsx)、[面板手柄](src/PanelResize.tsx)和工作台色板取自原前端。旧界面参考图与采集条件见[视觉基线](../../tests/e2e/README.md)。
+[画布](src/Canvas.tsx)管理布局及连接，[编辑器](src/Editor.tsx)持有模板副本，[运行视图](src/Run.tsx)展示服务端状态。[目录弹窗](src/WorkspaceDialog.tsx)、[面板手柄](src/PanelResize.tsx)和工作台色板取自原前端。浏览器回归与截图采集见[端到端测试](../../tests/e2e/README.md)。
 
 ## 业务模块与交付
 

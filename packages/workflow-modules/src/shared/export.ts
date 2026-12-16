@@ -10,7 +10,7 @@ import {
 } from 'node:fs';
 import { dirname, join, relative, sep } from 'node:path';
 import { randomUUID } from 'node:crypto';
-import { digest } from '@weave/tools';
+import { digest } from '@weave/tool-file';
 import type { Ref } from './spec';
 export type Document = {
   source: Ref;

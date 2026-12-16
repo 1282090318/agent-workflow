@@ -1,5 +1,7 @@
 import { binding } from '@weave/agent-node';
-import { askUser, createFileTools, createShellTools } from '@weave/tools';
+import { askUser } from '@weave/tool-ask-user';
+import { createShellTools } from '@weave/tool-shell';
+import { createFileTools } from '@weave/tool-file';
 import { Registry } from '@weave/tool';
 import {
   type Handler,

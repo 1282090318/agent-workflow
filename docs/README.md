@@ -20,6 +20,6 @@
 | 实例所有权和任务输入 | [角色来源](backend/agent-prompt-sources.md) | [Agent](../packages/agent-node/README.md) |
 | 模型协议和连接 | [模型配置](backend/deepseek-api.md) | [模型客户端](../packages/llm-api/README.md) |
 | 估算、压缩、程序注入 | [实例上下文](../packages/context/README.md) | [预算和切分测试](../packages/context/tests/context.test.ts) |
-| 审批、提问、文件、命令和角色 | [通用工具执行器](../packages/tool/README.md) | [内置工具](../packages/tools/README.md) |
+| 审批、提问、文件、命令和角色 | [通用工具执行器](../packages/tool/README.md) | [文件](../packages/tool-file/README.md) · [Shell](../packages/tool-shell/README.md) · [业务提问](../packages/tool-ask-user/README.md) · [角色管理](../packages/tool-agent-manage/README.md) |
 | 落盘和可观测性 | [SQLite 存储](../packages/dao/README.md) | [日志与脱敏](../packages/log/README.md) |
 | 主持讨论、审查和规格 | [业务模块](../packages/workflow-modules/README.md) | [需求图](../templates/workflows/requirement-analysis/workflow.json) |

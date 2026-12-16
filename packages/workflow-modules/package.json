@@ -15,6 +15,6 @@
     "@weave/workflow": "1.0.0",
     "@weave/agent-node": "1.0.0",
     "@weave/tool": "1.0.0",
-    "@weave/tools": "1.0.0"
+    "@weave/tool-file": "1.0.0"
   }
 }

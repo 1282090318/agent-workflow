@@ -14,7 +14,7 @@ import {
   type Values,
 } from '@weave/workflow';
 import { invalidate, submit, choose, consume, type Answer } from '@weave/tool';
-import { WriteCoordinator } from '@weave/tools';
+import { WriteCoordinator } from '@weave/tool-file';
 import { redactor } from '@weave/log';
 import { Library, item } from './catalog';
 import { Runtime, Limiter, allSlots, evidence, type Config, type Job } from './runtime';

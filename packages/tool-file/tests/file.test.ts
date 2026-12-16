@@ -4,7 +4,7 @@ import { mkdtemp, readFile, writeFile, rm, mkdir, symlink, unlink } from 'node:f
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { batch, dispatch, Registry, type Result } from '@weave/tool';
-import { createFileTools } from '@weave/tools/file';
+import { createFileTools } from '@weave/tool-file';
 async function setup(t: TestContext) {
   const root = await mkdtemp(join(tmpdir(), 'weave 笔记 '));
   const cwd = join(root, 'work');

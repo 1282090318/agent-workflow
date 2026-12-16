@@ -36,14 +36,9 @@ import {
   type Finished,
   type Settlement,
 } from '@weave/tool';
-import {
-  askUser,
-  createFileTools,
-  createShellTools,
-  interpreter,
-  digest,
-  WriteCoordinator,
-} from '@weave/tools';
+import { askUser } from '@weave/tool-ask-user';
+import { createShellTools, interpreter } from '@weave/tool-shell';
+import { createFileTools, digest, WriteCoordinator } from '@weave/tool-file';
 import {
   frames,
   slots,

@@ -18,7 +18,7 @@ Status: implemented
 
 ## Consequences
 
-取消调用只停止在途前台，回收实例需要等待所有进程。作用域外脱离的子进程无法保证清理。`packages/tools/tests/shell.test.ts` 检查时限、所有权、截断和退出码。Windows 和 macOS 的真实行为需在对应系统运行。
+取消调用只停止在途前台，回收实例需要等待所有进程。作用域外脱离的子进程无法保证清理。`packages/tool-shell/tests/shell.test.ts` 检查时限、所有权、截断和退出码。Windows 和 macOS 的真实行为需在对应系统运行。
 
 ## 重启证据
 

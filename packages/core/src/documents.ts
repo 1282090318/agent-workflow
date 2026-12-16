@@ -1,7 +1,7 @@
 import { join } from 'node:path';
 import { randomUUID } from 'node:crypto';
 import { Conflict, type Database } from '@weave/dao';
-import { digest, type WriteCoordinator } from '@weave/tools';
+import { digest, type WriteCoordinator } from '@weave/tool-file';
 import {
   ref,
   importDesign,

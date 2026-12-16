@@ -1,0 +1,12 @@
+{
+  "name": "@weave/tool-agent-manage",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "exports": {
+    ".": "./src/index.ts"
+  },
+  "dependencies": {
+    "@weave/tool": "1.0.0"
+  }
+}

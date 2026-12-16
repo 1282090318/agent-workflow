@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { createShellTools, interpreter } from '@weave/tools/shell';
+import { createShellTools, interpreter } from '@weave/tool-shell';
 import { Registry, batch, dispatch } from '@weave/tool';
 
 async function setup(t: TestContext, id?: string) {
