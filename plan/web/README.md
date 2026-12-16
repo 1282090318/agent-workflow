@@ -8,23 +8,9 @@
 
 区分工作流模板与用户可编辑的 Agent 模板。编排时可选已有角色模板或新建临时角色。画布提供一次性 Agent 节点。需要多次发言时选用讨论模块，运行页显示模块内部的调用和等待原因。
 
-## 视觉基线
+## 设计参考
 
-新版 `apps/web` 延续 `src/client` 的本机工作台。打开仍然先看到左侧按工作区分组的任务和中央目标输入框；进入任务后，主区换成讨论、执行画布或交付。复用视觉与交互，不要求旧 API、旧数据或旧组件接口兼容。工作流编辑器是用户主动进入的工具，不是所有用户的启动页。ComfyUI 只指显式端口和连线的操作方式，不采用深色节点编辑器外观。
-
-### 从现有前端复用什么
-
-下表是 阶段一的取样清单。源码位置以当前 `src/client/` 为基准；迁入新应用后由新应用持有组件、样式和测试，不跨工作区导入旧实现。源码中的局部覆写不必逐条复制，以下表和同场景截图判断视觉一致性。若后续移除旧目录，先把下表链接改到新组件或固定版本的参照记录。
-
-| 当前参照 | 复用内容 | 在新应用中替换的部分 |
-| --- | --- | --- |
-| [工作台样式](../../src/client/features/tasks/workbench.css)、[任务样式](../../src/client/features/tasks/tasks.css) | 色板、字号、双栏比例、标题标签、输入器、节点和浮层 | 提取一份基础变量；业务样式限定在对应视图，避免复制两套全局重置 |
-| [TasksApp](../../src/client/features/tasks/TasksApp.tsx)、[PanelResize](../../src/client/features/tasks/PanelResize.tsx) | 侧栏分组、搜索、抽屉、可调面板、焦点管理 | 不沿用两种固定运行 ID、旧阶段枚举和轮询；按运行快照确定可用视图 |
-| [图标](../../src/client/shared/components/Icon.tsx)、[Markdown](../../src/client/shared/components/MarkdownText.tsx)及[排版](../../src/client/shared/components/markdown-text.css) | Bootstrap Icons 的图形与尺寸、正文和代码排版 | 由调用方提供可访问名称；正文不触发工具，也不执行嵌入脚本 |
-| [目录选择](../../src/client/features/tasks/WorkspaceDialog.tsx)、[弹窗样式](../../src/client/features/tasks/workspace-dialog.css) | 路径导航、当前层搜索、隐藏目录开关、固定确认区 | 绑定新工作区引用，不把浏览目录当成已授权 |
-| [讨论](../../src/client/features/tasks/RequirementsStage.tsx)、[执行问题](../../src/client/features/tasks/ExecutionQuestions.tsx) | 角色消息、折叠历史、待办计数、底部可收起面板 | 表单按交互类型和版本生成，不从阶段名称判断可回答性 |
-| [执行视图](../../src/client/features/tasks/ExecutionStage.tsx)、[画布控件](../../src/client/features/tasks/CanvasControls.tsx)、[节点同步](../../src/client/features/tasks/CanvasNodes.tsx) | 浅色点阵、纵向依赖、局部更新、画布与列表切换 | 节点来自注册表和运行图，不把固定编排器、审查者写进通用画布 |
-| [编辑器](../../src/client/features/tasks/WorkflowEditor.tsx)、[节点报告](../../src/client/features/tasks/NodeReport.tsx) | 右侧表单、定位节点、独立报告阅读 | 从固定任务字段改为端口和配置描述；报告按调用 ID 分页 |
+以 DeepSeek Harness 的布局、基础组件、主题、会话、审批和交付组件为参考。工作台保留按工作区分组的导航、目标输入、独立的群聊和画布页面。画布采用 ComfyUI 的显式端口和连线。浏览器回归使用当前工作台和固定测试夹具。
 
 ### 颜色、排版与控件
 
