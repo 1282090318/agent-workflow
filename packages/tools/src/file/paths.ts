@@ -1,0 +1,100 @@
+import { realpath, lstat, readFile, stat } from 'node:fs/promises';
+import { dirname, basename, resolve, join, relative, isAbsolute, sep } from 'node:path';
+import { createHash } from 'node:crypto';
+export type FileAccess = {
+  cwd: string;
+  writable?: boolean;
+  roots?: { path: string; write: boolean }[];
+  timeout?: number;
+};
+export function digest(value: string | Buffer) {
+  return createHash('sha256').update(value).digest('base64url');
+}
+export function code(e: unknown) {
+  const err = e as NodeJS.ErrnoException;
+  return err.code ?? err.message ?? 'FILE_ERROR';
+}
+export async function canonical(path: string): Promise<string> {
+  try {
+    return await realpath(path);
+  } catch (e) {
+    if (code(e) !== 'ENOENT' || dirname(path) === path) throw e;
+    const link = await lstat(path).catch(() => null);
+    if (link) throw Error('BROKEN_LINK');
+    return join(await canonical(dirname(path)), basename(path));
+  }
+}
+function inside(root: string, path: string) {
+  const part = relative(root, path);
+  return !isAbsolute(part) && part !== '..' && !part.startsWith('..' + sep);
+}
+export async function target(access: FileAccess, path: string, write = false) {
+  if (!path || path.includes('\0')) throw Error('INVALID_PATH');
+  const absolute = resolve(access.cwd, path);
+  const actual = await canonical(absolute);
+  const roots = await Promise.all(
+    [{ path: access.cwd, write: access.writable !== false }, ...(access.roots ?? [])].map(async (r) => ({
+      ...r,
+      path: await realpath(r.path),
+    })),
+  );
+  const matching = roots
+    .filter((r) => inside(r.path, actual))
+    .sort((a, b) => b.path.length - a.path.length);
+  if (!matching.length || (write && !matching[0].write)) throw Error('FORBIDDEN_PATH');
+  if (write && (actual.split(sep).includes('.git') || actual.split(sep).includes('.weave')))
+    throw Error('PROTECTED_PATH');
+  return actual;
+}
+export function decode(buffer: Buffer) {
+  if (buffer.includes(0) || buffer.subarray(0, 5).toString() === '%PDF-') throw Error('BINARY_FILE');
+  try {
+    return new TextDecoder('utf-8', { fatal: true }).decode(buffer);
+  } catch {
+    throw Error('UNSUPPORTED_ENCODING');
+  }
+}
+export async function load(path: string) {
+  const info = await stat(path);
+  if (!info.isFile()) throw Error('NOT_FILE');
+  const bytes = await readFile(path);
+  const text = decode(bytes);
+  const bom = bytes.subarray(0, 3).toString() === '\ufeff';
+  const lines = text.match(/[^\n]*\n|[^\n]+$/g) ?? [];
+  return {
+    text,
+    bom,
+    lines,
+    mark: digest(path + ':' + info.ino + ':' + digest(bytes)),
+    hash: digest(bytes),
+  };
+}
+export class WriteCoordinator {
+  private tails = new Map<string, Promise<void>>();
+  private held = new Set<string>();
+  hold(paths: string[]) {
+    for (const p of paths) this.held.add(p);
+  }
+  clear(paths: string[]) {
+    for (const p of paths) this.held.delete(p);
+  }
+  async acquire(paths: string[]) {
+    const keys = [...new Set(paths)].sort();
+    const prior = keys.map((p) => this.tails.get(p));
+    let done!: () => void;
+    const next = new Promise<void>((resolve) => (done = resolve));
+    for (const p of keys) this.tails.set(p, next);
+    await Promise.all(prior);
+    const release = (uncertain = false) => {
+      if (uncertain) this.hold(keys);
+      for (const p of keys) if (this.tails.get(p) === next) this.tails.delete(p);
+      done();
+    };
+    if (keys.some((p) => this.held.has(p))) {
+      release();
+      throw Error('PENDING_RECONCILIATION');
+    }
+    return release;
+  }
+}
+export const sharedWrites = new WriteCoordinator();

@@ -33,6 +33,8 @@ export type ToolContext = {
   signal: AbortSignal;
   cwd?: string;
   emit?: (event: unknown) => void;
+  target?: string;
+  afterSave: (release: (uncertain: boolean) => void) => void;
   intent: (operation: unknown) => void;
 };
 export type Definition = { name: string; parameters: Record<string, unknown>; description: string };
@@ -47,6 +49,7 @@ export type Tool<I = any> = {
   policy?: Policy;
   presenter?: Presenter;
   validate?: (input: I) => void;
+  preflight?: (input: I) => Promise<string>;
   authorize?: (input: I) => boolean | Promise<boolean>;
   execute: (input: I, ctx: ToolContext) => Result | Promise<Result>;
 };
@@ -88,6 +91,7 @@ export class Registry {
 }
 export type Entry = {
   call: Call;
+  target?: string;
   key: string;
   result?: Result;
   intent?: unknown;
@@ -163,7 +167,13 @@ function checkpoint(host: Host, e?: Entry) {
     throw new StorageFailure('CHECKPOINT_FAILED', { cause });
   }
 }
-async function execute(e: Entry, registry: Registry, host: Host, signal: AbortSignal): Promise<Result> {
+async function execute(
+  releases: ((uncertain: boolean) => void)[],
+  e: Entry,
+  registry: Registry,
+  host: Host,
+  signal: AbortSignal,
+): Promise<Result> {
   const { call } = e;
   const tool = registry.get(call.name);
   const previous = e.result?.status === 'waiting' ? e.result.wait : undefined;
@@ -198,6 +208,15 @@ async function execute(e: Entry, registry: Registry, host: Host, signal: AbortSi
   } catch {
     return fail('FORBIDDEN');
   }
+  if (tool.preflight) {
+    try {
+      const target = await tool.preflight(args);
+      if (e.target !== undefined && e.target !== target) return fail('TARGET_CHANGED');
+      e.target = target;
+    } catch (error) {
+      return fail(error instanceof Error ? error.message : 'PREFLIGHT_FAILED');
+    }
+  }
   if (previous) {
     const answer = host.settle?.(previous, e);
     if (!answer) return e.result!;
@@ -206,6 +225,7 @@ async function execute(e: Entry, registry: Registry, host: Host, signal: AbortSi
     return ask(
       choose('approval', '允许执行 ' + call.name + '？', ['允许', '拒绝'], {
         arguments: args,
+        target: e.target,
         cwd: host.cwd,
       }),
       'authorize',
@@ -219,6 +239,8 @@ async function execute(e: Entry, registry: Registry, host: Host, signal: AbortSi
       signal,
       cwd: host.cwd,
       emit: host.emit,
+      target: e.target,
+      afterSave: (fn) => releases.push(fn),
       intent(operation) {
         if (operation === undefined || e.intent !== undefined) throw Error('INVALID_INTENT');
         e.intent = structuredClone(operation);
@@ -247,8 +269,16 @@ export async function dispatch(b: Batch, registry: Registry, host: Host = {}) {
       const slice = rows.slice(i, i + b.parallel);
       const settled = await Promise.allSettled(
         slice.map(async (e) => {
-          e.result = await execute(e, registry, host, signal);
-          checkpoint(host, e);
+          const releases: ((uncertain: boolean) => void)[] = [];
+          let saved = false;
+          try {
+            e.result = await execute(releases, e, registry, host, signal);
+            checkpoint(host, e);
+            saved = true;
+          } finally {
+            for (const fn of releases)
+              fn(!saved || (e.result?.status === 'waiting' && e.result.wait.kind === 'reconciliation'));
+          }
         }),
       );
       for (const s of settled) if (s.status === 'rejected') throw s.reason;
