@@ -1,0 +1,144 @@
+import type {
+  Resource,
+  Workspace as WorkspaceData,
+  Catalog,
+  NodeType,
+  Summary,
+  Snapshot,
+  Trace,
+} from '@weave/core/public';
+export type Workspace = Resource<WorkspaceData>;
+export type DirectoryListing = {
+  path: string;
+  parentPath: string | null;
+  directories: { name: string; path: string }[];
+};
+export const prefix = '/api/v1/';
+let session: Promise<string> | undefined;
+const getSession = () =>
+  (session ??= fetch(prefix + 'session')
+    .then(async (r) => {
+      if (!r.ok) throw Error('无法建立本机会话');
+      return (await r.json()).csrf as string;
+    })
+    .catch((e) => {
+      session = undefined;
+      throw e;
+    }));
+export async function request<T>(
+  path: string,
+  body?: unknown,
+  method = body ? 'POST' : 'GET',
+  signal?: AbortSignal,
+): Promise<T> {
+  const payload = body === undefined ? undefined : JSON.stringify(body);
+  // Retain only an opaque key and digest while the server result is uncertain.
+  let slot = '';
+  if (method !== 'GET' && !path.endsWith('/credential') && path !== 'workflows/validate') {
+    const digest = await crypto.subtle.digest(
+      'SHA-256',
+      new TextEncoder().encode(JSON.stringify([method, path, payload])),
+    );
+    slot =
+      'weave.pending.' +
+      Array.from(new Uint8Array(digest), (v) => v.toString(16).padStart(2, '0')).join('');
+  }
+  const key = (slot && sessionStorage.getItem(slot)) || crypto.randomUUID();
+  for (let retry = 0; ; retry++) {
+    const csrf = await getSession();
+    let response: Response, result;
+    if (slot) sessionStorage.setItem(slot, key);
+    try {
+      response = await fetch(prefix + path, {
+        method,
+        headers: { 'Content-Type': 'application/json', 'X-Weave-CSRF': csrf, 'Idempotency-Key': key },
+        signal: signal ? AbortSignal.any([signal, AbortSignal.timeout(30000)]) : AbortSignal.timeout(30000),
+        body: payload,
+      });
+      result = await response.json();
+    } catch (e) {
+      if (signal?.aborted) throw e;
+      if (retry) throw slot ? Error('尚未收到命令回执。请保留原内容重试，系统将核对同一条命令。') : e;
+      continue;
+    }
+    if (
+      slot &&
+      response.status < 500 &&
+      result.code !== 'SESSION_REQUIRED' &&
+      sessionStorage.getItem(slot) === key
+    )
+      sessionStorage.removeItem(slot);
+    if (!retry && result.code === 'SESSION_REQUIRED') {
+      session = undefined;
+      continue;
+    }
+    if (!response.ok)
+      throw Error(
+        response.status === 409
+          ? '版本发生变化，请重新载入或另存副本。' + result.message
+          : (result.message ?? result.code),
+      );
+    return result;
+  }
+}
+export const api = {
+  async workspaceDirectories(path: string, signal: AbortSignal): Promise<DirectoryListing> {
+    const data = await request<{
+      entries: DirectoryListing['directories'];
+      path: string;
+      parent: string | null;
+    }>('directories?path=' + encodeURIComponent(path), undefined, 'GET', signal);
+    return { directories: data.entries, path: data.path, parentPath: data.parent };
+  },
+  bindWorkspace: (path: string, signal: AbortSignal) =>
+    request<Workspace>(
+      'workspaces',
+      { value: { path, name: path.split(/[/\\]/).at(-1) || path } },
+      'POST',
+      signal,
+    ),
+  async catalog(): Promise<Catalog> {
+    const keys = ['providers', 'models', 'agent-templates', 'workspaces', 'workflows'];
+    return Object.fromEntries(await Promise.all(keys.map(async (k) => [k, await request(k)]))) as Catalog;
+  },
+  nodes: () => request<{ nodes: NodeType[]; operators: string[]; tools: string[] }>('node-types'),
+  runs: () => request<Summary[]>('runs'),
+  snapshot: (id: string) => request<Snapshot>('runs/' + id),
+  trace: (id: string, after = 0, node = '', invocation = '', evidence = '') =>
+    request<{ entries: Trace[]; more: boolean; next: number }>(
+      'runs/' +
+        id +
+        '/trace?after=' +
+        after +
+        '&node=' +
+        encodeURIComponent(node) +
+        '&invocation=' +
+        encodeURIComponent(invocation) +
+        '&evidence=' +
+        encodeURIComponent(evidence),
+    ),
+};
+export type NodeCatalog = Awaited<ReturnType<typeof api.nodes>>;
+export function status(value: string) {
+  return (
+    (
+      {
+        running: '运行中',
+        waiting: '等待中',
+        pending: '未开始',
+        completed: '已完成',
+        paused: '已暂停',
+        pausing: '暂停中',
+        cancelling: '取消中',
+        cancelled: '已取消',
+        failed: '失败',
+        skipped: '已跳过',
+        blocked: '已阻塞',
+        expanded: '已展开',
+        superseded: '已替换',
+      } as Record<string, string>
+    )[value] ?? value
+  );
+}
+export const toText = (value: unknown) =>
+  typeof value === 'string' ? value : JSON.stringify(value, null, 2);

@@ -1,0 +1,200 @@
+import CopyButton from '../primitives/CopyButton';
+import { useState } from 'react';
+import { ReviewedFiles } from './ReviewedFiles';
+import type { Snapshot, Values } from '@weave/core/public';
+import { request, toText } from '../api/index';
+import type { targets } from './Specifications';
+import MarkdownText from '../primitives/MarkdownText';
+type Target = ReturnType<typeof targets>[number];
+export type Transfer = {
+  targets: Target[];
+  handoff: (target: Target, workspace: string, document: { id: string; version: number }) => void;
+};
+type Paper = {
+  kind: string;
+  id: string;
+  title: string;
+  version: number;
+  sections: { title: string; markdown: string }[];
+  acceptanceCriteria?: { id: string; text: string; requirementIds: string[] }[];
+};
+type Verification = {
+  branch: string;
+  sha: string;
+  review: {
+    passed: boolean;
+    candidate: string;
+    design: { version: number };
+    checks: { criterion: string; summary: string; passed: boolean; evidenceRefs: string[] }[];
+    issues: unknown[];
+  };
+  retained: string[];
+  summary: string;
+  repairs: number;
+};
+const state: Record<string, string> = {
+  written: '已写入',
+  failed: '写入失败',
+  copy: '已另存',
+  kept: '已保留',
+  queued: '等待写入',
+  writing: '写入中',
+  conflict: '文件已被修改',
+  stale: '已有更新版本',
+};
+export function Delivery({
+  v,
+  targets,
+  handoff,
+  online,
+  refresh,
+  inspect,
+  revision,
+}: {
+  revision: number;
+  inspect: (ref: string) => void;
+  v: Snapshot;
+  online: boolean;
+  refresh: () => void;
+} & Transfer) {
+  const [busy, wait] = useState(false),
+    [error, problem] = useState('');
+  async function act(id: string, expectedVersion: number, action: string) {
+    if (action === 'overwrite' && !confirm('覆盖这个文件中的本地修改？')) return;
+    wait(true);
+    problem('');
+    try {
+      await request('artifacts/' + id + '/retry', { expectedVersion, action });
+      refresh();
+    } catch (e) {
+      problem((e as Error).message);
+    } finally {
+      wait(false);
+    }
+  }
+  const papers = v.specifications as Paper[];
+  const d = v.delivery as Verification | undefined;
+  return (
+    <>
+      {d?.sha && d.review?.candidate === d.sha && d.review.passed && Array.isArray(d.review.checks) && (
+        <>
+          <ReviewedFiles key={d.sha} id={v.id} sha={d.sha} online={online} revision={revision} />
+          <article className="stack outcome">
+            <h2>独立审查通过</h2>
+            <p>
+              设计 v{String(d.review.design?.version)} · 返工 {Number(d.repairs)} 次
+            </p>
+            <code>{String(d.branch)}</code>
+            <div className="row">
+              <code>{String(d.sha)}</code>
+              <CopyButton label="复制提交" value={d.sha} />
+            </div>
+            <MarkdownText text={String(d.summary)} />
+            <h3>验收证据</h3>
+            {d.review.checks.map((c) => (
+              <details key={c.criterion}>
+                <summary>
+                  {String(c.criterion)} · {c.passed ? '通过' : '未通过'} · {String(c.summary)}
+                </summary>
+                {c.evidenceRefs.map((ref, i) => (
+                  <button key={ref} onClick={() => inspect(ref)}>
+                    查看证据 {i + 1}
+                  </button>
+                ))}
+              </details>
+            ))}
+            {!!d.review.issues?.length && <pre>{toText(d.review.issues)}</pre>}
+            {!!d.retained?.length && (
+              <>
+                <h3>保留的工作树</h3>
+                <pre>{toText(d.retained)}</pre>
+              </>
+            )}
+          </article>
+        </>
+      )}
+      {papers.map((p) => (
+        <article className="outcome stack" key={p.id}>
+          <small>
+            {p.kind === 'design' ? '已发布设计' : '已获准需求'} · v{String(p.version)}
+          </small>
+          <h3>{String(p.title)}</h3>
+          <details>
+            <summary>展开正文</summary>
+            {p.sections.map((s, i) => (
+              <section key={i}>
+                <h4>{String(s.title)}</h4>
+                <MarkdownText text={String(s.markdown)} />
+              </section>
+            ))}
+          </details>
+          {Array.isArray(p.acceptanceCriteria) &&
+            p.acceptanceCriteria.map((a) => (
+              <p key={a.id}>
+                <strong>{String(a.id)}</strong>　{String(a.text)}{' '}
+                <small>{a.requirementIds?.join(' · ')}</small>
+              </p>
+            ))}
+          {p.kind === 'design' && (
+            <div className="row">
+              {targets.map((t) => (
+                <button
+                  key={t.workflowId}
+                  disabled={!online}
+                  onClick={() => handoff(t, v.workspaceId, { id: p.id, version: p.version })}
+                >
+                  交接至{t.title}
+                </button>
+              ))}
+            </div>
+          )}
+        </article>
+      ))}
+      {v.handoff?.runId && (
+        <a className="notice" href={'#run/' + v.handoff.runId}>
+          打开自动交接的执行任务
+        </a>
+      )}
+      {v.handoff?.error && <p role="alert">自动交接失败 · {v.handoff.error}</p>}
+      {v.output?.text != null && <MarkdownText text={String(v.output.text)} />}
+      {!v.output && <p>{v.reason ?? '尚未产生正式交付，已发布的文件可单独核对。'}</p>}
+      {v.output && (
+        <details open={!papers.length && !d}>
+          <summary>完整运行结果</summary>
+          <pre>{toText(v.output)}</pre>
+        </details>
+      )}
+      {!!v.artifacts.length && <h3>导出文件</h3>}
+      {error && <p role="alert">{error}</p>}
+      {v.artifacts.map((row) => {
+        const item = row.value,
+          s = String(item.status);
+        return (
+          <div key={row.id} className="outcome stack">
+            <strong>
+              {state[s] ?? s} · v{String((item.source as Values).version)}
+            </strong>
+            <code>{String(item.copy ?? item.path)}</code>
+            {item.reason != null && <small>{String(item.reason)}</small>}
+            <div className="row">
+              {Object.entries({
+                ...(s !== 'stale' ? { retry: '重试导出' } : {}),
+                ...(s === 'conflict' ? { keep: '保留本地文件', overwrite: '确认覆盖' } : {}),
+                copy: '另存一份',
+              }).map(([action, label]) => (
+                <button
+                  key={action}
+                  disabled={!online || busy || ['queued', 'writing'].includes(s)}
+                  className={action === 'overwrite' ? 'danger' : ''}
+                  onClick={() => act(row.id, row.version, action)}
+                >
+                  {label}
+                </button>
+              ))}
+            </div>
+          </div>
+        );
+      })}
+    </>
+  );
+}

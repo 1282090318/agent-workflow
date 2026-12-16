@@ -1,0 +1,37 @@
+import type { PublicSpeaker, Trace, Values } from '@weave/core/public';
+
+export type Fragment = { requestId: string; text: string; publicSpeaker?: PublicSpeaker };
+export type Live = Record<string, Fragment>;
+export function appendFragment(old: Live, invocation: string, part: Fragment): Live {
+  const previous = old[invocation];
+  const text =
+    (previous && previous.requestId === part.requestId && !!previous.publicSpeaker === !!part.publicSpeaker
+      ? previous.text
+      : '') + part.text;
+  const recent = Object.entries(old)
+    .filter(([id]) => id !== invocation)
+    .slice(-15);
+  return { ...Object.fromEntries(recent), [invocation]: { ...part, text: text.slice(-4096) } };
+}
+
+export function discussionGroups(entries: Trace[]) {
+  const groups = new Map<string, { title: string; rows: Trace[] }>();
+  const current = new Map<string, string>();
+  for (const row of entries) {
+    const d = row.detail as Values;
+    const source = row.nodeInvocationId;
+    const discussion = source + '/' + String(d.discussion);
+    // Hosts can create multiple topics before selecting the first speaker.
+    const key =
+      d.topic != null
+        ? discussion + '/' + String(d.topic)
+        : (current.get(d.discussion ? discussion : source) ?? discussion);
+    const group = groups.get(key) ?? { title: '讨论与审查', rows: [] };
+    if (row.type === 'discussion.topic') group.title = String(d.text);
+    group.rows.push(row);
+    groups.set(key, group);
+    current.set(discussion, key);
+    current.set(source, key);
+  }
+  return [...groups.values()];
+}

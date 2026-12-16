@@ -1,62 +1,32 @@
-# 织序 WEAVE
+# 织序 Weave
 
-## 启动
+在本机连接工作流节点、运行 Agent、审批工具调用并查看交付。使用 Node.js 22.13 以上版本，推荐 Node.js 24。工作台和 API 只监听回环地址。
 
-需要 Node.js 22.13+（推荐24），首次启动需安装依赖和配置环境变量：
+## 本地使用
 
 ```sh
-# 全局安装 TypeScript 编译器
-npm install -g typescript
-npm install
-# 在 .env 填写 DEEPSEEK_API_KEY
+npm ci
 cp .env.example .env
-```
-
-启动开发服务器：
-
-```sh
 npm run dev
 ```
 
-生产构建与启动：
+已有 `.env` 可以直接编辑。打开终端给出的本机地址，选择工作区。首次使用可通过“自定义工作流”运行[空白图](docs/core-workflows.md#2-从空白图运行)，验证本地服务。默认的“完成项目”从需求分析交接到 Git 任务执行，“仅分析需求”在交付规格后结束。包含 Agent 的工作流需要在资源设置中配置模型和凭据，或在环境变量中提供默认连接密钥。
+
+Shell 直接在本机运行，默认逐次审批。运行免审批和工作区免审批的[生效范围](docs/backend/api.md#9-shell-授权)不同。请核对完整命令和路径。文件工具以绑定的工作区及授权目录为范围。数据库、诊断日志和工作树保留在本机。配置参考见[服务入口](apps/server/README.md)。
+
+执行模板基于已提交的 HEAD 创建独立工作树。交付后可从受审提交查看文件、差异或下载 ZIP。只有在你明确确认且满足[快进条件](docs/backend/api.md#11-应用到当前分支)时才更新当前分支。
+
+## 构建和验证
 
 ```sh
 npm run build
 npm start
 ```
 
-## 运行测试
+使用 `npm test` 执行离线测试，`npm run check` 检查类型和工作区依赖，`npm run verify-notes` 验证决策记录。浏览器测试需要执行 `npx playwright install chromium`。生产构建后运行 `npm run test:e2e`。
 
-```sh
-npm test
-```
+## 工程入口
 
-## 项目结构
+从[文档总览](docs/README.md)查找教程与接口，按[架构与包分工](docs/architecture.md#4-包分工与源码依赖)进入各包说明。[测试策略](docs/testing.md)列出跨模块验收场景。[贡献指南](CONTRIBUTING.md)说明本地开发与提交约定。
 
-```
-src/client/           前端（React）
-  ├─ main.tsx         浏览器入口
-  ├─ App.tsx / api.ts / style.css
-  └─ components/      PlanPanel、InputPanel、Editor、Graph、Inspector、SettingsPanel
-src/server/           后端（Node/Express）
-  ├─ index.ts / app.ts 启动与本地双工作流 HTTP 接口
-  ├─ runs/            运行服务、需求讨论、任务执行、工作区与存储
-  ├─ workflow/        图宿主、工具请求与 DeepSeek 客户端
-  └─ config.ts        环境变量与项目根解析
-src/shared/domain.ts  前后端共用模型
-tests/                测试
-docs/                 项目文档
-.agents/
-  ├─ notes/           项目 Agent 决策笔记
-  └─ skills/          项目 Agent 技能
-```
-
-## 贡献
-
-为本仓库贡献代码请参考 [CONTRIBUTING.md](CONTRIBUTING.md)
-
-## 鸣谢
-
-以下是本仓库引用的项目
-
-- [write-notes-like-deepseek](https://github.com/czm15053/write-notes-like-deepseek)
+[验收记录](tests/README.md)保留分阶段的测试范围和限制。[浏览器回归](tests/e2e/README.md)说明截图采集方法。[真实供应商测试](tests/live/README.md)需单独启用并产生费用。

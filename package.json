@@ -7,10 +7,13 @@
     "node": ">=22.13"
   },
   "scripts": {
-    "dev": "node --import tsx src/server/index.ts",
-    "build": "tsc --noEmit && vite build",
-    "start": "node --import tsx src/server/index.ts --production",
-    "test": "node --import tsx --test tests/*.test.ts"
+    "dev": "node --import tsx apps/server/src/index.ts",
+    "build": "npm run check && vite build",
+    "start": "node --import tsx apps/server/src/index.ts --production",
+    "test": "node --import tsx --test \"tests/**/*.test.ts\" \"packages/*/tests/*.test.ts\"",
+    "verify-notes": "tsx .agents/skills/write-notes-like-deepseek/scripts/verify-agent-note-tree.ts && tsx .agents/skills/write-notes-like-deepseek/scripts/verify-agent-note-format.ts && tsx .agents/skills/write-notes-like-deepseek/scripts/verify-archived-agent-notes.ts",
+    "check": "tsc --noEmit && node scripts/check-boundaries.mjs",
+    "test:e2e": "node tests/e2e/workbench.mjs && node --import tsx tests/e2e/business.ts"
   },
   "dependencies": {
     "@xyflow/react": "^12.10.0",
@@ -31,8 +34,14 @@
     "@types/react-dom": "^19.2.2",
     "@vitejs/plugin-react": "^5.1.0",
     "jsdom": "^26.1.0",
+    "playwright": "^1.65.0",
+    "prettier": "^3.10.1",
     "tsx": "^4.20.6",
     "typescript": "^5.9.3",
     "vite": "^7.2.2"
-  }
+  },
+  "workspaces": [
+    "packages/*",
+    "apps/*"
+  ]
 }

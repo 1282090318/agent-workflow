@@ -6,15 +6,15 @@ Status: rejected — 已由同名实施笔记吸收，不再并行实施。
 
 “需要非空文本”不能证明模型返回了非法 JSON 或发生了截断。源码能确认的是：`completeJson()` 只验证最终正文能否解析为对象，`Context.model()` 随后将宿主结果写入 `reply/<step>` 并记录节点完成；直到 `workflows.ts` 消费字段时，`str()` 等检查才可能失败。于是节点日志可能已显示完成，运行却在消费字段时失败；如果既有恢复入口再次走到该步骤，还可能读到同一份不合格回复。普通业务字段失败目前也不自动获得续跑资格：`Service.resume()` 对失败运行只开放特定网关失败及历史返工 Planner 恢复等既有路径。缺少具体失败运行的步骤与字段证据，不能判定线上是哪一个 Agent、字段或长度限制触发了故障。
 
-输出精简也不是从零开始。[已实施的 Agent 输出精简](../../implemented/bug-fix/2026-12-06-concise-agent-output.md)覆盖默认 scoped 分析与标记了阶段的执行调用，包括这些路径上动态编排的顾问和执行者。`Service.invoke()` 的 `scoped || stage` 条件使历史和自定义分析图仍只继承通用 JSON 格式要求，不继承 `conciseFinalReply`。议程已要求顾问的职责和提示词各写一句；执行 Planner 已要求 `prompt` 简短、`task` 写明边界与交付且不复述规格，但两处都没有明确约束新编排的角色指令不得要求冗长的最终回复。仅检查 Planner 自己的输出，不能证明子 Agent 的实际请求遵循同一规则。
+输出精简也不是从零开始。[已实施的 Agent 输出精简](../../archived/bug-fix/2026-12-06-concise-agent-output.md)覆盖默认 scoped 分析与标记了阶段的执行调用，包括这些路径上动态编排的顾问和执行者。`Service.invoke()` 的 `scoped || stage` 条件使历史和自定义分析图仍只继承通用 JSON 格式要求，不继承 `conciseFinalReply`。议程已要求顾问的职责和提示词各写一句；执行 Planner 已要求 `prompt` 简短、`task` 写明边界与交付且不复述规格，但两处都没有明确约束新编排的角色指令不得要求冗长的最终回复。仅检查 Planner 自己的输出，不能证明子 Agent 的实际请求遵循同一规则。
 
 当前默认 scoped 分析的单次输出上限为：普通步骤 768、议程/裁决/澄清 2,048、草案 6,144；输入上限是序列化消息的 64,000 个 UTF-16 代码单元，不是 token 数。执行的单次输出上限为：规划 16,384、执行/冲突解决 32,768、汇总 2,048、独立审查 24,576；阶段上限也作用于工具往返，DeepSeek 适配器取阶段值和已配置全局 `MODEL_MAX_TOKENS` 中较小的值。`finish_reason: length` 已会令请求失败，即使正文能解析为 JSON；目前在适配层归入通用 `invalid-response`，宿主失败快照也不能稳定保留这一具体分类。额度限制不等于精简指令，更不等于业务字段校验。
 
-需求澄清返回普通 `{question, items}` JSON、而非 `ask_user` 工具调用的具体故障已由[澄清回复兼容修复](../../implemented/bug-fix/2026-12-07-scoped-analysis-plain-clarification-reply.md)处理。其余通用字段契约校验、最终回复修复和恢复问题仍属于本提案范围。
+需求澄清返回普通 `{question, items}` JSON、而非 `ask_user` 工具调用的具体故障已由[澄清回复兼容修复](../../archived/bug-fix/2026-12-07-scoped-analysis-plain-clarification-reply.md)处理。其余通用字段契约校验、最终回复修复和恢复问题仍属于本提案范围。
 
 ## Proposal
 
-本提案接续此前的[模型输出契约恢复提案](../../implemented/bug-fix/2026-12-06-agent-output-reliability-and-concision.md)，字段契约、恢复和诊断议题已整合到该实施笔记中，不再并行实施。与此前提案相比，本次不新增执行输入预算、不改变现有输出/输入上限或思考模式、不改 HTTP API 和前端、不做数据库格式迁移。两条业务流由 `workflows.ts` 编排，`WorkflowHost` 在这里负责单次 Agent 调用及其工具往返；不依赖通用宿主的动态编排功能实现本修复。
+本提案接续此前的[模型输出契约恢复提案](../../archived/bug-fix/2026-12-06-agent-output-reliability-and-concision.md)，字段契约、恢复和诊断议题已整合到该实施笔记中，不再并行实施。与此前提案相比，本次不新增执行输入预算、不改变现有输出/输入上限或思考模式、不改 HTTP API 和前端、不做数据库格式迁移。两条业务流由 `workflows.ts` 编排，`WorkflowHost` 在这里负责单次 Agent 调用及其工具往返；不依赖通用宿主的动态编排功能实现本修复。
 
 ### 在业务步骤边界校验并提交回复
 
@@ -54,4 +54,4 @@ Status: rejected — 已由同名实施笔记吸收，不再并行实施。
 - 一次修复增加延迟和费用；持久化占用后恰逢进程退出时，可能牺牲一次本可完成的修复，换取不重复发送。不能宣称任意崩溃点都能自动续跑。
 - 更强的精简提示不能保证不截断；给工具调用预留的额度也不等于最终摘要应写多长。保留完整交付物优先于达到不经验证的长度目标。
 
-审计记录见[纯文本正文契约](../../implemented/bug-fix/2026-12-09-plain-text-agent-prose.md)。
+审计记录见[纯文本正文契约](../../archived/bug-fix/2026-12-09-plain-text-agent-prose.md)。

@@ -1,0 +1,523 @@
+import { randomUUID } from 'node:crypto';
+import {
+  validate,
+  source,
+  target,
+  checkValues,
+  shape,
+  evaluate,
+  endpoints,
+  type Predicate,
+  type Graph,
+  type Description,
+  type Node,
+  type Values,
+  type Edge,
+} from './graph';
+export * from './graph';
+
+export type NodeStatus =
+  | 'pending'
+  | 'running'
+  | 'waiting'
+  | 'expanded'
+  | 'paused'
+  | 'completed'
+  | 'failed'
+  | 'blocked'
+  | 'skipped'
+  | 'superseded'
+  | 'cancelled';
+export type Slot = {
+  id: string;
+  node: string;
+  status: NodeStatus;
+  revision: number;
+  round: number;
+  input?: Values;
+  output?: Values;
+  state: Values;
+  waits?: string[];
+  reason?: string;
+  child?: Frame;
+  past?: Frame[];
+  version?: number;
+  feedback?: Values;
+};
+export type Frame = {
+  id: string;
+  graph: Graph;
+  input: Values;
+  slots: Record<string, Slot>;
+  history: Slot[];
+  iteration: number;
+  draining?: string[];
+  status: 'running' | 'completed' | 'blocked' | 'superseded' | 'cancelled' | 'failed';
+  output?: Values;
+  reason?: string;
+  limit?: number;
+};
+export type Run = {
+  id: string;
+  revision: number;
+  root: Frame;
+  status:
+    | 'running'
+    | 'waiting'
+    | 'pausing'
+    | 'paused'
+    | 'cancelling'
+    | 'cancelled'
+    | 'completed'
+    | 'failed'
+    | 'blocked';
+  reason?: string;
+  feedbackLimit: number;
+};
+export type Outcome =
+  | { status: 'completed'; output: Values }
+  | { status: 'waiting'; waits: string[]; reason?: string }
+  | { status: 'paused' }
+  | { status: 'cancelled' }
+  | { status: 'failed' | 'blocked'; reason: string }
+  | { status: 'drain'; nodes: string[] }
+  | { status: 'expand'; graph: Graph; input: Values; version: number; limit?: number };
+export type Execution = {
+  run: Run;
+  frame: Frame;
+  slot: Slot;
+  node: Node;
+  input: Values;
+  signal: AbortSignal;
+  save: (event?: string) => void;
+  paused: () => boolean;
+};
+export type Handler = Description & { execute: (ctx: Execution) => Outcome | Promise<Outcome> };
+export type Registry = (node: Node) => Handler;
+export type Store = { save: (run: Run, event: string, slot?: Slot) => void };
+export function memoryStore() {
+  const snapshots = new Map<string, Run>();
+  return {
+    save(run: Run) {
+      snapshots.set(run.id, structuredClone(run));
+    },
+    load(id: string) {
+      return structuredClone(snapshots.get(id));
+    },
+  };
+}
+export const terminal = (status: string) =>
+  ['cancelled', 'completed', 'failed', 'blocked', 'superseded'].includes(status);
+export const slots = (f: Frame) => Object.values(f.slots);
+export function* frames(f: Frame): Generator<Frame> {
+  yield f;
+  for (const s of slots(f)) if (s.child) yield* frames(s.child);
+}
+function fresh(n: Node, round = 1): Slot {
+  return { id: randomUUID(), node: n.id, status: 'pending', state: {}, revision: 0, round };
+}
+function frame(graph: Graph, input: Values, limit?: number): Frame {
+  const def = structuredClone(graph);
+  return {
+    id: randomUUID(),
+    graph: def,
+    input: structuredClone(input),
+    slots: Object.fromEntries(def.nodes.map((n) => [n.id, fresh(n)])),
+    history: [],
+    status: 'running',
+    iteration: 0,
+    limit,
+  };
+}
+type Options = {
+  handlers: Registry;
+  store?: Store;
+  stopping?: () => boolean;
+  afterCommit?: (notify: () => void) => void;
+  concurrency?: number;
+  feedbackLimit?: number;
+  records?: Record<string, (v: unknown) => boolean>;
+  onEnd?: (run: Run) => Promise<void>;
+  onCheckpointFailure?: (cause: Error) => void;
+};
+function dependencies(f: Frame, s: Slot) {
+  if (s.input || s.feedback) return s.input ?? s.feedback;
+  const incoming = f.graph.edges.filter((e) => e.kind !== 'feedback' && target(e) === s.node);
+  const values: Values = {};
+  let enabled = false;
+  for (const edge of incoming) {
+    const parent = f.slots[source(edge)];
+    if (!['completed', 'skipped'].includes(parent.status)) return;
+    const skipped =
+      parent.status === 'skipped' || (edge.when !== undefined && parent.output?.result !== edge.when);
+    if (skipped) {
+      if (edge.kind === 'control' || edge.when !== undefined) return null;
+      continue;
+    }
+    enabled = true;
+    if (edge.kind === 'data' && Object.hasOwn(parent.output!, edge.from[1]))
+      values[edge.to[1]] = parent.output![edge.from[1]];
+  }
+  return !enabled && incoming.length ? null : structuredClone(values);
+}
+function feedback(f: Frame, edge: Extract<Edge, { kind: 'feedback' }>, out: Values) {
+  const reset = new Set([edge.to]);
+  for (const id of reset)
+    for (const e of f.graph.edges) if (e.kind !== 'feedback' && source(e) === id) reset.add(target(e));
+  for (const n of f.graph.nodes)
+    if (reset.has(n.id)) {
+      const old = f.slots[n.id];
+      if (old.status === 'running' || old.status === 'waiting' || old.status === 'expanded')
+        throw Error('UNSTABLE_FEEDBACK ' + n.id);
+      if (old.status !== 'pending') f.history.push(old);
+      f.slots[n.id] = fresh(n, old.round + 1);
+    }
+  f.slots[edge.to].feedback = Object.fromEntries(
+    Object.entries(edge.map).map(([to, key]) => [to, out[key]]),
+  );
+  f.iteration++;
+}
+export function createWorkflow(opts: Options) {
+  const { handlers, records = {}, concurrency = 8 } = opts;
+  if (!Number.isSafeInteger(concurrency) || concurrency < 1) throw Error('INVALID_CONCURRENCY');
+  const controllers = new Map<string, AbortController>();
+  const drains = new Map<string, Promise<Run>>();
+  const save = (run: Run, event: string, s?: Slot) => {
+    run.revision++;
+    if (s) s.revision++;
+    opts.store?.save(run, event, s);
+  };
+  function check(g: Graph, input: Values) {
+    validate(g, handlers, records);
+    const start = g.nodes.find((n) => n.type === 'start')!;
+    checkValues(shape(start, handlers).outputs, input, false, records);
+  }
+  function create(graph: Graph, input: Values, id: string = randomUUID()): Run {
+    check(graph, input);
+    return {
+      id,
+      root: frame(graph, input),
+      revision: 0,
+      status: 'running',
+      feedbackLimit: opts.feedbackLimit ?? 100,
+    };
+  }
+  function restore(run: Run) {
+    for (const f of frames(run.root)) {
+      check(f.graph, f.input);
+      for (const s of slots(f))
+        if (
+          s.status === 'running' ||
+          (s.status === 'paused' && run.status === 'running' && f.status === 'running')
+        )
+          s.status = 'pending';
+    }
+    return run;
+  }
+  function fail(run: Run, f: Frame, s: Slot, reason: string, blocked = false) {
+    f.status = s.status = blocked ? 'blocked' : 'failed';
+    f.reason = s.reason = reason;
+    if (!blocked || f === run.root) {
+      run.root.status = f.status;
+      run.root.reason = reason;
+    }
+  }
+  function publish(run: Run, f: Frame, n: Node, s: Slot, output: Values) {
+    if (n.type !== 'end') checkValues(shape(n, handlers).outputs, output, true, records);
+    s.output = structuredClone(output);
+    s.status = 'completed';
+    const back = f.graph.edges.find(
+      (e): e is Extract<Edge, { kind: 'feedback' }> =>
+        e.kind === 'feedback' && e.from === n.id && e.when === output.result,
+    );
+    if (back) {
+      if (f.iteration >= run.feedbackLimit) {
+        s.status = 'waiting';
+        s.reason = 'feedback_limit';
+        s.waits = [s.id];
+        return;
+      }
+      feedback(f, back, output);
+    }
+  }
+  function expand(run: Run, s: Slot, result: Extract<Outcome, { status: 'expand' }>) {
+    if (s.version != null && s.version >= result.version) throw Error('STALE_VERSION');
+    if (s.child?.status === 'running') throw Error('CHILD_STILL_RUNNING');
+    if (result.limit !== undefined && (!Number.isSafeInteger(result.limit) || result.limit <= 0))
+      throw Error('INVALID_CONCURRENCY');
+    check(result.graph, result.input);
+    if (s.child) {
+      s.child.status = 'superseded';
+      (s.past ??= []).push(s.child);
+    }
+    s.version = result.version;
+    s.child = frame(result.graph, result.input, result.limit);
+    s.status = 'expanded';
+  }
+  async function perform(
+    run: Run,
+    f: Frame,
+    n: Node,
+    s: Slot,
+    signal: AbortSignal,
+    checkpoint: typeof save,
+  ) {
+    const ctx: Execution = {
+      run,
+      frame: f,
+      slot: s,
+      node: n,
+      input: s.input!,
+      signal,
+      save: (e = 'node.checkpoint') => checkpoint(run, e, s),
+      paused: () =>
+        !!opts.stopping?.() ||
+        run.status === 'pausing' ||
+        run.status === 'paused' ||
+        f.status !== 'running',
+    };
+    try {
+      const result = await handlers(n).execute(ctx);
+      if (signal.aborted || run.status === 'cancelling') s.status = 'cancelled';
+      else if (result.status === 'completed') publish(run, f, n, s, result.output);
+      else if (result.status === 'waiting') {
+        if (!result.waits.length) throw Error('MISSING_WAIT_SOURCE');
+        s.status = 'waiting';
+        s.waits = result.waits;
+        s.reason = result.reason;
+      } else if (result.status === 'cancelled') control(run, 'cancel', checkpoint);
+      else if (result.status === 'paused') s.status = 'paused';
+      else if (result.status === 'drain') {
+        if (
+          s.child?.status !== 'blocked' ||
+          !result.nodes.length ||
+          result.nodes.some((id) => !s.child?.slots[id])
+        )
+          throw Error('INVALID_DRAIN');
+        s.child.draining = result.nodes;
+        s.child.status = 'running';
+        s.status = 'expanded';
+      } else if (result.status === 'expand') expand(run, s, result);
+      else fail(run, f, s, result.reason, result.status === 'blocked');
+    } catch (error) {
+      if (signal.aborted) s.status = 'cancelled';
+      else fail(run, f, s, (error as Error).message);
+    }
+    checkpoint(run, 'node.' + s.status, s);
+  }
+  async function drain(run: Run) {
+    const controller = new AbortController();
+    controllers.set(run.id, controller);
+    const active = new Map<string, Promise<void>>();
+    let fault: Error | undefined;
+    // Stop every branch of this drain before another checkpoint can publish the failed mutation.
+    function checkpoint(run: Run, event: string, slot?: Slot) {
+      if (fault) throw fault;
+      try {
+        save(run, event, slot);
+      } catch (cause) {
+        fault = cause instanceof Error ? cause : new Error('CHECKPOINT_FAILED', { cause });
+        controller.abort(fault);
+        opts.onCheckpointFailure?.(fault);
+        throw fault;
+      }
+    }
+    function schedule(f: Frame): boolean {
+      let changed = false;
+      if (f.status !== 'running') return false;
+      for (const n of f.graph.nodes) {
+        if (fault) throw fault;
+        if (run.status !== 'running' || run.root.status !== 'running' || f.status !== 'running') break;
+        const s = f.slots[n.id];
+        if (f.draining && !f.draining.includes(n.id)) continue;
+        try {
+          if (s.status === 'expanded' && s.child) {
+            changed = schedule(s.child) || changed;
+            if (s.child.status === 'running' || slots(s.child).some((c) => active.has(c.id))) continue;
+            if (n.type === 'subgraph') {
+              if (s.child.status === 'completed') publish(run, f, n, s, s.child.output!);
+              else fail(run, f, s, s.child.reason ?? 'CHILD_FAILED', s.child.status === 'blocked');
+              checkpoint(run, 'subgraph.' + s.status, s);
+              changed = true;
+              continue;
+            }
+            s.status = 'pending';
+          }
+          if (s.status !== 'pending' || active.has(s.id)) continue;
+          if (
+            active.size >= concurrency ||
+            (f.limit && slots(f).filter((x) => active.has(x.id)).length >= f.limit)
+          )
+            continue;
+          const input = dependencies(f, s);
+          if (input === undefined) continue;
+          changed = true;
+          if (input === null) {
+            s.status = 'skipped';
+            checkpoint(run, 'node.skipped', s);
+            continue;
+          }
+          checkValues(shape(n, handlers).inputs, input, false, records);
+          s.input = input;
+          delete s.waits;
+          delete s.reason;
+          switch (n.type) {
+            case 'start':
+              publish(run, f, n, s, f.input);
+              break;
+            case 'end':
+              publish(run, f, n, s, input);
+              break;
+            case 'condition':
+              publish(run, f, n, s, { ...input, result: evaluate(n.config.predicate as Predicate, input) });
+              break;
+            case 'subgraph':
+              expand(run, s, { status: 'expand', graph: n.config.graph as Graph, input, version: 1 });
+              break;
+            default: {
+              s.status = 'running';
+              checkpoint(run, 'node.claimed', s);
+              const work = perform(run, f, n, s, controller.signal, checkpoint)
+                .catch((e) => {
+                  fault ??= e;
+                  controller.abort(fault);
+                })
+                .finally(() => active.delete(s.id));
+              active.set(s.id, work);
+              continue;
+            }
+          }
+        } catch (e) {
+          if (fault) throw fault;
+          fail(run, f, s, (e as Error).message);
+          changed = true;
+        }
+        checkpoint(run, 'node.' + s.status, s);
+      }
+      if (f.status === 'running' && f.draining && f.draining.every((id) => terminal(f.slots[id].status))) {
+        delete f.draining;
+        f.status = 'blocked';
+        changed = true;
+      }
+      if (f.status === 'running' && slots(f).every((s) => ['completed', 'skipped'].includes(s.status))) {
+        const ends = f.graph.nodes.filter((n) => n.type === 'end' && f.slots[n.id].status === 'completed');
+        if (ends.length !== 1) {
+          f.status = 'failed';
+          f.reason = 'INVALID_ACTIVE_EXITS';
+          run.root.status = 'failed';
+          run.root.reason = f.reason;
+        } else {
+          f.output = f.slots[ends[0].id].output;
+          f.status = 'completed';
+        }
+        changed = true;
+      }
+      return changed;
+    }
+    try {
+      while (true) {
+        if (fault) throw fault;
+        while (
+          !opts.stopping?.() &&
+          run.status === 'running' &&
+          run.root.status === 'running' &&
+          schedule(run.root)
+        ) {}
+        if (!active.size) break;
+        await Promise.race(active.values());
+      }
+      if (opts.stopping?.() && run.status === 'running' && run.root.status === 'running') {
+        checkpoint(run, 'run.suspended');
+        return run;
+      }
+      if (run.status === 'cancelling') {
+        for (const f of frames(run.root)) {
+          if (f.status === 'running') f.status = 'cancelled';
+          for (const s of slots(f))
+            if (!terminal(s.status) && s.status !== 'skipped') s.status = 'cancelled';
+        }
+        run.status = 'cancelled';
+      } else if (run.root.status !== 'running') {
+        run.status = run.root.status === 'superseded' ? 'failed' : run.root.status;
+        run.reason = run.root.reason;
+      } else if (run.status === 'pausing') run.status = 'paused';
+      else if ([...frames(run.root)].some((f) => slots(f).some((s) => s.status === 'waiting')))
+        run.status = 'waiting';
+      else {
+        run.status = 'failed';
+        run.reason = 'NO_PROGRESS';
+      }
+      if (terminal(run.status)) await opts.onEnd?.(run);
+      checkpoint(run, 'run.' + run.status);
+      return run;
+    } catch (error) {
+      controller.abort(error);
+      await Promise.allSettled(active.values());
+      throw fault ?? error;
+    } finally {
+      controllers.delete(run.id);
+    }
+  }
+  function pump(run: Run): Promise<Run> {
+    const pending = drains.get(run.id);
+    if (pending) return pending;
+    if (terminal(run.status) || run.status === 'paused' || run.status === 'waiting')
+      return Promise.resolve(run);
+    const result = Promise.resolve()
+      .then(() => drain(run))
+      .finally(() => drains.delete(run.id));
+    drains.set(run.id, result);
+    return result;
+  }
+  function wake(run: Run, id: string) {
+    if (terminal(run.status) || run.status === 'cancelling') return false;
+    for (const f of frames(run.root))
+      if (f.status === 'running')
+        for (const s of slots(f)) {
+          if (
+            s.status !== 'waiting' ||
+            !s.waits?.includes(id) ||
+            (f.draining && !f.draining.includes(s.node))
+          )
+            continue;
+          if (s.reason === 'feedback_limit') run.feedbackLimit += opts.feedbackLimit ?? 100;
+          s.status = 'pending';
+          if (run.status === 'waiting') run.status = 'running';
+          save(run, 'node.ready', s);
+          return true;
+        }
+    return false;
+  }
+  function control(run: Run, action: 'pause' | 'resume' | 'cancel', persist: typeof save) {
+    if (terminal(run.status) || run.status === 'cancelling') throw Error('INVALID_STATE');
+    if (action === 'resume') {
+      if (run.status !== 'paused') throw Error('NOT_PAUSED');
+      for (const f of frames(run.root))
+        for (const s of slots(f)) if (s.status === 'paused') s.status = 'pending';
+      run.status = 'running';
+    } else if (action === 'pause') {
+      if (!['running', 'waiting'].includes(run.status)) throw Error('NOT_RUNNING');
+      run.status = 'pausing';
+    } else {
+      run.status = 'cancelling';
+      const controller = controllers.get(run.id);
+      if (opts.afterCommit) opts.afterCommit(() => controller?.abort());
+      else controller?.abort();
+    }
+    persist(run, 'run.' + run.status);
+  }
+  return {
+    create,
+    restore,
+    pump,
+    wake,
+    command(run: Run, action: 'pause' | 'resume' | 'cancel') {
+      control(run, action, save);
+    },
+    async start(graph: Graph, input: Values) {
+      const run = create(graph, input);
+      save(run, 'run.created');
+      return pump(run);
+    },
+  };
+}

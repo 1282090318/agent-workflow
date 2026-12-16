@@ -2,7 +2,7 @@
 
 Status: rejected — 浏览器目录句柄不能作为服务端工作区路径；目录授权和结构化持久化由本地后端持有。
 
-以下为历史提案，不是存储契约。[工作区目录选择](../../implemented/architecture/2026-12-02-workspace-directory-browser.md)仍要求显式选定目录，但浏览和校验发生在服务端。[后端设计](../../../../docs/backend-design.md) §3.1 定义 SQLite、规格及节点文件的边界；[可编辑节点文件](../../implemented/feature/2026-12-02-spec-to-materialized-workflow.md)通过显式回读和版本摘要保护已确认输入，不采用浏览器句柄或自动双向同步。
+以下为历史提案，不是存储契约。[工作区目录选择](../../archived/architecture/2026-12-02-workspace-directory-browser.md)仍要求显式选定目录，但浏览和校验发生在服务端。[后端设计](../../../../docs/backend-design.md) §3.1 定义 SQLite、规格及节点文件的边界；[可编辑节点文件](../../archived/feature/2026-12-02-spec-to-materialized-workflow.md)通过显式回读和版本摘要保护已确认输入，不采用浏览器句柄或自动双向同步。
 
 ## Problem
 

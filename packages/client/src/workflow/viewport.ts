@@ -1,0 +1,35 @@
+import { useState } from 'react';
+import type { Viewport } from '@xyflow/react';
+import type { Layout } from './graph';
+
+export type CanvasMemory = {
+  viewport?: Viewport;
+  positions?: Layout;
+  list?: boolean;
+  narrow?: boolean;
+  scroll?: number;
+};
+
+export function useCanvasMemory(frame?: string, layers?: Map<string, CanvasMemory>, layer = '') {
+  const key = 'weave.canvas.' + frame;
+  const [memory] = useState<CanvasMemory>(() => {
+    if (!frame) return layers?.get(layer) ?? {};
+    try {
+      return JSON.parse(sessionStorage.getItem(key) ?? '{}') ?? {};
+    } catch {
+      return {};
+    }
+  });
+  function remember(value: CanvasMemory) {
+    Object.assign(memory, value);
+    if (!frame) layers?.set(layer, memory);
+    else {
+      try {
+        sessionStorage.setItem(key, JSON.stringify(memory));
+      } catch {
+        /* Keep the active viewport usable when storage is unavailable. */
+      }
+    }
+  }
+  return { memory, remember };
+}

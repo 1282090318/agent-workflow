@@ -1,0 +1,38 @@
+# 织序重构验收记录
+
+2026-12-16 在 Linux x86_64、Node.js 24.24.0、npm 11.21.3、Git 2.53.0 和 Chromium 158.0.8127.18 上执行。范围按[验收路径](../docs/testing.md#2-六组验收场景)和[回归矩阵](../docs/testing.md#5-跨模块回归矩阵)整理。使用方法见[项目说明](../README.md)。
+
+## 复跑
+
+```sh
+npm ci
+npm run build
+npm test
+npm run verify-notes
+npx playwright install chromium
+WEAVE_SCREENSHOTS=/tmp/weave-screens npm run test:e2e
+```
+
+`npm run build` 包含类型、工作区依赖方向、私有包入口和 README 检查。浏览器已安装时可以省略安装命令。用例使用独立临时目录、SQLite 文件、Git 仓库和脚本化模型。生产入口测试将默认密钥置空。真实服务调用单独记在[供应商实测](live/README.md)。
+
+## 实际结果
+
+| 项目 | 结果 | 核对内容 |
+| --- | --- | --- |
+| 安装和生产构建 | 通过 | 干净安装、严格类型、依赖边界和 Vite 打包。npm 提示 whatwg-encoding 已弃用及 esbuild 安装脚本策略警告 |
+| 单元与集成 | 73 项通过，0 跳过 | [跨包](integration/)与各包测试。协议样本含 Chat Completions 和 Responses 的流式与非流式输入 |
+| 决策记录 | 通过 | 14 篇活动笔记、45 篇归档及其签封 |
+| 开发服务 | 通过 | 临时数据库、空密钥启动，内置浏览器打开首页、选择示例，检查未授权工作区时无法启动 |
+| 工作台和模板 | 通过 | [工作台](e2e/workbench.mjs)与[业务用例](e2e/business.ts)，独立需求分析、外部设计执行和自动交接均运行至交付 |
+| 真实 DeepSeek | 部分通过 | 工具流式调用、非流式回填通过。多轮需求分析在审查退回修订时达到本地用量上限，完整业务链未通过 |
+| 其他环境 | 未执行 | macOS、Windows、Node.js 22、真实 Responses 服务、真实模型执行 Git 任务、真实断电或磁盘耗尽 |
+
+## 关键故障与恢复
+
+- [图调度](../packages/workflow/tests/graph.test.ts)检查等待释放名额、反馈、子图共享额度和取消。单次保存故障会中断并等待并行分支，重开时只能看到上次成功保存的状态。
+- [运行服务](integration/service.test.ts)检查回答后丢通知、文件写入后中断、回执失败、重复命令、撤权和历史补证。[停服测试](integration/shutdown.test.ts)对照进程退出凭证、文件实际行数和模型请求次数。
+- [需求分析](integration/requirements.test.ts)在点名、发言、回填、审查和新修订调用创建后连续重启。检查同一主持人只产生两次调用，四次发言各记一轮，两个正式文件各登记一次。
+- [交付](integration/execution.test.ts)检查前置提交可见、用户工作区不变、手改任务文件不改变计划、旧审批失效、受审 SHA 与交付分支一致。分别在创建提交、移除工作树后丢弃确认记录并重启。[仓库测试](integration/git.test.ts)覆盖合并冲突与同名路径替换。
+- [导出](integration/documents.test.ts)以手工编辑、同名冲突、目录越界和过期版本核对实际文件。[事件测试](../packages/core/tests/events.test.ts)检查补读期间的新写入与慢连接。故障注入覆盖程序边界，未模拟物理存储损坏。
+
+浏览器回归的截图采集方式见[工作台端到端测试](e2e/README.md)。

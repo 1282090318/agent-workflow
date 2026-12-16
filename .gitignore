@@ -15,6 +15,7 @@ node_modules/
 
 # Local application data (SQLite database, WAL and shared memory)
 /data/
+/logs/
 
 # Logs and test coverage
 *.log

@@ -1,0 +1,207 @@
+---
+description: "组装本机应用服务，提供资源版本、运行命令、REST 接口和事件订阅。"
+kind: "package-reference"
+---
+
+# @weave/core
+
+## 概述
+
+本地应用的组合入口。`new Service(options)` 组装工作区、版本库、SQLite、运行调度、实例与工具。`createHttp(service)` 返回 Express 应用。服务启动后调用 `recover()`，关闭时等待 `close()`。公开类型从 `@weave/core/public` 仅作类型导入。参考[集成用例](../../tests/integration/service.test.ts)。
+
+## 目录
+
+- [使用本包](#使用本包)
+- [运行与恢复](#运行与恢复)
+- [本机 API](#本机-api)
+- [内置目录](#内置目录)
+- [规格和交付](#规格和交付)
+- [受审交付](#受审交付)
+- [自动交接与公开快照](#自动交接与公开快照)
+- [命令边界](#命令边界)
+- [命令失败](#命令失败)
+- [角色与授权](#角色与授权)
+- [正常关闭和意外中断](#正常关闭和意外中断)
+- [终态和历史子图补证](#终态和历史子图补证)
+
+## 使用本包
+
+```ts
+import { createHttp, Service } from '@weave/core';
+
+const service = new Service({ filename: ':memory:' });
+try {
+  service.recover();
+  createHttp(service);
+  console.log(service.db.runs()); // 新内存库的运行列表为空
+} finally {
+  await service.close();
+}
+```
+
+这个示例只创建内存服务和 HTTP 应用，不监听端口。完整的配置、模板装载和监听顺序见[服务入口](../../apps/server/src/index.ts)。在宿主中使用时，数据库和事件订阅由同一进程持有，浏览器离线不会暂停运行。
+
+## 运行与恢复
+
+`library.publish` 以版本 0 新建资源，服务生成 ID。`start({workflowId, workspaceId, version, inputs})` 固定可访问的目录、图、角色、工具和模型定义，先提交再调度。默认最多 4 个活跃运行、每根 8 个计算节点、全局 4 个模型请求。`idle()` 等待当前可执行工作收尾，等待用户的实例仍保留。
+
+`control` 对整次运行发出暂停、继续或取消。`answer` 使用交互自身修订号，草稿只保存，正式回答登记继续资格。运行快照和事件在同一事务提交，调度以数据库为准。启动检查未终结运行、已保存回答和原调用，校验工作区、模型及检查点格式。写入意图先于文件操作落盘。只有意图时通过实际内容摘要核对，未知状态保留资源占用。
+
+`Runtime` 绑定当前工作目录和实例，处理工具权限、模型请求并发、用户交互与退出通知。宿主可通过 `extensions.modules` 注册业务处理器，`records` 增加端口记录校验器。`options.client` 可注入离线模型。移除扩展后自定义图仍可运行。
+
+## 本机 API
+
+前缀 `/api/v1`。先访问 `GET /session` 获得 HttpOnly 会话 Cookie 和 CSRF 值。变更携带 `X-Weave-CSRF`、`Idempotency-Key` 和 JSON 正文。已有目标带 `expectedVersion`。同键重送需保持原载荷。版本冲突为 409。服务只允许本机来源，不应向公共网络代理。
+
+| 接口 | 约定 |
+| --- | --- |
+| `GET /node-types` | 返回节点种类、工具定义、模块表单、端口和条件运算符 |
+| `GET /directories` | 浏览本机目录。选择目录后另行绑定工作区 |
+| `GET /providers`、`/models`、`/workspaces`、`/agent-templates`、`/workflows` | 列当前目录，追加 ID 和可选 version 查指定版本 |
+| `POST /{集合}`、`DELETE /{集合}/:id` | 发布 `{value,id?,expectedVersion?}` 或写入删除标记 |
+| `PUT /providers/:id/credential`、`/workspaces/:id/grants` | 会话凭据和工作区授权，凭据不入库，不回传原值 |
+| `POST /workflows/validate` | 检查 `{graph}` 的嵌套结构、资源引用和端口 |
+| `POST /runs`、`GET /runs`、`GET /runs/:id` | 启动、查询历史和快照 |
+| `DELETE /runs/:id`、`POST /runs/:id/rerun` | 终态删除与失败重开，资格见快照 `actions` |
+| `PUT /runs/:id/shell-policy` | 运行级策略，参数和优先级见 [Shell 授权](../../docs/backend/api.md#9-shell-授权) |
+| `GET /workspaces/:id/git`、`POST /workspaces/:id/git` | 查看基线或确认初始化、首次提交，见[仓库接口](../../docs/backend/api.md#10-仓库和受审文件) |
+| `POST /runs/:id/pause`、`resume`、`cancel` | 返回已受理状态。最终结果以快照为准 |
+| `GET /runs/:id/graph`、`trace`、`events` | 展开图、调用分页和 SSE。trace 可带 node、after 和 limit |
+| `PUT /interactions/:id/draft`、`POST /interactions/:id/answer` | 普通问答用 answers，Shell 审批用 decision |
+| `GET /runs/:id/operations/:op`、`POST /runs/:id/operations/:op/reconcile` | 查效果和补证。不会重新执行原命令 |
+
+SSE 初次使用 `after`，重连优先 `Last-Event-ID`。持久事件有连续序号，`stream.delta`、`stream.gap`、`artifact.changed`、`workspace.policy` 和 `delivery.changed` 不更新游标。断线重连时要主动查询这些状态。游标越过持久事件高水位时收到 `snapshot.required`。慢连接的处理见[事件补读与背压](#事件补读与背压)。
+
+### 从启动到回答
+
+下图展示同一运行跨越两次浏览器连接的过程。图引擎通过宿主适配器保存进度。用户离开页面期间，服务仍可登记新的待办。
+
+```mermaid
+sequenceDiagram
+    participant U as 画布
+    participant C as 应用服务
+    participant W as 图引擎
+    participant D as 存储
+    U->>C: 提交模板版本、输入和资源绑定
+    C->>W: 校验并启动
+    W->>D: 保存运行和绑定版本
+    C-->>U: 返回运行标识
+    W->>D: 保存待回答问题和检查点
+    U->>C: 重新连接并查询运行
+    C->>D: 查询状态和未答问题
+    C-->>U: 返回当前快照
+    U->>C: 按交互标识提交回答
+    C->>W: 请求恢复对应分支
+```
+
+下面的工作流有一个名为 `task` 的文本输入。示例省略同源会话 Cookie。工作区、图版本和待办标识需替换为实际值。
+
+```http
+POST /api/v1/runs
+Idempotency-Key: start-17
+X-Weave-CSRF: <session-csrf>
+Content-Type: application/json
+
+{"workflowId":"custom-notes","version":4,"workspaceId":"ws-1","inputs":{"task":"核对标题规则"}}
+```
+
+使用返回的 `runId` 读取快照。假设待办 `i-42` 的 `revision` 为 3，问题 `q-1` 提供 `reject-empty` 选项。正式提交时使用新的命令键。
+
+```http
+POST /api/v1/interactions/i-42/answer
+Idempotency-Key: answer-42-1
+X-Weave-CSRF: <session-csrf>
+Content-Type: application/json
+
+{"expectedVersion":3,"answers":{"q-1":{"selected":["reject-empty"]}}}
+```
+
+同一回答重试时保持原键与载荷。另一个窗口以旧修订号提交不同回答时，重新读取当前待办。暂停时可以保存回答，解除暂停后才继续执行。其他命令的版本来源见[身份与版本](../../docs/backend/api.md#1-身份与版本)。
+
+### 事件补读与背压
+
+```mermaid
+sequenceDiagram
+    participant U as 浏览器
+    participant C as 本地服务
+    participant D as 运行存储
+    U->>C: 查询运行快照
+    C->>D: 同一读视图读取状态及事件高水位
+    C-->>U: 待答请求与 lastEventSeq 42
+    U->>C: 订阅序号 42 之后的事件
+    C-->>U: 补发 43，接续实时通知
+    U->>C: 提交回答，携带版本及幂等键
+    C->>D: 提交回答、恢复资格和事件
+    C-->>U: 44 interaction.answered
+```
+
+[事件发送器](src/events.ts)先登记订阅，再读取该运行的持久序号上限。每页最多补读 128 条，随后按顺序消费补读期间排队的通知。已发送的序号会被忽略，持久序号不连续时关闭连接。
+
+连接写入受阻或正在补读时，队列默认最多容纳 512 条通知，总字节上限为 2 MiB。超限时，持久事件导致断开，瞬时通知按调用记录缺口，恢复写入后发送 `stream.gap`。浏览器如何重建视图见[订阅和重连](../../docs/frontend/api-integration.md#3-运行断线与阅读位置)。
+
+## 内置目录
+
+`templates` 指向[模板目录](../../templates/)，服务首次载入时按文件名登记角色和按子目录名登记工作流。内置记录只读，可另存为自定义资源。安装不会覆盖已有版本。模块按调用提供额外工具，普通 Agent 无权选择其他角色的协作工具。
+
+## 规格和交付
+
+`POST /specs/import` 接收 `workspaceId`、`title`、`markdown` 和非空字符串数组 `criteria`，返回固定的 `{id,version}`。`GET /specs?workspaceId=…` 列出可交接设计，`GET /specs/:id?workspaceId=…&version=…` 返回指定快照。运行入口的规格端口接收版本引用，服务从已绑定的工作区读取正文。
+
+`GET /artifacts` 与运行快照展示独立的导出结果。`POST /artifacts/:id/retry` 接收 `expectedVersion` 和 `action`，支持 `retry`、`copy`、`keep` 和仅限冲突状态的 `overwrite`。重试无需模型请求。导出操作的响应只表示受理，可再次获取状态。
+
+## 受审交付
+
+下列相对路径均以 `/api/v1/runs/:id/delivery` 开头。只有已完成的根运行输出包含执行模块正式交付，且通过审查的候选 SHA、基线与仓库身份核验后，才能查看成果。文件读取使用 Git 对象，不依赖临时工作树或当前分支内容。
+
+| 方法与后缀 | 返回内容 |
+| --- | --- |
+| GET，无后缀 | `DeliveryRepository`，含基线、受审 SHA、变更路径、分支状态和快进限制 |
+| `GET /files` | `{sha, files}`，按路径列出类型、大小、可执行标记与对象 ID |
+| `GET /file?path=…` | 文件元数据、`sha` 与 `text` |
+| `GET /diff` | `{sha, base, patch}`，可用 `path` 限定路径 |
+| `GET /download` | 整个提交的 ZIP，指定 `path` 时返回单文件字节 |
+| `GET /preview?path=…` | 受限 HTML 响应，见[文件约束](../../docs/backend/api.md#10-仓库和受审文件) |
+| `POST /apply` | 确认并尝试快进，见[命令字段与错误](../../docs/backend/api.md#11-应用到当前分支) |
+
+[仓库路由](src/repository-http.ts)对文件、差异和下载直接返回提交中的内容。交付文件不会经过诊断日志脱敏，分享前需自行核对内容。验证用例见[执行和交付](../../tests/integration/execution.test.ts)。
+
+## 自动交接与公开快照
+
+启动参数可加 `handoff: {workflowId, version, output, input}`。源输出和目标输入必须同为必需的 DesignSpec，目标图其余输入必须可选。源运行完成时核对工作区内部版本，创建新运行并记录 `handoff.runId`。两者同事务提交，提交后才派发。引用失效等启动错误保留在 `handoff.error`，源结果可单独查阅。重试 Markdown 导出不触发交接。
+
+`Snapshot.specifications` 来自已完成出口的规格类型端口。`delivery` 还要求结果与执行模块的正式输出一致。`discussion` 只包含公开发言、裁决与审查结果。`GET /runs/:id/trace` 可同时用 `node` 筛选节点调用和 `invocation` 筛选单次角色调用。模型私有续传块从公开结果移除，持久记录和实时预览分别提供。
+
+## 命令边界
+
+| 操作 | 可以改变的状态 | 不能触发的动作 |
+| --- | --- | --- |
+| 业务问答 | 草稿或正式回答，正式提交后登记恢复资格 | 用草稿推进工作流 |
+| [Shell 审批](../tool-shell/README.md) | 当前命令的决定，可选本运行后续命令的授权 | 代答其他已排队命令、越过工作区禁止策略 |
+| [模型中断](../agent-node/README.md#模型中断) | 从完整步骤重发，可调整本次调用的输出预留 | 执行半截工具参数、重放已完成工具 |
+| 失败重开 | 以保留的输入和当前目录启动新运行 | 跳过未决清理或未核实效果 |
+| 计划修订 | 派生新草稿，再按版本确认 | 修改正式版本或批准 Shell |
+| 未知效果 | 活跃调用通过待办核对，终态与历史子图只补证据 | 自动重跑原命令 |
+| 导出冲突 | 对应导出记录可保留、另存或按版本确认覆盖 | 重跑 Agent、用过期版本覆盖标准路径 |
+| [仓库准备与交付](../../docs/backend/api.md#10-仓库和受审文件) | 经确认初始化、首次提交或快进到受审提交 | 自动暂存用户文件、改写分叉历史或推送 |
+
+节点等待子调用时只需显示进度。可执行命令以当前快照和交互修订号为准。资源删除、权限变化或计划被替换后，读取已有回执不会重新执行操作。
+
+## 命令失败
+
+回答、草稿、核对和控制命令在事务内登记内存回滚动作。回执写入失败时，恢复原运行版本、待办和节点状态，保留独立分支正在使用的对象。交接创建使用保存点，目标创建失败不会遗留调度通知或半份运行。事件补读和慢连接测试见[事件用例](tests/events.test.ts)。
+
+## 角色与授权
+
+`library.pinRoles` 为带版本的 Agent 节点补入对应历史定义，递归处理静态子图，已删除角色不能用于新运行。默认模块启用 `strictForms`，表单的 `resource: 'agent-templates'` 字段按目录验证。静态验证不占用模型请求，也不要求会话密钥。配置供应商和模型使用公开字段清单，凭据通过专用接口提供。排队模型请求在真正派发时读取当前凭据，原运行固定的地址或协议变化会中止调用。
+
+## 正常关闭和意外中断
+
+`close()` 停止派发，通知模型请求中断并清理所有活动和待答实例的 Shell。中断回复通过原调用转成交互，重新请求需用户选择。进程退出凭证和工具结果分开登记，恢复可按同一 `process_id` 和已确认的退出记录结算。后台仅有启动成功记录且没有可靠退出凭证时，恢复报告 `BACKGROUND_EXIT_UNKNOWN` 并保留未决操作。服务不按旧 PID 接管或重跑进程。参见[关服测试](../../tests/integration/shutdown.test.ts)。
+
+调度写入失败后，服务阻止该内存实例继续保存并关闭其进程。重启先恢复未决文件路径的锁，再恢复导出和调度。日志中的 `scheduler.error` 指示需要检查存储与最后一次有效快照。
+
+## 终态和历史子图补证
+
+操作的 `canReconcile` 为真时可提交 `{expectedVersion, remark?}`，版本取自操作，说明最多 4096 个字符。Git 核验在事务外只读执行，工作树内的文件须先验证创建登记与当前树身份。命令提交时再比较工作区和操作版本。无法核实时，有说明就追加到 `remarks` 并保留未知状态，空说明返回 `INSUFFICIENT_EVIDENCE`。补证不会唤醒运行，只有核实的文件结果才会在事务成功后释放路径锁。
+
+轨迹可通过 `evidence` 精确筛选包含指定证据引用的请求。每个模型请求记录实例、模型和调用标识。工具条目同时保留 `result` 与实际回填的 `modelContent`。独立工具节点的报告也覆盖反馈历史和已替换的子图。

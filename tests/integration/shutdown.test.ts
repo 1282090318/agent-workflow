@@ -1,0 +1,235 @@
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { existsSync, readFileSync } from 'node:fs';
+import { join } from 'node:path';
+import { Service, defaultGrants } from '@weave/core';
+import type { Graph } from '@weave/core/public';
+import { answer, call } from '../fixtures/model';
+import { environment, reply } from '../fixtures/business';
+const graph: Graph = {
+  nodes: [
+    { id: 'in', type: 'start', config: { outputs: { task: 'String' } } },
+    {
+      id: 'a',
+      type: 'agent',
+      config: { definition: { name: '本机验证', systemPrompt: '测试', tools: ['shell', 'ask_user'] } },
+    },
+    { id: 'out', type: 'end', config: { inputs: { text: 'String' } } },
+  ],
+  edges: [
+    { kind: 'data', from: ['in', 'task'], to: ['a', 'task'] },
+    { kind: 'data', from: ['a', 'text'], to: ['out', 'text'] },
+  ],
+};
+function start(s: Service, id: string) {
+  const w = s.library.current('workspaces', id);
+  s.library.publish(
+    'workspaces',
+    { ...w.value, grants: { ...defaultGrants, shell: 'allow' } },
+    id,
+    w.version,
+  );
+  const f = s.library.publish('workflows', { name: '验证', graph });
+  return s.start({ workspaceId: id, workflowId: f.id, inputs: { task: '验证' } }).runId;
+}
+test('正常关闭清理待答实例的后台进程，退出通知在恢复后只投递一次', async (t) => {
+  const { s, workspaceId, create, requests } = environment(t, [
+    answer(
+      '',
+      call('shell', {
+        command: process.platform === 'win32' ? 'Start-Sleep 60' : 'sleep 60',
+        background: true,
+      }),
+      call('ask_user', { questions: [{ type: 'text', question: '继续？' }] }),
+    ),
+    answer('好'),
+  ]);
+  const id = start(s, workspaceId);
+  await s.idle();
+  const v = s.snapshot(id);
+  assert.equal(v.status, 'waiting', v.reason);
+  assert.equal(v.operations[0].status, 'unknown');
+  await s.close();
+  const next = create();
+  t.after(() => next.close());
+  next.recover();
+  const restored = next.snapshot(id);
+  assert.equal(restored.operations[0].exit?.confirmed, true);
+  assert.equal(restored.operations[0].status, 'confirmed');
+  reply(next, restored.interactions[0], '好');
+  await next.idle();
+  assert.equal(next.snapshot(id).status, 'completed');
+  assert.equal(requests.length, 2);
+  assert.equal(Object.values(next.load(id).agents)[0].injections.length, 1);
+});
+test('丢失前台工具结果时只使用同一进程的退出凭证，不重跑命令', async (t) => {
+  const { s, workspaceId, dir, create } = environment(t, [
+    answer('', call('shell', { command: 'echo test >> count.txt' })),
+    answer('好'),
+  ]);
+  const save = s.db.save.bind(s.db);
+  let cut = false;
+  s.db.save = (w) => {
+    if (cut) throw Error('POWER_LOSS');
+    const result = save(w);
+    if (w.type === 'agent.injection' && JSON.stringify(w.snapshot).includes('"confirmed":true')) cut = true;
+    return result;
+  };
+  const id = start(s, workspaceId);
+  await s.idle();
+  assert.ok(cut);
+  await s.close();
+  const next = create();
+  t.after(() => next.close());
+  next.recover();
+  await next.idle();
+  const v = next.snapshot(id);
+  assert.equal(v.status, 'completed', v.reason);
+  assert.equal(v.operations[0].status, 'confirmed');
+  assert.equal(readFileSync(join(dir, 'count.txt'), 'utf8').match(/test/g)?.length, 1);
+});
+test('服务关闭中断模型后等待明确重发，恢复不自动消耗额外请求', async (t) => {
+  let signal!: () => void;
+  const began = new Promise<void>((r) => (signal = r));
+  const { s, workspaceId, create, requests } = environment(t, [
+    (req) =>
+      new Promise((resolve) => {
+        signal();
+        req.signal!.addEventListener(
+          'abort',
+          () => resolve({ status: 'cancelled', code: 'CANCELLED', text: '部分', blocks: [] }),
+          { once: true },
+        );
+      }),
+    answer('重发完成'),
+  ]);
+  const id = start(s, workspaceId);
+  await began;
+  await s.close();
+  const next = create();
+  t.after(() => next.close());
+  next.recover();
+  await next.idle();
+  const v = next.snapshot(id);
+  assert.equal(v.status, 'waiting', v.reason);
+  assert.equal(v.interactions[0].kind, 'model_interrupted');
+  assert.equal(requests.length, 1);
+  reply(next, v.interactions[0], '重新请求');
+  await next.idle();
+  assert.equal(next.snapshot(id).status, 'completed');
+  assert.equal(requests.length, 2);
+});
+
+test('异常退出时只有后台启动记录，转入未知状态并禁止重跑及删除', async (t) => {
+  const { s, workspaceId, create, requests } = environment(t, [
+    answer(
+      '',
+      call('shell', {
+        command: process.platform === 'win32' ? 'Start-Sleep 60' : 'sleep 60',
+        background: true,
+      }),
+      call('ask_user', { questions: [{ type: 'text', question: '继续？' }] }),
+    ),
+  ]);
+  const id = start(s, workspaceId);
+  await s.idle();
+  const before = s.load(id);
+  await s.close();
+  // Restore a copy of the last checkpoint before the exit notification, after cleaning up the real process.
+  const next = create();
+  t.after(() => next.close());
+  const entry = next.db.load(id)!;
+  const snapshot = { ...before, version: entry.version + 1, seq: entry.seq + 1 };
+  next.db.save({
+    id,
+    expectedVersion: entry.version,
+    status: 'waiting',
+    summary: { id, status: 'waiting' },
+    snapshot,
+    ready: [],
+    type: 'test.crash',
+  });
+  next.recover();
+  await next.idle();
+  const v = next.snapshot(id);
+  assert.equal(v.reason, 'BACKGROUND_EXIT_UNKNOWN');
+  assert.equal(v.operations[0].status, 'unknown');
+  assert.equal(v.actions.length, 0);
+  assert.equal(requests.length, 1);
+  assert.throws(() => next.remove(id, v.version));
+});
+
+test('Shell 待办重启恢复，仅一次消费，运行免审批可撤销且工作区禁止优先', async (t) => {
+  const { s, workspaceId, dir, create } = environment(t, [
+    answer('', call('shell', { command: 'echo before >> count.txt' })),
+    answer('', call('shell', { command: 'echo automatic >> count.txt' })),
+    answer('', call('ask_user', { questions: [{ type: 'text', question: '继续执行？' }] })),
+    answer('', call('shell', { command: 'echo rejected >> count.txt' })),
+    answer('', call('shell', { command: 'echo denied >> count.txt' })),
+  ]);
+  const flow = s.library.publish('workflows', { name: '验证 Shell 审批策略', graph });
+  const id = s.start({ workspaceId, workflowId: flow.id, inputs: { task: '验证' } }).runId;
+  await s.idle();
+  const first = s.snapshot(id).interactions[0];
+  assert.equal(first.kind, 'shell_approval');
+  assert.match(JSON.stringify(first.details), /before >> count/);
+  await s.close();
+
+  const next = create();
+  t.after(() => next.close());
+  next.recover();
+  assert.equal(next.snapshot(id).interactions[0].id, first.id);
+  next.answer(first.id, first.revision, {}, false, 'approve_run');
+  assert.throws(() => next.answer(first.id, first.revision, {}, false, 'approve_run'), /INTERACTION_CONFLICT/);
+  await next.idle();
+  const waiting = next.snapshot(id);
+  assert.equal(waiting.shell?.effective, 'allow');
+  assert.match(readFileSync(join(dir, 'count.txt'), 'utf8'), /^before\s+automatic\s+$/);
+  next.setShellPolicy(id, waiting.version, 'ask');
+  reply(next, waiting.interactions.find((item) => item.kind === 'business')!, '继续');
+  await next.idle();
+  const second = next.snapshot(id).interactions.find((item) => item.status === 'Pending')!;
+  assert.equal(second.kind, 'shell_approval');
+  const workspace = next.library.current('workspaces', workspaceId);
+  next.library.publish('workspaces', { ...workspace.value, grants: { ...workspace.value.grants, shell: 'deny' } }, workspaceId, workspace.version);
+  assert.throws(() => next.answer(second.id, second.revision, {}, false, 'approve'), /SHELL_FORBIDDEN/);
+  next.answer(second.id, second.revision, {}, false, 'reject');
+  await next.idle();
+  assert.match(readFileSync(join(dir, 'count.txt'), 'utf8'), /^before\s+automatic\s+$/);
+  assert.equal(next.snapshot(id).shell?.effective, 'deny');
+});
+
+test('并行节点的 Shell 待办独立授权，切换运行免审批不处理已排队的命令', async (t) => {
+  const { s, workspaceId, dir } = environment(t, [
+    answer('', call('shell', { command: 'echo first > first.txt' })),
+    answer('', call('shell', { command: 'echo second > second.txt' })),
+    answer('第一条处理完毕'),
+    answer('第二条处理完毕'),
+  ]);
+  t.after(() => s.close());
+  const parallel = structuredClone(graph);
+  parallel.nodes.push({ ...parallel.nodes[1], id: 'b' });
+  parallel.nodes[2].config.inputs = { text: 'String', other: 'String' };
+  parallel.edges.push(
+    { kind: 'data', from: ['in', 'task'], to: ['b', 'task'] },
+    { kind: 'data', from: ['b', 'text'], to: ['out', 'other'] },
+  );
+  const flow = s.library.publish('workflows', { name: '并行 Shell 审批', graph: parallel });
+  const id = s.start({ workspaceId, workflowId: flow.id, inputs: { task: '验证' } }).runId;
+  await s.idle();
+  const queued = s.snapshot(id).interactions.filter((item) => item.status === 'Pending');
+  assert.equal(queued.length, 2);
+  const first = queued.find((item) => JSON.stringify(item.details).includes('first.txt'))!;
+  const second = queued.find((item) => JSON.stringify(item.details).includes('second.txt'))!;
+  assert.equal(first.kind, 'shell_approval');
+  assert.equal(second.kind, 'shell_approval');
+  s.answer(first.id, first.revision, {}, false, 'approve_run');
+  await s.idle();
+  assert.equal(s.snapshot(id).interactions.find((item) => item.id === second.id)?.status, 'Pending');
+  assert.equal(readFileSync(join(dir, 'first.txt'), 'utf8').trim(), 'first');
+  assert.equal(existsSync(join(dir, 'second.txt')), false);
+  s.answer(second.id, second.revision, {}, false, 'reject');
+  await s.idle();
+  assert.equal(s.snapshot(id).status, 'completed');
+  assert.equal(existsSync(join(dir, 'second.txt')), false);
+});

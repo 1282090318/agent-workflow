@@ -1,19 +1,39 @@
 # 设计文档总览
 
-本目录说明统一任务工作区的用户流程、本地后端的两条业务工作流及其运行宿主，不记录历史实现。用户流程见[项目核心工作流](core-workflows.md)，后端模块与业务规则见[后端设计](backend/backend-design.md)，HTTP 接口和 TypeScript 宿主契约见[后端 API 参考](backend/api.md)；文档维护遵循[文档规范](AGENTS.md)。
+本目录说明本机工作台、运行服务和可复用包的行为。安装与启动见[项目入口](../README.md)，架构取舍见[决策笔记](../.agents/notes/implemented/architecture/)，文档维护遵守[文档规范](AGENTS.md)。
 
-## 1. 文档入口
+## 1. 阅读入口
 
-| 要解决的问题 | 参考文档 |
-|---|---|
-| 从一句需求还是从已有规格开始？了解两条工作流如何交接、何时需要用户裁决，以及什么算交付 | [项目核心工作流](core-workflows.md) |
-| 从界面操作追踪前端请求、运行快照、执行画布与图版本，并定位常见接入问题；不重复完整 HTTP 契约 | [前端 API 接入与排障](frontend/api-integration.md) |
-| 查询 Bootstrap Icons 的选用、按钮标注与字体加载；不涉及执行图布局 | [前端图标规范](frontend/icons.md) |
-| 理解后端模块职责、执行基线准备、持久化与权限边界 | [后端设计](backend/backend-design.md) |
-| 查询 HTTP 请求与响应、状态码、错误约定和 TypeScript 宿主契约 | [后端 API 参考](backend/api.md) |
-| 查询 Agent 预设的维护入口、各角色的提示词来源、图版本覆盖和消息组装；不含完整提示词或授权规则 | [Agent 提示词来源](backend/agent-prompt-sources.md) |
-| 查询 DeepSeek API 的配置、请求格式、流式响应与错误处理 | [DeepSeek API 接入参考](backend/deepseek-api.md) |
+从[架构与包分工](architecture.md)了解运行时调用、节点选择、两套模板交接和源码依赖。每个包的 README 维护公开用法、示例和限制，跨包接口按下表查询。
 
-## 2. 前端接入边界
+[测试策略](testing.md)列出模型协议、恢复、故障注入和跨模块验收场景。各次实测的环境、结果与缺口保留在[测试记录](../tests/README.md)。
 
-[前端入口](../src/client/app/main.tsx)提供统一任务工作区。页面如何调用本地 `/api`、刷新状态和渲染执行图，见[前端 API 接入与排障](frontend/api-integration.md)；任务阶段与交接见[项目核心工作流](core-workflows.md)，完整接口契约见[后端 API 参考](backend/api.md)。
+## 2. 使用教程
+
+| 目标 | 入口和边界 |
+| --- | --- |
+| 通过本机目录建立任务并运行图 | [核心工作流](core-workflows.md)负责用户操作，故障定位见[前端接入](frontend/api-integration.md) |
+| 采集桌面与窄屏视觉样本 | [浏览器回归](../tests/e2e/README.md)说明浏览器条件与交互测试边界 |
+
+## 3. 接口和架构参考
+
+| 主题 | 主要文档 | 包级接口与示例 |
+| --- | --- | --- |
+| 工作台、图标和布局 | [工作台布局与交互](frontend/workbench.md) · [图标规范](frontend/icons.md) | [Web 入口](../apps/web/README.md) · [Client](../packages/client/README.md) |
+| 进程和工作区 | [后端设计](backend/backend-design.md) | [Server](../apps/server/README.md) |
+| 本机 REST、SSE 和运行快照 | [接口参考](backend/api.md) · [前端同步](frontend/api-integration.md) | [Core](../packages/core/README.md) |
+| 节点、端口、依赖、暂停和恢复 | [图引擎](../packages/workflow/README.md) | [可执行样例](../packages/workflow/tests/graph.test.ts) |
+| 实例所有权和任务输入 | [角色来源](backend/agent-prompt-sources.md) | [Agent](../packages/agent-node/README.md) |
+| 模型协议和连接 | [模型配置](backend/deepseek-api.md) | [模型客户端](../packages/llm-api/README.md) |
+| 估算、压缩、程序注入 | [实例上下文](../packages/context/README.md) | [预算和切分测试](../packages/context/tests/context.test.ts) |
+| 审批、提问、文件、命令和角色 | [通用工具执行器](../packages/tool/README.md) | [文件](../packages/tool-file/README.md) · [Shell](../packages/tool-shell/README.md) · [业务提问](../packages/tool-ask-user/README.md) · [角色管理](../packages/tool-agent-manage/README.md) |
+| 落盘和可观测性 | [SQLite 存储](../packages/dao/README.md) | [日志与脱敏](../packages/log/README.md) |
+
+## 4. 内置工作流
+
+[业务模块目录](../packages/workflow-modules/README.md#模块目录)列出公开端口和运行时状态。下表按任务顺序指向各模块维护的专题。
+
+| 工作流 | 业务规则 | 输出与交付 |
+| --- | --- | --- |
+| [需求分析](../templates/workflows/requirement-analysis/workflow.json) | [主持式讨论](../packages/workflow-modules/docs/multi-agent-debate.md) · [审查与退回](../packages/workflow-modules/docs/requirement-analysis.md) | [规格版本与 Markdown](../packages/workflow-modules/docs/spec.md) |
+| [任务执行](../templates/workflows/task-execution/workflow.json) | [任务计划](../packages/workflow-modules/docs/task-planning.md) · [工作树与独立审查](../packages/workflow-modules/docs/task-execution.md) | [受审文件](backend/api.md#10-仓库和受审文件) · [应用到当前分支](backend/api.md#11-应用到当前分支) |
