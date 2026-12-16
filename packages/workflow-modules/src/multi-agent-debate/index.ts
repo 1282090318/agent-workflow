@@ -275,6 +275,11 @@ export async function discuss(
       const child = await rt.agent(ctx, {
         key: 'speaker-' + id,
         reuse: p.agent,
+        // Tool-enabled roles may produce private intermediate steps. Publish only their final speech.
+        publicSpeaker:
+          p.definition.tools?.length || p.definition.optionalTools?.length
+            ? undefined
+            : { discussion: d.id, topic },
         definition: p.definition,
         task,
       });

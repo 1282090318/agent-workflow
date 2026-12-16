@@ -27,6 +27,7 @@ export interface ModuleRuntime {
       definition: AgentDefinition;
       cwd?: string;
       reuse?: string;
+      publicSpeaker?: { discussion: string; topic: string };
       extra?: (agent: Instance, inv: Invocation) => Tool[];
       settle?: (wait: Wait) => Finished | undefined;
       blocked?: () => string | undefined;

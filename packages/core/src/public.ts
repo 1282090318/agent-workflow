@@ -112,7 +112,7 @@ export type Snapshot = Summary & {
     cachedInput: number;
     incomplete: boolean;
     cacheUnknown: boolean;
-    context?: { value: number; input: number; occupancy: number };
+    context?: { value: number; window: number; input: number; occupancy: number };
   };
   handoff?: Handoff & { runId?: string; error?: string };
   discussion: Trace[];
@@ -163,4 +163,11 @@ export type DeliveryRepository = {
   merged: boolean;
   applyError?: string;
   changes: { status: string; path: string }[];
+};
+
+export type PublicSpeaker = {
+  role: string;
+  nodeInvocationId: string;
+  discussion: string;
+  topic: string;
 };

@@ -182,6 +182,7 @@ type AgentOptions = {
   settle?: (wait: Wait) => Finished | undefined;
   blocked?: () => string | undefined;
   reuse?: string;
+  publicSpeaker?: { discussion: string; topic: string };
 };
 export class Runtime {
   private shells = new Map<string, ReturnType<typeof createShellTools>>();
@@ -586,6 +587,13 @@ export class Runtime {
           ? 'deny'
           : policy(call);
       const streams = new Map<string, ReturnType<Runtime['redact']['stream']>>();
+      const publish = (requestId: string, type: string, text: string) => {
+        const speaker = o.publicSpeaker && type === 'text' &&
+          inv.requests.some((s) => s.requestId === requestId && s.kind === 'business')
+          ? { ...o.publicSpeaker, role: agent.definition.name, nodeInvocationId: ctx.slot.id }
+          : undefined;
+        host.emit?.({ requestId, type, text, ...(speaker && { publicSpeaker: speaker }) });
+      };
       const progress = (step: Step, type: string, text: string) => {
         const key = step.requestId + '/' + type;
         let stream = streams.get(key);
@@ -594,7 +602,7 @@ export class Runtime {
           streams.set(key, stream);
         }
         const value = stream.write(text);
-        if (value) host.emit?.({ requestId: step.requestId, type, text: value });
+        if (value) publish(step.requestId, type, value);
       };
       const advanceOnce = () =>
         advance(agent, inv.id, {
@@ -635,7 +643,7 @@ export class Runtime {
         const text = s.end();
         if (text) {
           const [requestId, type] = key.split('/');
-          host.emit?.({ requestId, type, text });
+          publish(requestId, type, text);
         }
       }
     }
