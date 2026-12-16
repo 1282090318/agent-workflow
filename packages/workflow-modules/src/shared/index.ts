@@ -1,0 +1,42 @@
+import type { AgentDefinition, Instance, Invocation } from '@weave/agent-node';
+import type { Finished, Prompt, Wait, Tool } from '@weave/tool';
+import type { Execution, Outcome, Slot } from '@weave/workflow';
+export type Partner = { agent: Instance; inv: Invocation; outcome: Outcome };
+export interface ModuleRuntime {
+  role(template: string): AgentDefinition;
+  agent(
+    ctx: Execution,
+    o: {
+      key: string;
+      task: string;
+      definition: AgentDefinition;
+      cwd?: string;
+      reuse?: string;
+      extra?: (agent: Instance, inv: Invocation) => Tool[];
+      settle?: (wait: Wait) => Finished | undefined;
+      blocked?: () => string | undefined;
+    },
+  ): Promise<Partner>;
+  createRole(slot: Slot, definition: AgentDefinition): string;
+  releaseRole(id: string, scope: string): Promise<void>;
+  log(slot: Slot, type: string, detail: unknown): void;
+  result(slot: Slot, id: string, prompt: Prompt): string[][] | undefined;
+}
+export const nonempty = { type: 'string', pattern: '\\S' };
+export const strings = { type: 'array', items: nonempty, uniqueItems: true };
+export const missing: Outcome = { status: 'failed', reason: 'MISSING_REQUIRED_OUTPUT' };
+export const waiting = (id: string, reason: string): Outcome => ({
+  status: 'waiting',
+  waits: [id],
+  reason,
+});
+export function count(value: unknown, fallback: number) {
+  if (value === undefined) return fallback;
+  if (typeof value !== 'number' || !Number.isSafeInteger(value) || value < 1) throw Error('INVALID_LIMIT');
+  return value;
+}
+export function readonlyRole(role: AgentDefinition, ask = true) {
+  const allowed = ['read_file', 'glob', 'grep', ...(ask ? ['ask_user'] : [])];
+  return { ...role, tools: (role.tools ?? []).filter((x) => allowed.includes(x)), optionalTools: [] };
+}
+export * from './spec';

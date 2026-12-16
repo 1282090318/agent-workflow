@@ -1,0 +1,183 @@
+import { randomUUID } from 'node:crypto';
+import { choose } from '@weave/tool';
+import type { Handler, Outcome, Values } from '@weave/workflow';
+import {
+  discuss,
+  discussionForm,
+  validateDebate,
+  type Decision,
+  type Discussion,
+} from '../multi-agent-debate';
+import {
+  count,
+  missing,
+  readonlyRole,
+  draft,
+  specTools,
+  checkSpec,
+  waiting,
+  type RequirementSpec,
+  type DesignSpec,
+  type Draft,
+  type ModuleRuntime,
+} from '../shared';
+type Review = { candidate: RequirementSpec; report: Discussion; resolution?: string };
+type Analysis = {
+  id: string;
+  host?: string;
+  attempt: number;
+  draft: Draft;
+  round: number;
+  reviews: Review[];
+  decisions: Decision[];
+  candidate?: RequirementSpec;
+  approved?: RequirementSpec;
+};
+const host = (c: Values) => String(c.host ?? 'analyst');
+const reviewer = (c: Values) => String(c.reviewer ?? 'requirements-reviewer');
+export function requirements(rt?: ModuleRuntime): Handler {
+  return {
+    version: 1,
+    title: '需求讨论与独立审查',
+    ports: () => ({ inputs: { brief: 'String' }, outputs: { requirement: 'RequirementSpec' } }),
+    form: {
+      host: { type: 'string', title: '需求主持人', default: 'analyst' },
+      reviewer: { type: 'string', title: '审查主持人', default: 'requirements-reviewer' },
+      returns: { type: 'integer', title: '询问用户前的退回次数', default: 3 },
+      ...discussionForm,
+    },
+    validate(c) {
+      validateDebate(c, rt);
+      count(c.returns, 3);
+      rt?.role(host(c));
+      rt?.role(reviewer(c));
+    },
+    async execute(ctx): Promise<Outcome> {
+      const c = ctx.node.config,
+        slot = ctx.slot;
+      const s = (slot.state.analysis ??= {
+        id: randomUUID(),
+        attempt: 0,
+        round: 1,
+        draft: draft(),
+        reviews: [],
+        decisions: [],
+      }) as Analysis;
+      if (!String(ctx.input.brief).trim()) throw Error('EMPTY_BRIEF');
+      while (!s.approved) {
+        if (ctx.signal.aborted || ctx.paused()) return { status: 'paused' };
+        if (!s.candidate) {
+          const v = { id: s.id, version: s.round };
+          const r = await discuss(rt!, ctx, {
+            key: 'analysis-' + s.round,
+            template: host(c),
+            material: {
+              brief: ctx.input.brief,
+              previous: s.reviews.at(-1),
+              decisions: s.decisions,
+              version: s.round,
+            },
+            reuse: s.host,
+            preserve: true,
+            extra: (inv, decisions) => specTools(inv, s.draft, v, decisions),
+          });
+          if (r.outcome.status !== 'completed') return r.outcome;
+          const candidate = r.inv!.commits.requirement?.value as RequirementSpec | undefined;
+          if (!candidate) return missing;
+          s.host = r.host;
+          s.decisions.push(...candidate.decisions);
+          s.candidate = { ...candidate, decisions: structuredClone(s.decisions) };
+          checkSpec(s.candidate);
+          ctx.save('requirements.proposed');
+        }
+        const candidate = s.candidate;
+        let review = s.reviews[s.round - 1];
+        if (!review) {
+          const r = await discuss(rt!, ctx, {
+            key: 'review-' + s.round,
+            template: reviewer(c),
+            material: { brief: ctx.input.brief, candidate, decisions: s.decisions },
+            review: true,
+          });
+          if (r.outcome.status !== 'completed') return r.outcome;
+          review = { candidate, report: r.discussion! };
+          s.reviews.push(review);
+          s.decisions.push(...review.report.decisions);
+          if (review.report.issues.length) s.attempt++;
+          rt!.log(slot, 'review.result', {
+            version: s.round,
+            text: review.report.summary,
+            issues: review.report.issues,
+          });
+          ctx.save('requirements.reviewed');
+        }
+        const issues = review.report.issues;
+        let accepted = !issues.length;
+        if (!accepted && s.attempt >= count(c.returns, 3)) {
+          const id = slot.id + '-review-' + s.round;
+          const prompt = choose(
+            'revision',
+            '需求已多次退回，请决定如何处理',
+            [
+              '继续修订',
+              '调整需求',
+              ...(!issues.some((i) => i.blocking) ? ['接受非阻塞问题'] : []),
+              '取消',
+            ],
+            { version: s.round, issues },
+          );
+          prompt.questions.push({ type: 'text', question: '调整内容或补充意见', required: false });
+          const answer = rt!.result(slot, id, prompt);
+          if (!answer) return waiting(id, prompt.kind);
+          const action = answer[0][0];
+          if (action === '取消') return { status: 'cancelled' };
+          review.resolution = answer.flat().join(' ');
+          s.decisions.push({ id: 'D-' + id, answerRef: id, text: review.resolution });
+          accepted = action === '接受非阻塞问题' && !issues.some((i) => i.blocking);
+          s.attempt = 0;
+        }
+        if (accepted) {
+          s.approved = candidate;
+          await rt!.releaseRole(s.host!, slot.id);
+        } else {
+          s.round++;
+          s.draft = draft(candidate);
+          delete s.candidate;
+        }
+        ctx.save('requirements.decision');
+      }
+      return { status: 'completed', output: { requirement: s.approved } };
+    },
+  };
+}
+export function design(rt?: ModuleRuntime): Handler {
+  return {
+    version: 1,
+    title: '设计与验收条件',
+    ports: () => ({ inputs: { requirement: 'RequirementSpec' }, outputs: { design: 'DesignSpec' } }),
+    form: { author: { type: 'string', title: '设计编写者', default: 'designer' } },
+    validate(c) {
+      rt?.role(String(c.author ?? 'designer'));
+    },
+    async execute(ctx) {
+      const req = ctx.input.requirement as RequirementSpec;
+      checkSpec(req);
+      const d = (ctx.slot.state.design ??= { draft: draft(), id: randomUUID() }) as {
+        draft: Draft;
+        id: string;
+      };
+      const { agent, inv, outcome } = await rt!.agent(ctx, {
+        key: 'design',
+        task: JSON.stringify(req),
+        definition: readonlyRole(rt!.role(String(ctx.node.config.author ?? 'designer'))),
+        extra: (_, i) => specTools(i, d.draft, { id: d.id, version: 1 }, [], req),
+      });
+      if (outcome.status !== 'completed') return outcome;
+      await rt!.releaseRole(agent.id, ctx.slot.id);
+      const design = inv.commits.design?.value as DesignSpec | undefined;
+      if (!design) return missing;
+      checkSpec(design, req);
+      return { status: 'completed', output: { design } };
+    },
+  };
+}

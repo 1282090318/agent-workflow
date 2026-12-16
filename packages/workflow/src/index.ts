@@ -77,6 +77,7 @@ export type Outcome =
   | { status: 'completed'; output: Values }
   | { status: 'waiting'; waits: string[]; reason?: string }
   | { status: 'paused' }
+  | { status: 'cancelled' }
   | { status: 'failed' | 'blocked'; reason: string }
   | { status: 'expand'; graph: Graph; input: Values; version: number; limit?: number };
 export type Execution = {
@@ -263,7 +264,8 @@ export function createWorkflow(opts: Options) {
         s.status = 'waiting';
         s.waits = result.waits;
         s.reason = result.reason;
-      } else if (result.status === 'paused') s.status = 'paused';
+      } else if (result.status === 'cancelled') command(run, 'cancel');
+      else if (result.status === 'paused') s.status = 'paused';
       else if (result.status === 'expand') expand(run, s, result);
       else fail(run, f, s, result.reason, result.status === 'blocked');
     } catch (error) {

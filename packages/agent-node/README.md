@@ -27,3 +27,5 @@ const result = await advance(a, invocation.id, { client, tools, save });
 `output.text` 只取最后一步正常响应。自然结束需要正文，显式结束需要唯一的 `finish_task({})` 成功，允许空正文。混用只让该完成调用报错。`commit` 按调用、槽位与工具键封闭正式版本。提交完成后仍须等待调用正常结束，输出必需性由节点检查。`requests` 保留业务与总结请求、重试、压缩、模型步骤和工具结果。协议续传信息是私有数据，展示前由宿主过滤。
 
 在仓库根目录运行 `node --import tsx --test packages/agent-node/tests/*.ts tests/integration/agent.test.ts`，其中写入和命令使用临时目录，模型由固定响应提供。
+
+`Bindings.additionalTools` 仅由宿主在当前调用注入。此处列出的名称与角色工具合并后仍须在传入注册表中存在。等待恢复时宿主按原调用重新绑定。

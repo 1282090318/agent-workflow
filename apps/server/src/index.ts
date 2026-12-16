@@ -17,6 +17,7 @@ const port = number('PORT', 3000);
 const key = env.DEEPSEEK_API_KEY?.trim();
 const logger = diagnostics(resolve(root, 'logs'), { known: key ? [key] : [] });
 const service = new Service({
+  templates: resolve(root, 'templates'),
   filename: env.WEAVE_DB || resolve(root, 'data/workflows.sqlite'),
   defaults: {
     key,

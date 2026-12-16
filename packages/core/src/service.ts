@@ -17,10 +17,12 @@ import { Runtime, Limiter, allSlots, evidence, type Config, type Job } from './r
 import { handlers, checkGraph, type Extensions } from './handlers';
 import { summary, trace, snapshot } from './projection';
 import { Events } from './events';
+import { install, business } from './templates';
 import type { Summary } from './public';
 
 export type Options = {
   filename?: string;
+  templates?: string;
   defaults?: ConstructorParameters<typeof Library>[1];
   client?: Config['client'];
   extensions?: Extensions;
@@ -46,7 +48,8 @@ export class Service {
   constructor(private options: Options = {}) {
     this.db = new Database(options.filename);
     this.library = new Library(this.db, options.defaults);
-    this.ext = options.extensions ?? {};
+    this.ext = options.extensions ?? (options.templates ? business : {});
+    if (options.templates) install(this.db, options.templates);
     this.events = new Events(this.db);
     this.config = {
       library: this.library,

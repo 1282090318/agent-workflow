@@ -399,6 +399,24 @@ export class Runtime {
       };
     return { status: 'completed', output: { result: first.result.data, text: first.modelContent ?? '' } };
   }
+  role(template: string) {
+    const d = definition(this.job.catalog, { template });
+    const model = modelFor(this.job.catalog, d);
+    this.checkModel(model);
+    if (model.tools === false) throw Error('TOOLS_NOT_SUPPORTED');
+    return d;
+  }
+  createRole(slot: Slot, d: AgentDefinition) {
+    const model = modelFor(this.job.catalog, d);
+    this.checkModel(model);
+    const agent = createInstance(slot.id, d, model, [process.platform, this.ws.path]);
+    this.job.agents[agent.id] = agent;
+    return agent.id;
+  }
+  async releaseRole(id: string, scope: string) {
+    const a = this.job.agents[id];
+    if (!a || !(await this.release(a, scope))) throw Error('CLEANUP_UNCONFIRMED');
+  }
   async agent(
     ctx: Execution,
     o: AgentOptions,
@@ -441,6 +459,7 @@ export class Runtime {
         advance(agent, inv.id, {
           client: this.client(agent.model),
           tools,
+          additionalTools: extra.map((t) => t.definition.name),
           host,
           save: ctx.save,
           blocked: o.blocked,

@@ -130,7 +130,7 @@ export class Library {
         throw Error('INVALID_AGENT_TEMPLATE');
       if (a.model) this.current('models', a.model);
     }
-    if (key === 'workflows') delete body.builtIn;
+    delete body.builtIn;
     return this.db.publish(key, id ?? randomUUID(), expected, body);
   }
 }

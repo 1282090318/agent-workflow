@@ -111,6 +111,7 @@ export type Instance = {
 export type Bindings = {
   client: Client;
   tools: Registry;
+  additionalTools?: string[];
   host?: Host;
   save?: () => void;
   stream?: boolean;
@@ -254,7 +255,11 @@ function control(i: Invocation, kind: string, title: string, options: string[], 
 }
 function registry(a: Instance, i: Invocation, b: Bindings) {
   if (sourceOf(b.client.model) !== sourceOf(a.model)) throw Error('MODEL_CHANGED');
-  const tools = binding(a.definition, a.model, b.tools);
+  const tools = binding(
+    { ...a.definition, tools: [...(a.definition.tools ?? []), ...(b.additionalTools ?? [])] },
+    a.model,
+    b.tools,
+  );
   if (a.definition.enableFinishTask !== false && a.model.tools !== false)
     tools.add(
       define(
@@ -425,8 +430,8 @@ async function run(a: Instance, i: Invocation, b: Bindings): Promise<Invocation>
       const status = await dispatch(step.batch, tools, {
         ...b.host,
         save: (e) => {
-          b.host?.save?.(e);
-          b.save?.();
+          if (b.host?.save) b.host.save(e);
+          else b.save?.();
         },
       });
       if (signal?.aborted || status === 'cancelled') return stop();

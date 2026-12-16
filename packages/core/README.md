@@ -29,3 +29,7 @@
 | `GET /runs/:id/operations/:op`、`POST /runs/:id/operations/:op/reconcile`    | 查效果和终态后复查。不会重新执行原命令                  |
 
 SSE 初次使用 `after`，重连优先 `Last-Event-ID`。持久事件有连续序号，`stream.delta` 和 `stream.gap` 不更新游标。慢消费者超限时丢弃瞬时输出并提示，持久队列超限时断开补读。详见[事件发送器](src/events.ts)。
+
+## 内置目录
+
+`templates` 指向[模板目录](../../templates/)，服务首次载入时按文件名登记角色和按子目录名登记工作流。内置记录只读，可另存为自定义资源。安装不会覆盖已有版本。模块按调用提供额外工具，普通 Agent 无权选择其他角色的协作工具。

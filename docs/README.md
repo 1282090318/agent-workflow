@@ -22,3 +22,4 @@
 | 估算、压缩、程序注入 | [实例上下文](../packages/context/README.md) | [预算和切分测试](../packages/context/tests/context.test.ts) |
 | 审批、提问、文件、命令和角色 | [通用工具执行器](../packages/tool/README.md) | [内置工具](../packages/tools/README.md) |
 | 落盘和可观测性 | [SQLite 存储](../packages/dao/README.md) | [日志与脱敏](../packages/log/README.md) |
+| 主持讨论、审查和规格 | [业务模块](../packages/workflow-modules/README.md) | [需求图](../templates/workflows/requirement-analysis/workflow.json) |

@@ -1,0 +1,18 @@
+{
+  "name": "@weave/workflow-modules",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "exports": {
+    ".": "./src/index.ts",
+    "./multi-agent-debate": "./src/multi-agent-debate/index.ts",
+    "./requirement-analysis": "./src/requirement-analysis/index.ts",
+    "./shared": "./src/shared/index.ts"
+  },
+  "dependencies": {
+    "@weave/workflow": "1.0.0",
+    "@weave/agent-node": "1.0.0",
+    "@weave/tool": "1.0.0",
+    "@weave/tools": "1.0.0"
+  }
+}
