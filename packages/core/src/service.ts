@@ -1,3 +1,5 @@
+import { inspectGit, verifyTree, type Tree } from '@weave/workflow-modules/task-execution';
+import { ok, type Finished } from '@weave/tool';
 import { Documents } from './documents';
 import type { Document, Ref } from '@weave/workflow-modules/shared';
 import { Database, Conflict } from '@weave/dao';
@@ -17,7 +19,7 @@ import { redactor } from '@weave/log';
 import { Library, item } from './catalog';
 import { Runtime, Limiter, allSlots, evidence, type Config, type Job } from './runtime';
 import { handlers, checkGraph, type Extensions } from './handlers';
-import { summary, trace, snapshot } from './projection';
+import { canReconcile, summary, trace, snapshot } from './projection';
 import { Events } from './events';
 import { install, business } from './templates';
 import type { Summary, Handoff } from './public';
@@ -418,22 +420,60 @@ export class Service {
       return this.filter.clean(item);
     });
   }
-  reconcile(id: string, opId: string, expected: number) {
-    return this.change(id, ({ job, rt }) => {
-      const op = structuredClone(job.operations[opId]);
-      if (!op || op.status !== 'unknown' || !terminal(job.run.status) || op.version !== expected)
-        throw new Conflict('INVALID_STATE');
-      const proof = evidence(op, rt.current());
-      if (!proof) throw Error('INSUFFICIENT_EVIDENCE');
-      op.status =
-        proof.status === 'success' ? 'confirmed' : proof.code === 'NOT_APPLIED' ? 'absent' : 'partial';
-      op.evidence = proof;
-      op.version++;
-      job.operations[opId] = op;
-      this.persist(job, 'operation.reconciled');
-      this.db.afterCommit(() => this.config.locks.clear(op.intent.paths as string[]));
-      return op;
-    });
+  async prepareReconciliation(id: string, opId: string, expected: number, remark?: unknown) {
+    const job = this.load(id);
+    const op = job.operations[opId];
+    if (!op || op.version !== expected || !canReconcile(job, op)) throw new Conflict('INVALID_STATE');
+    if (remark !== undefined && (typeof remark !== 'string' || remark.length > 4096))
+      throw Error('INVALID_REMARK');
+    const note = typeof remark === 'string' ? this.filter.text(remark.trim()) : '';
+    const ws = this.library.current('workspaces', job.workspaceId);
+    const current = new Runtime(job, this.config).current();
+    let proof: Finished | undefined;
+    try {
+      if (op.kind === 'git') {
+        const result = await inspectGit(op.intent, current.path);
+        if (result) proof = ok(result);
+      } else if (op.kind === 'files' && op.cwd && op.cwd !== current.path) {
+        const creation = Object.values(job.operations).find(
+          (x) =>
+            x.kind === 'git' &&
+            x.status === 'confirmed' &&
+            x.intent.step === 'create' &&
+            (x.intent.tree as Tree)?.path === op.cwd,
+        );
+        const tree = creation?.intent.tree as Tree | undefined;
+        if (tree && tree.repo.root === current.path) {
+          await verifyTree(tree);
+          proof = evidence(op, { ...current, path: tree.path, roots: [] });
+        }
+      } else proof = evidence(op, current);
+    } catch {
+      // Missing or replaced worktrees cannot supply evidence.
+    }
+    return () =>
+      this.change(id, ({ job, rt }) => {
+        const next = structuredClone(job.operations[opId]);
+        if (!next || next.version !== expected || !canReconcile(job, next))
+          throw new Conflict('INVALID_STATE');
+        if (this.library.current('workspaces', job.workspaceId).version !== ws.version)
+          throw new Conflict('VERSION_CONFLICT');
+        rt.current();
+        if (!proof && !note) throw Error('INSUFFICIENT_EVIDENCE');
+        if (note) (next.remarks ??= []).push(note);
+        if (proof) {
+          next.status =
+            proof.status === 'success' ? 'confirmed' : proof.code === 'NOT_APPLIED' ? 'absent' : 'partial';
+          next.evidence = proof;
+          if (next.kind === 'files' && Array.isArray(next.intent.paths))
+            this.db.afterCommit(() => this.config.locks.clear(next.intent.paths as string[]));
+        }
+        next.version++;
+        job.operations[opId] = next;
+        this.persist(job, 'operation.reconciled');
+        if (terminal(job.run.status)) this.db.afterCommit(() => this.live.delete(id));
+        return { ...next, canReconcile: canReconcile(job, next) };
+      });
   }
   remove(id: string, expected: number) {
     const view = this.snapshot(id);

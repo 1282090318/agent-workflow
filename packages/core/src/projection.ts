@@ -1,7 +1,7 @@
 import { terminal, frames, slots, type Frame, type Slot } from '@weave/workflow';
 import { usage } from '@weave/log';
 import { getWorkspace, type Job } from './runtime';
-import type { PublicFrame, PublicSlot, Summary, Snapshot, Trace } from './public';
+import type { Operation, PublicFrame, PublicSlot, Summary, Snapshot, Trace } from './public';
 export function graph(f: Frame): PublicFrame {
   const project = (s: Slot): PublicSlot => ({
     node: s.node,
@@ -37,6 +37,19 @@ export function summary(j: Job): Summary {
     updatedAt: j.updatedAt,
     pending: Object.values(j.interactions).filter((i) => i.status === 'Pending').length,
   };
+}
+export function canReconcile(j: Job, o: Operation) {
+  if (o.status !== 'unknown') return false;
+  if (terminal(j.run.status)) return true;
+  const source = o.source ?? o.intent.source;
+  return (
+    !!source &&
+    [...frames(j.run.root)].some((f) =>
+      slots(f).some((s) =>
+        s.past?.some((p) => [...frames(p)].some((old) => slots(old).some((child) => child.id === source))),
+      ),
+    )
+  );
 }
 export function snapshot(j: Job): Snapshot {
   const status = j.run.status;
@@ -84,7 +97,7 @@ export function snapshot(j: Job): Snapshot {
     workspace: getWorkspace(j),
     graph: graph(j.run.root),
     interactions: Object.values(j.interactions).filter((i) => i.status !== 'Pending' || enabled.has(i.id)),
-    operations: Object.values(j.operations),
+    operations: Object.values(j.operations).map((o) => ({ ...o, canReconcile: canReconcile(j, o) })),
     actions: terminal(status)
       ? j.cleanup?.length || Object.values(j.operations).some((o) => o.status === 'unknown')
         ? []

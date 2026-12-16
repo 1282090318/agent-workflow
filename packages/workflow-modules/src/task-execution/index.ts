@@ -19,6 +19,7 @@ import {
   verifyTree,
   changes,
   journal,
+  operationKey,
   cleanup,
   git,
   type Base,
@@ -108,7 +109,7 @@ async function summarize(
       results.map((r) => r.commit),
     );
     if (blocked) return blocked;
-    await verifyTree(tree, tree.head);
+    if (!rt.operation(operationKey(ctx.slot.id, tree, 'commit'))) await verifyTree(tree, tree.head);
     const { agent, inv, outcome } = await rt.agent(ctx, {
       key: 'integrate-' + version,
       task: JSON.stringify({
@@ -182,12 +183,18 @@ async function delivery(rt: ModuleRuntime, ctx: Execution, s: Process, c: Cycle)
       throw Error('CANDIDATE_CHANGED');
   };
   await check();
-  const retained: string[] = [];
+  const retained: string[] = s.cycles.slice(0, -1).flatMap((old) =>
+    Object.values(old.trees)
+      .filter((t) => !t.removed)
+      .map((t) => t.path),
+  );
   for (const tr of Object.values(c.trees)) {
     if (ctx.signal.aborted) return { status: 'cancelled' };
     if (ctx.paused()) return { status: 'paused' };
     if (tr.removed) continue;
-    if (!(await cleanup(tr, result, journal(rt, ctx), true))) retained.push(tr.path);
+    const recovering = !!rt.operation(operationKey(ctx.slot.id, tr, 'remove'));
+    if (!(await cleanup(tr, result, journal(rt, ctx), rt.canClean(tr.path), recovering)))
+      retained.push(tr.path);
     ctx.save('git.cleanup');
   }
   await check();

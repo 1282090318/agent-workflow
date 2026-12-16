@@ -147,6 +147,9 @@ export async function changes(path: string) {
     .split('\0')
     .filter(Boolean);
 }
+export function operationKey(slot: string, tree: Tree, step: string) {
+  return slot + '-' + tree.version + '-' + tree.task + '-' + step;
+}
 export function journal(rt: ModuleRuntime, ctx: Execution) {
   return async function mutate(
     tree: Tree,
@@ -155,17 +158,25 @@ export function journal(rt: ModuleRuntime, ctx: Execution) {
     verify: () => Promise<Values | undefined>,
     details: Values = {},
   ) {
-    const key = ctx.slot.id + '-' + tree.version + '-' + tree.task + '-' + step;
+    const key = operationKey(ctx.slot.id, tree, step);
     const old = rt.operation(key);
-    if (old?.status === 'confirmed') return old.evidence as Values;
+    if (old?.status === 'confirmed') {
+      if (step === 'remove' && !(await verify())) throw Error('WORKTREE_CHANGED');
+      return old.evidence as Values;
+    }
     if (ctx.signal.aborted) throw Error('CANCELLED');
     if (rt.workspace() !== tree.repo.root) throw Error('WORKSPACE_REVOKED');
     let failure: unknown;
     if (!old) {
+      if (
+        step === 'create' &&
+        (lstatSync(tree.path, { throwIfNoEntry: false }) || (await registered(tree)).found !== -1)
+      )
+        throw Error('WORKTREE_EXISTS');
       rt.operation(key, {
         kind: 'git',
         status: 'unknown',
-        intent: { step, tree: structuredClone(tree), ...details },
+        intent: { step, source: ctx.slot.id, tree: structuredClone(tree), ...details },
       });
       ctx.save('operation.intent');
       try {
@@ -212,12 +223,16 @@ export async function merge(t: Tree, inputs: string[], mutate: Mutate) {
       },
       async () => {
         const result = await verifyTree(t);
-        if ((await ancestor(t.repo, sha, result)) && (await ancestor(t.repo, t.head, result)))
+        if (
+          (result === sha && (await ancestor(t.repo, t.head, sha))) ||
+          (result === t.head && (await ancestor(t.repo, sha, t.head))) ||
+          (await git(t.path, 'log', '-1', '--format=%P', result)) === t.head + ' ' + sha
+        )
           return { result };
         const conflicts = (await git(t.path, 'diff', '--name-only', '--diff-filter=U', '-z'))
           .split('\0')
           .filter(Boolean);
-        if (conflicts.length && (await git(t.path, 'rev-parse', 'MERGE_HEAD')) === sha)
+        if (result === t.head && conflicts.length && (await git(t.path, 'rev-parse', 'MERGE_HEAD')) === sha)
           return { conflicts };
       },
       { input: sha },
@@ -251,7 +266,8 @@ export async function collect(t: Tree, mutate: Mutate, files: string[], mergeInp
     async () => {
       await verifyTree(t, before);
       const actual = (await changes(t.path)).map((s) => s.slice(3));
-      if (actual.some((p) => !files.includes(p))) throw Error('UNDECLARED_CHANGES ' + actual.join(','));
+      if ((!mergeInput && actual.length !== files.length) || actual.some((p) => !files.includes(p)))
+        throw Error('UNDECLARED_CHANGES ' + actual.join(','));
       if (!actual.length && !mergeInput) return;
       if (actual.length) await git(t.path, '--literal-pathspecs', 'add', '-A', '--', ...actual);
       await git(t.path, 'commit', '-m', message);
@@ -261,11 +277,18 @@ export async function collect(t: Tree, mutate: Mutate, files: string[], mergeInp
       if ((await changes(t.path)).length || !(await ancestor(t.repo, before, result))) return;
       if (
         result !== before &&
-        ((await git(t.path, 'log', '-1', '--format=%s')) !== message ||
-          (await git(t.path, 'rev-parse', 'HEAD^1')) !== before)
+        ((await git(t.path, 'log', '-1', '--format=%s', result)) !== message ||
+          (await git(t.path, 'log', '-1', '--format=%P', result)) !==
+            (mergeInput ? before + ' ' + mergeInput : before))
       )
         return;
-      if (mergeInput && !(await ancestor(t.repo, mergeInput, result))) return;
+      if (result === before && (mergeInput || files.length)) return;
+      const changed = (await git(t.path, 'diff', '--no-renames', '--name-only', '-z', before, result, '--'))
+        .split('\0')
+        .filter(Boolean);
+      if (changed.some((p) => !files.includes(p)) || (!mergeInput && changed.length !== files.length))
+        return;
+      await verifyTree(t, result);
       return { result, noChange: before === result };
     },
     { files, expected: before },
@@ -280,6 +303,7 @@ export async function cleanup(
   delivery: { branch: string; sha: string },
   mutate: Mutate,
   processesClean: boolean,
+  recovering = false,
 ) {
   if (!processesClean || t.conflicts?.length) return false;
   const guard = async () => {
@@ -302,11 +326,12 @@ export async function cleanup(
     )
       throw Error('UNCLEAN_TREE');
   };
-  try {
-    await guard();
-  } catch {
-    return false;
-  }
+  if (!recovering)
+    try {
+      await guard();
+    } catch {
+      return false;
+    }
   await mutate(
     t,
     'remove',
@@ -315,9 +340,54 @@ export async function cleanup(
       await git(t.repo.root, 'worktree', 'remove', '--', t.path);
     },
     async () => {
-      if (!existsSync(t.path) && (await registered(t)).found === -1) return { removed: true };
+      return removedProof(t, delivery);
     },
+    { delivery },
   );
   t.removed = true;
   return true;
+}
+
+async function removedProof(tree: Tree, delivery: { branch: string; sha: string }) {
+  if (
+    (await common(tree.repo.root)) !== tree.repo.common ||
+    lstatSync(tree.path, { throwIfNoEntry: false }) ||
+    (await registered(tree)).found !== -1
+  )
+    return;
+  if (
+    (await git(tree.repo.root, 'rev-parse', '--verify', 'refs/heads/' + delivery.branch)) !==
+      delivery.sha ||
+    !(await ancestor(tree.repo, tree.head, delivery.sha))
+  )
+    return;
+  return { removed: true };
+}
+
+// Only pass the verifier to this adapter. A missing result must never dispatch the original mutation.
+export async function inspectGit(intent: Values, workspace: string): Promise<Values | undefined> {
+  const tree = structuredClone(intent.tree as Tree);
+  if (tree.repo.root !== workspace || (await common(workspace)) !== tree.repo.common)
+    throw Error('WRONG_WORKTREE');
+  const step = String(intent.step);
+  if (step === 'remove') return removedProof(tree, intent.delivery as { branch: string; sha: string });
+  let proof: Values | undefined;
+  const readOnly: Mutate = async (_tree, action, _command, verify) => {
+    if (action !== step) throw Error('WRONG_OPERATION');
+    proof = await verify();
+    if (!proof) throw Error('INSUFFICIENT_EVIDENCE');
+    return proof;
+  };
+  if (step === 'create') await createTree(tree, readOnly);
+  else if (step === 'merge-' + intent.input) await merge(tree, [String(intent.input)], readOnly);
+  else if (step === 'commit' || step.startsWith('resolve-')) {
+    if (tree.head !== intent.expected) return;
+    await collect(
+      tree,
+      readOnly,
+      intent.files as string[],
+      step === 'commit' ? undefined : step.slice('resolve-'.length),
+    );
+  }
+  return proof;
 }

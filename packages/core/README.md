@@ -26,7 +26,7 @@
 | `POST /runs/:id/pause`、`resume`、`cancel`                                   | 返回已受理状态。最终结果以快照为准                      |
 | `GET /runs/:id/graph`、`trace`、`events`                                     | 展开图、调用分页和 SSE。trace 可带 node、after 和 limit |
 | `PUT /interactions/:id/draft`、`POST /interactions/:id/answer`               | answers 按问题 ID 保存 text、selected 或 skip           |
-| `GET /runs/:id/operations/:op`、`POST /runs/:id/operations/:op/reconcile`    | 查效果和终态后复查。不会重新执行原命令                  |
+| `GET /runs/:id/operations/:op`、`POST /runs/:id/operations/:op/reconcile`    | 查效果和补证。不会重新执行原命令                        |
 
 SSE 初次使用 `after`，重连优先 `Last-Event-ID`。持久事件有连续序号，`stream.delta` 和 `stream.gap` 不更新游标。慢消费者超限时丢弃瞬时输出并提示，持久队列超限时断开补读。详见[事件发送器](src/events.ts)。
 
@@ -59,3 +59,7 @@ SSE 初次使用 `after`，重连优先 `Last-Event-ID`。持久事件有连续�
 `close()` 停止派发，通知模型请求中断并清理所有活动和待答实例的 Shell。中断回复通过原调用转成交互，重新请求需用户选择。进程退出凭证和工具结果分开登记，恢复可按同一 `process_id` 和已确认的退出记录结算。后台仅有启动成功记录且没有可靠退出凭证时，恢复报告 `BACKGROUND_EXIT_UNKNOWN` 并保留未决操作。服务不按旧 PID 接管或重跑进程。参见[关服测试](../../tests/integration/shutdown.test.ts)。
 
 调度写入失败后，服务阻止该内存实例继续保存并关闭其进程。重启先恢复未决文件路径的锁，再恢复导出和调度。日志中的 `scheduler.error` 指示需要检查存储与最后一次有效快照。
+
+## 终态和历史子图补证
+
+操作的 `canReconcile` 为真时可提交 `{expectedVersion, remark?}`，版本取自操作，说明最多 4096 个字符。Git 核验在事务外只读执行，工作树内的文件须先验证创建登记与当前树身份。命令提交时再比较工作区和操作版本。无法核实时，有说明就追加到 `remarks` 并保留未知状态，空说明返回 `INSUFFICIENT_EVIDENCE`。补证不会唤醒运行，只有核实的文件结果才会在事务成功后释放路径锁。

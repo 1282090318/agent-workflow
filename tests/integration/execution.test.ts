@@ -195,3 +195,50 @@ test('耗尽修复次数后，每次用户决定只允许一个新版本', async
   assert.equal(s.snapshot(id).status, 'cancelled');
   await s.close();
 });
+
+for (const step of ['commit', 'remove'])
+  test('工作树' + step + '后丢失确认记录，重启核对并交付原受审版本', async (t) => {
+    const { s, create, dir, workspaceId } = environment(
+      t,
+      Array(50).fill(executionModel({ one: true }).send),
+    );
+    const { git } = repositoryFixture(dir);
+    const id = start(s, workspaceId);
+    await s.idle();
+    let cut = false;
+    const save = s.db.save.bind(s.db);
+    s.db.save = (w) => {
+      if (
+        !cut &&
+        w.type === 'operation.confirmed' &&
+        Object.values((w.snapshot as ReturnType<Service['load']>).operations).some(
+          (o) => o.intent.step === step && o.status === 'confirmed',
+        )
+      ) {
+        cut = true;
+        throw Error('POWER_LOSS');
+      }
+      return save(w);
+    };
+    reply(s, pending(s, id), '批准');
+    await s.idle();
+    assert.ok(cut);
+    const old = s.snapshot(id).operations.find((o) => o.intent.step === step && o.status === 'unknown')!;
+    assert.ok(old);
+    assert.equal(old.canReconcile, false);
+    const tree = old.intent.tree as { path: string; branch: string };
+    const original = git('rev-parse', tree.branch);
+    assert.equal(existsSync(tree.path), step === 'commit');
+    await s.close();
+    const next = create();
+    t.after(() => next.close());
+    next.recover();
+    await next.idle();
+    const v = next.snapshot(id);
+    assert.equal(v.status, 'completed', v.reason);
+    assert.equal(v.operations.find((o) => o.id === old.id)?.status, 'confirmed');
+    assert.equal(git('rev-parse', tree.branch), original);
+    const delivery = v.delivery as any;
+    assert.equal(delivery.sha, delivery.review.candidate);
+    assert.deepEqual(delivery.retained, []);
+  });

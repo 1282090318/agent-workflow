@@ -11,6 +11,7 @@ export type Effect = {
 export interface ModuleRuntime {
   workspace(): string;
   worktrees?: string;
+  canClean(path: string): boolean;
   operation(key: string, value?: Effect): Effect | undefined;
   invalidate(slots: string[]): Promise<void>;
 

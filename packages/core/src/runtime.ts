@@ -373,7 +373,7 @@ export class Runtime {
       if (question?.status === 'Answered') {
         const answer = consume(question);
         if (answer[0][0] === '终止') throw Error('UNRESOLVED_EFFECT');
-        op.evidence = answer[1];
+        if (answer[1]?.[0]?.trim()) (op.remarks ??= []).push(this.redact.text(answer[1][0].trim()));
         op.version++;
       }
       const result = this.proof(op, cwd);
@@ -477,6 +477,14 @@ export class Runtime {
     ctx.slot.state.document = doc;
     ctx.save('document.published');
     delete ctx.slot.state.document;
+  }
+  canClean(path: string) {
+    return !Object.values(this.job.operations).some(
+      (o) =>
+        o.status === 'unknown' &&
+        (o.cwd === path ||
+          (o.kind === 'git' && o.intent.step !== 'remove' && (o.intent.tree as Values)?.path === path)),
+    );
   }
   get worktrees() {
     return this.config.worktrees;

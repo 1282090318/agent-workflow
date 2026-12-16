@@ -5,6 +5,7 @@ import {
   treeFor,
   verifyTree,
   journal,
+  operationKey,
   collect,
   merge,
   createTree,
@@ -132,7 +133,8 @@ export async function integrate(
   for (;;) {
     const conflict = await merge(tree, inputs, mutate);
     if (!conflict) return;
-    await verifyTree(tree, tree.head);
+    if (!rt.operation(operationKey(ctx.slot.id, tree, 'resolve-' + conflict)))
+      await verifyTree(tree, tree.head);
     const { agent, inv, outcome } = await rt.agent(ctx, {
       key: 'resolve-' + c.plan.version + '-' + conflict,
       task: JSON.stringify({

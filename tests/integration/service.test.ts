@@ -335,3 +335,67 @@ test('供应商会话值不写入资源、回执、事件和公开轨迹，增�
   assert.doesNotMatch(publicData, /private-synthetic-marker|private-hidden-block/);
   assert.match(JSON.stringify(events), /"type":"text","text":"消息 \[REDACTED\] 完成"/);
 });
+
+test('终态补证要求操作版本，同键只追加一次说明，文件恢复后解锁且运行不复活', async (t) => {
+  const { s, input, path, create, requests } = setup(t);
+  const id = s.start(input).id;
+  await s.idle();
+  const q = s.snapshot(id).interactions[0];
+  const save = s.db.save.bind(s.db);
+  s.db.save = (w) => {
+    if (readFileSync(path, 'utf8') === 'title') throw Error('POWER_LOSS');
+    return save(w);
+  };
+  s.answer(q.id, 1, replies(q));
+  await s.idle();
+  await s.close();
+  writeFileSync(path, 'user edit');
+  const next = create();
+  next.recover();
+  await next.idle();
+  const v = next.snapshot(id);
+  assert.equal(v.status, 'waiting', v.reason);
+  assert.equal(v.operations[0].canReconcile, false);
+  next.control(id, v.version, 'cancel');
+  await next.idle();
+  const op = next.snapshot(id).operations[0];
+  assert.equal(op.canReconcile, true);
+  const server = createHttp(next).listen(0, '127.0.0.1');
+  await once(server, 'listening');
+  t.after(async () => {
+    server.closeAllConnections();
+    server.close();
+    await next.close();
+  });
+  const addr = server.address();
+  assert.ok(addr && typeof addr !== 'string');
+  const base = 'http://127.0.0.1:' + addr.port + '/api/v1/';
+  const auth = await fetch(base + 'session');
+  const csrf = (await auth.json()).csrf;
+  const post = (key: string, expectedVersion: number, remark?: string) =>
+    fetch(base + 'runs/' + id + '/operations/' + op.id + '/reconcile', {
+      method: 'POST',
+      headers: {
+        Cookie: auth.headers.get('set-cookie')!.split(';')[0],
+        'X-Weave-CSRF': csrf,
+        'Idempotency-Key': key,
+        'Content-Type': 'application/json',
+      },
+      body: JSON.stringify({ expectedVersion, remark }),
+    });
+  const first = await (await post('one', op.version, '用户确认')).json();
+  assert.equal(first.status, 'unknown');
+  assert.deepEqual(first.remarks, ['用户确认']);
+  assert.deepEqual(await (await post('one', op.version, '用户确认')).json(), first);
+  assert.equal((await post('two', op.version)).status, 409);
+  assert.equal((await post('three', first.version)).status, 400);
+  assert.deepEqual(next.snapshot(id).actions, []);
+  assert.equal(readFileSync(path, 'utf8'), 'user edit');
+  writeFileSync(path, 'title');
+  const confirmed = await (await post('four', first.version)).json();
+  assert.equal(confirmed.status, 'confirmed');
+  assert.deepEqual(await (await post('four', first.version)).json(), confirmed);
+  assert.equal(next.snapshot(id).status, 'cancelled');
+  assert.deepEqual(next.snapshot(id).actions, ['delete']);
+  assert.equal(requests.length, 1);
+});

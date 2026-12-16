@@ -433,7 +433,12 @@ export default function Run({
       : []),
     '执行画布',
     '调用轨迹',
-    ...(v.output || v.artifacts.length || v.operations.some((o) => o.status === 'unknown') ? ['交付'] : []),
+    ...(v.output ||
+    v.cleanup?.length ||
+    v.artifacts.length ||
+    v.operations.some((o) => o.status === 'unknown')
+      ? ['交付']
+      : []),
   ];
   async function action(name: string) {
     if (
@@ -605,28 +610,47 @@ export default function Run({
         <section className="page stack">
           <h2>运行结果</h2>
           <Delivery v={v} online={online} refresh={refresh} targets={targets} handoff={handoff} />
+          {!!v.cleanup?.length && <p role="alert">尚未完成清理 · {v.cleanup.join('、')}</p>}
           {v.operations
             .filter((o) => o.status === 'unknown')
             .map((o) => (
               <div key={o.id}>
-                <h3>待核对</h3>
+                <h3>
+                  {o.kind === 'shell' && o.intent.background && (o.evidence as Values)?.status === 'success'
+                    ? '后台已启动，尚未收到退出记录'
+                    : '待核对'}
+                </h3>
                 <pre>{toText(o)}</pre>
-                <button
-                  disabled={
-                    !online ||
-                    !['completed', 'failed', 'cancelled', 'blocked'].includes(v.status) ||
-                    o.kind !== 'files'
-                  }
-                  onClick={() =>
-                    request('runs/' + id + '/operations/' + o.id + '/reconcile', {
-                      expectedVersion: o.version,
-                    })
-                      .then(refresh)
-                      .catch((e) => problem(e.message))
-                  }
-                >
-                  重新核对
-                </button>
+                {o.canReconcile && (
+                  <form
+                    className="stack"
+                    onSubmit={async (e) => {
+                      e.preventDefault();
+                      const form = e.currentTarget;
+                      const button = form.querySelector('button')!;
+                      button.disabled = true;
+                      try {
+                        await request('runs/' + id + '/operations/' + o.id + '/reconcile', {
+                          expectedVersion: o.version,
+                          remark: new FormData(form).get('remark'),
+                        });
+                        form.reset();
+                        refresh();
+                      } catch (error) {
+                        problem((error as Error).message);
+                      } finally {
+                        button.disabled = false;
+                      }
+                    }}
+                  >
+                    <label>
+                      补充说明（选填）
+                      <textarea name="remark" maxLength={4096} />
+                    </label>
+                    <small>仅检查已有结果。说明会保存在记录中，无法核实时仍保留待核对状态。</small>
+                    <button disabled={!online}>重新核对</button>
+                  </form>
+                )}
               </div>
             ))}
         </section>

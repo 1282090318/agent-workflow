@@ -134,12 +134,21 @@ export function createHttp(service: Service) {
     ),
   );
   api.get('/artifacts', (_, res) => send(res, db.list('artifacts')));
-  api.use((req, res) => {
+  api.use(async (req, res) => {
     const [name, id, verb, operation, action] = req.path.slice(1).split('/');
     const body = req.body ?? {};
     const method = req.method;
     const command = method + ' ' + name + (verb ? '/' + verb : '') + (action ? '/' + action : '');
     const target = operation ?? id ?? (name === 'runs' ? body.workspaceId : name);
+    // Run read-only Git probes outside SQLite. A previous receipt still takes precedence.
+    const reconcile =
+      name === 'runs' && method === 'POST' && verb === 'operations' && action === 'reconcile'
+        ? await service
+            .prepareReconciliation(id, operation, body.expectedVersion, body.remark)
+            .catch((error) => () => {
+              throw error;
+            })
+        : undefined;
     const reply = db.command(
       { subject: 'local', command, target, key: req.get('Idempotency-Key') ?? '', body },
       (): Change => {
@@ -184,8 +193,7 @@ export function createHttp(service: Service) {
               reply: service.control(id, version, verb as 'pause' | 'resume' | 'cancel'),
               owner: 'runs/' + id,
             };
-          if (method === 'POST' && verb === 'operations' && action === 'reconcile')
-            return { reply: service.reconcile(id, operation, version), owner: 'runs/' + id };
+          if (reconcile) return { reply: reconcile(), owner: 'runs/' + id };
         }
         if (
           name === 'interactions' &&

@@ -65,6 +65,8 @@ export type Operation = {
   intent: Values;
   exit?: Values;
   source?: string;
+  canReconcile?: boolean;
+  remarks?: string[];
   cwd?: string;
   status: 'unknown' | 'confirmed' | 'partial' | 'absent';
   evidence?: unknown;

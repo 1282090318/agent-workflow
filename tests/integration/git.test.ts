@@ -13,6 +13,7 @@ import {
   treeFor,
   reduceInputs,
   verifyTree,
+  inspectGit,
   type Mutate,
 } from '@weave/workflow-modules/task-execution';
 const mutate: Mutate = async (_t, _s, execute, verify) => {
@@ -83,4 +84,42 @@ test('合并冲突记录实际路径并保留现场，不能误报集成成功',
   assert.ok(existsSync(dest.path));
   assert.equal(readFileSync(join(dir, 'note.txt'), 'utf8'), '旧标题\n');
   await s.close();
+});
+
+test('核对只读取原意图，要求计划内文件、精确父提交与移除登记一致', async (t) => {
+  const { s, dir, root } = environment(t, []);
+  t.after(() => s.close());
+  repositoryFixture(dir);
+  const repo = (await repository(dir)).base!;
+  const make = (task: string) => treeFor(repo, 'probe', 'plan', 1, task, join(root, 'trees'));
+  const a = make('a'),
+    b = make('b');
+  const create = { step: 'create', tree: structuredClone(a) };
+  await assert.rejects(inspectGit(create, dir));
+  assert.equal(existsSync(a.path), false);
+  await createTree(a, mutate);
+  assert.equal((await inspectGit(create, dir))?.sha, repo.sha);
+  const commit = { step: 'commit', tree: structuredClone(a), files: ['title'], expected: a.head };
+  writeFileSync(join(a.path, 'title'), 'ok');
+  await assert.rejects(inspectGit(commit, dir));
+  assert.equal(await verifyTree(a), repo.sha);
+  await collect(a, mutate, ['title']);
+  assert.equal((await inspectGit(commit, dir))?.result, a.head);
+  await assert.rejects(inspectGit({ ...commit, files: ['wrong'] }, dir));
+  await createTree(b, mutate);
+  const input = { step: 'merge-' + a.head, tree: structuredClone(b), input: a.head };
+  await merge(b, [a.head], mutate);
+  assert.equal((await inspectGit(input, dir))?.result, a.head);
+  writeFileSync(join(b.path, 'extra'), 'extra');
+  await collect(b, mutate, ['extra']);
+  await assert.rejects(inspectGit(input, dir));
+  const delivery = { branch: b.branch, sha: b.head };
+  const remove = { step: 'remove', tree: structuredClone(a), delivery };
+  assert.equal(await inspectGit(remove, dir), undefined);
+  assert.ok(existsSync(a.path));
+  await cleanup(a, delivery, mutate, true);
+  assert.deepEqual(await inspectGit(remove, dir), { removed: true });
+  writeFileSync(a.path, 'replacement');
+  assert.equal(await inspectGit(remove, dir), undefined);
+  assert.equal(readFileSync(a.path, 'utf8'), 'replacement');
 });
