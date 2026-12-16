@@ -13,7 +13,14 @@ import { repositoryFixture } from '../fixtures/git';
 const root = mkdtempSync(join(tmpdir(), 'Weave 浏览器 ')),
   dir = join(root, '笔记应用与编辑器');
 mkdirSync(dir);
-const { git, base } = repositoryFixture(dir);
+const { git } = repositoryFixture(dir);
+writeFileSync(join(dir, 'preview.html'), `<!doctype html>
+<h1>受审 HTML</h1>
+<img src="/api/v1/session?delivery-preview-probe">
+<script>document.querySelector('h1').textContent = document.cookie || '脚本已执行'</script>`);
+git('add', 'preview.html');
+git('commit', '-m', 'preview fixture');
+const base = git('rev-parse', 'HEAD');
 const fixture = executionModel();
 const [opening, first, summary, finish] = candidate();
 const { client } = scripted(
@@ -62,6 +69,10 @@ const w = s.library.publish('workspaces', {
 const app = createHttp(s);
 app.use(express.static(resolve('dist')));
 const server = app.listen(0, '127.0.0.1');
+let previewProbes = 0;
+server.prependListener('request', (request) => {
+  if (request.url === '/api/v1/session?delivery-preview-probe') previewProbes++;
+});
 await once(server, 'listening');
 const url = 'http://127.0.0.1:' + (server.address() as { port: number }).port;
 const browser = await chromium.launch({ executablePath: process.env.CHROMIUM });
@@ -204,10 +215,23 @@ try {
   await p.getByRole('heading', { name: '实际回填', exact: true }).waitFor();
   assert.match(await p.locator('dialog').innerText(), /save\.ts/);
   await p.keyboard.press('Escape');
-  const result = s.snapshot(p.url().split('/').at(-1)!).output!.delivery as { branch: string; sha: string };
+  const executionId = p.url().split('/').at(-1)!;
+  const result = s.snapshot(executionId).output!.delivery as { branch: string; sha: string };
   assert.equal(git('rev-parse', result.branch), result.sha);
   assert.equal(git('rev-parse', 'HEAD'), base);
   assert.equal(s.db.runs().length, 2);
+  await p.evaluate((id) => {
+    const frame = document.createElement('iframe');
+    frame.setAttribute('sandbox', '');
+    frame.title = '交付隔离预览测试';
+    frame.src = `/api/v1/runs/${id}/delivery/preview?path=preview.html`;
+    document.body.append(frame);
+  }, executionId);
+  const preview = p.frameLocator('iframe[title="交付隔离预览测试"]').locator('h1');
+  assert.equal(await preview.textContent(), '受审 HTML');
+  assert.equal(await preview.evaluate(() => window.origin), 'null');
+  assert.equal(previewProbes, 0);
+  await p.locator('iframe[title="交付隔离预览测试"]').evaluate((frame) => frame.remove());
   await capture('delivery');
   await p.setViewportSize({ width: 600, height: 800 });
   await capture('delivery');

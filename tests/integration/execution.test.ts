@@ -7,6 +7,7 @@ import { createHttp } from '@weave/core';
 import { repositoryFixture } from '../fixtures/git';
 import { environment, candidate, design, review, reply } from '../fixtures/business';
 import { executionModel } from '../fixtures/execution';
+import { model } from '../fixtures/model';
 import type { Service } from '@weave/core';
 import type { Ref } from '@weave/workflow-modules/shared';
 const start = (
@@ -141,14 +142,19 @@ test('工作树回收后可访问受审交付，快进须确认版本及分支�
   assert.equal(git('status', '--porcelain'), '');
   assert.deepEqual(await (await post(route + '/apply', 'apply', apply)).json(), result);
 });
-test('从需求版本交接，脏仓库仅使用 HEAD，批准后并行执行并独立审查，固定 SHA 交付', async (t) => {
+test('从需求版本交接，业务角色统一使用 64K，脏仓库仅使用 HEAD 并固定 SHA 交付', async (t) => {
   const m = executionModel({ stale: true });
-  const { s, create, workspaceId, dir, input, root } = environment(t, [
+  const { s, create, workspaceId, dir, input, root, requests } = environment(t, [
     ...candidate(),
     ...review(),
     ...design(),
     ...Array(50).fill(m.send),
-  ]);
+  ], {
+    defaults: {
+      provider: { name: 'fixture', baseURL: model.baseURL, protocol: 'chat' },
+      model: { name: 'fixture', id: model.id, providerId: 'default', window: model.window, maxOutput: 65_536 },
+    },
+  });
   const { git, base } = repositoryFixture(dir);
   writeFileSync(join(dir, 'note.txt'), '未提交');
   const source = s.start(input).id;
@@ -188,6 +194,16 @@ test('从需求版本交接，脏仓库仅使用 HEAD，批准后并行执行并
   assert.ok(m.failures.some((s) => s.includes('INVALID_REVIEW')));
   assert.ok(m.failures.some((s) => s.includes('REVIEW_CLOSED')));
   assert.equal(m.failures.length, 3);
+  const agents = [source, id].flatMap((run) => Object.values(second.load(run).agents));
+  const roles = new Set(agents.flatMap((agent) =>
+    agent.invocations.some((inv) => inv.requests.some((step) => step.kind === 'business'))
+      ? [agent.definition.name]
+      : [],
+  ));
+  for (const role of ['需求主持人', '测试', '需求审查主持人', '设计编写者', '任务编排器', '执行者', '汇总者', '独立审查者'])
+    assert.ok(roles.has(role), `${role}: ${[...roles].join(', ')}`);
+  assert.ok(requests.length > roles.size);
+  assert.deepEqual([...new Set(requests.map((request) => request.maxOutput))], [65_536]);
   await second.close();
 });
 test('用户修订与业务返工分开计数，旧授权失效，阻塞与审查未过各换一个编排器', async (t) => {

@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { readFileSync } from 'node:fs';
+import { existsSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { Service, defaultGrants } from '@weave/core';
 import type { Graph } from '@weave/core/public';
@@ -197,4 +197,39 @@ test('Shell 待办重启恢复，仅一次消费，运行免审批可撤销且�
   await next.idle();
   assert.match(readFileSync(join(dir, 'count.txt'), 'utf8'), /^before\s+automatic\s+$/);
   assert.equal(next.snapshot(id).shell?.effective, 'deny');
+});
+
+test('并行节点的 Shell 待办独立授权，切换运行免审批不处理已排队的命令', async (t) => {
+  const { s, workspaceId, dir } = environment(t, [
+    answer('', call('shell', { command: 'echo first > first.txt' })),
+    answer('', call('shell', { command: 'echo second > second.txt' })),
+    answer('第一条处理完毕'),
+    answer('第二条处理完毕'),
+  ]);
+  t.after(() => s.close());
+  const parallel = structuredClone(graph);
+  parallel.nodes.push({ ...parallel.nodes[1], id: 'b' });
+  parallel.nodes[2].config.inputs = { text: 'String', other: 'String' };
+  parallel.edges.push(
+    { kind: 'data', from: ['in', 'task'], to: ['b', 'task'] },
+    { kind: 'data', from: ['b', 'text'], to: ['out', 'other'] },
+  );
+  const flow = s.library.publish('workflows', { name: '并行 Shell 审批', graph: parallel });
+  const id = s.start({ workspaceId, workflowId: flow.id, inputs: { task: '验证' } }).runId;
+  await s.idle();
+  const queued = s.snapshot(id).interactions.filter((item) => item.status === 'Pending');
+  assert.equal(queued.length, 2);
+  const first = queued.find((item) => JSON.stringify(item.details).includes('first.txt'))!;
+  const second = queued.find((item) => JSON.stringify(item.details).includes('second.txt'))!;
+  assert.equal(first.kind, 'shell_approval');
+  assert.equal(second.kind, 'shell_approval');
+  s.answer(first.id, first.revision, {}, false, 'approve_run');
+  await s.idle();
+  assert.equal(s.snapshot(id).interactions.find((item) => item.id === second.id)?.status, 'Pending');
+  assert.equal(readFileSync(join(dir, 'first.txt'), 'utf8').trim(), 'first');
+  assert.equal(existsSync(join(dir, 'second.txt')), false);
+  s.answer(second.id, second.revision, {}, false, 'reject');
+  await s.idle();
+  assert.equal(s.snapshot(id).status, 'completed');
+  assert.equal(existsSync(join(dir, 'second.txt')), false);
 });
