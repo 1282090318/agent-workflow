@@ -9,7 +9,7 @@ import type {
   Workflow,
 } from '@weave/core/public';
 import { api, prefix, request, status, toText, type NodeCatalog } from './api';
-import Canvas from './Canvas';
+import Canvas, { layerLayout } from './Canvas';
 import { Delivery, Discussion, type Transfer } from './Delivery';
 import PromptDetails, { RequestUsage } from './PromptDetails';
 
@@ -190,13 +190,75 @@ function Todo({
     </form>
   );
 }
+function TraceDetail({ row }: { row: Trace }) {
+  const d = row.detail as Values;
+  if (row.type === 'invocation') {
+    const usage = d.usage as Values;
+    return (
+      <div className="stack">
+        <strong>
+          {String(d.agent)} · {status(String(d.status))} · {Number(d.steps)} 步
+        </strong>
+        <small>
+          实例 {String(d.instance)}　调用 {row.id}
+        </small>
+        <p>
+          已上报输入 {Number(usage.input)} · 输出 {Number(usage.output)} Token{' '}
+          {usage.incomplete ? '（部分用量未知）' : ''}
+        </p>
+        <details>
+          <summary>任务与系统提示</summary>
+          <pre>{toText(d.task)}</pre>
+          <pre>{toText(d.systemPrompt)}</pre>
+        </details>
+        {d.output != null && <pre>{toText((d.output as Values).text)}</pre>}
+        {d.reason != null && <p>{String(d.reason)}</p>}
+      </div>
+    );
+  }
+  if (row.type === 'business' || row.type === 'summary') {
+    const reply = d.reply as Values | undefined;
+    return (
+      <div className="stack">
+        <strong>
+          {String(d.model ?? d.agent)} · {String(reply?.status ?? '尚未取得完整响应')}
+        </strong>
+        <RequestUsage data={d} />
+        {!!reply?.text && <pre>{String(reply.text)}</pre>}
+        {(d.tools as Values[] | undefined)?.map((t) => (
+          <details key={String(t.id)}>
+            <summary>
+              {String(t.name)} · {String(t.status ?? '待执行')}
+            </summary>
+            <small>
+              调用 {String(t.id)} · 证据 {String(t.evidenceRef)}
+            </small>
+            <h4>参数</h4>
+            <pre>{toText(t.arguments)}</pre>
+            <h4>工具结果</h4>
+            <pre>{toText(t.result ?? t.modelContent)}</pre>
+            {t.modelContent != null && (
+              <>
+                <h4>实际回填</h4>
+                <pre>{String(t.modelContent)}</pre>
+              </>
+            )}
+          </details>
+        ))}
+      </div>
+    );
+  }
+  return null;
+}
 function Report({
+  evidence,
   id,
   node,
   invocation,
   close,
 }: {
   invocation?: string;
+  evidence?: string;
   id: string;
   node?: string;
   close: () => void;
@@ -208,7 +270,7 @@ function Report({
     [error, problem] = useState('');
   async function load(offset: number) {
     try {
-      const r = await api.trace(id, offset, node, invocation);
+      const r = await api.trace(id, offset, node, invocation, evidence);
       set((prev) => (offset ? [...prev, ...r.entries] : r.entries));
       next(r.more);
     } catch (e) {
@@ -238,11 +300,20 @@ function Report({
         .map((r) => (
           <details key={r.id}>
             <summary>
-              {r.type} · {String((r.detail as Values).agent ?? r.id)} ·{' '}
-              {new Date(r.time).toLocaleTimeString()}
+              {r.type === 'business'
+                ? '第 ' + String((r.detail as Values).step) + ' 步'
+                : r.type === 'summary'
+                  ? '上下文摘要'
+                  : r.type === 'invocation'
+                    ? '角色调用'
+                    : r.type}{' '}
+              · {String((r.detail as Values).agent ?? r.id)} · {new Date(r.time).toLocaleTimeString()}
             </summary>
-            <RequestUsage data={r.detail as Values} />
-            <pre>{toText(r.detail)}</pre>
+            <TraceDetail row={r} />
+            <details>
+              <summary>完整记录</summary>
+              <pre>{toText(r.detail)}</pre>
+            </details>
             <button onClick={() => navigator.clipboard.writeText(r.id)}>复制标识</button>
           </details>
         ))}
@@ -251,10 +322,22 @@ function Report({
     </dialog>
   );
 }
+function layerPath(f: PublicFrame, id: string): string[] | undefined {
+  if (f.id === id) return [];
+  for (const s of [...f.slots, ...f.history]) {
+    for (const child of [...(s.child ? [s.child] : []), ...(s.past ?? [])]) {
+      const rest = layerPath(child, id);
+      if (rest) return [s.node, ...rest];
+    }
+  }
+}
 function all(f: PublicFrame): PublicFrame[] {
   return [
     f,
-    ...f.slots.flatMap((s) => [...(s.child ? all(s.child) : []), ...(s.past?.flatMap(all) ?? [])]),
+    ...[...f.slots, ...f.history].flatMap((s) => [
+      ...(s.child ? all(s.child) : []),
+      ...(s.past?.flatMap(all) ?? []),
+    ]),
   ];
 }
 const actions: Record<string, string> = {
@@ -292,7 +375,7 @@ export default function Run({
     [error, problem] = useState(''),
     [busy, pending] = useState(false);
   const [tab, selectTab] = useState('执行画布'),
-    [report, setReport] = useState<{ node: string; invocation?: string }>(),
+    [report, setReport] = useState<{ node: string; invocation?: string; evidence?: string }>(),
     [selected, select] = useState<string>(),
     [level, go] = useState<string>(),
     [todo, pick] = useState<string>();
@@ -624,7 +707,7 @@ export default function Run({
             types={types}
             selected={selected}
             onSelect={select}
-            layout={v.workflow.layout}
+            layout={layerLayout(v.workflow.layout, layerPath(v.graph, f.id) ?? [])}
           >
             {slot && (
               <div className="stack">
@@ -687,7 +770,14 @@ export default function Run({
       {tab === '交付' && (
         <section className="page stack">
           <h2>运行结果</h2>
-          <Delivery v={v} online={online} refresh={refresh} targets={targets} handoff={handoff} />
+          <Delivery
+            inspect={(evidence) => setReport({ node: '', evidence })}
+            v={v}
+            online={online}
+            refresh={refresh}
+            targets={targets}
+            handoff={handoff}
+          />
           {!!v.cleanup?.length && <p role="alert">尚未完成清理 · {v.cleanup.join('、')}</p>}
           {v.operations
             .filter((o) => o.status === 'unknown')
@@ -770,6 +860,7 @@ export default function Run({
           id={id}
           node={report.node || undefined}
           invocation={report.invocation}
+          evidence={report.evidence}
           close={() => open(undefined)}
         />
       )}

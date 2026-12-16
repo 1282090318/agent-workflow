@@ -344,10 +344,14 @@ export class Service {
     view.artifacts = this.db.list<Values>('artifacts').filter((a) => a.value.runId === id);
     return this.filter.clean(view);
   }
-  trace(id: string, after = 0, limit = 100, slot?: string, invocation?: string) {
+  trace(id: string, after = 0, limit = 100, slot?: string, invocation?: string, evidenceRef?: string) {
     const all = trace(this.load(id)).filter(
       (r) =>
         (!slot || r.nodeInvocationId === slot) &&
+        (!evidenceRef ||
+          ((r.detail as Values)?.tools as Values[] | undefined)?.some(
+            (t) => t.evidenceRef === evidenceRef,
+          )) &&
         (!invocation || r.id === invocation || (r.detail as Values)?.invocationId === invocation),
     );
     const entries = all.slice(after, after + limit);

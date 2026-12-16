@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from 'react';
 import type { Catalog, Workflow, Node, Edge, Graph, Resource, NodeType, Values } from '@weave/core/public';
 import { request, toText, type NodeCatalog } from './api';
-import Canvas, { from, to, checkEdge, ports } from './Canvas';
+import Canvas, { from, to, checkEdge, ports, layerLayout } from './Canvas';
 
 export const blank = (): Graph => ({
   nodes: [
@@ -444,6 +444,22 @@ export default function Editor({
     path.reduce((g, id) => g.nodes.find((n) => n.id === id)!.config.graph as Graph, w.graph);
   const g = nested(draft),
     node = g.nodes.find((n) => n.id === selected);
+  const layoutKey = (id: string) => [...path, id].join('/');
+  function locate() {
+    const [root, ...tokens] = error.split(' ');
+    const ids = root.split('/').slice(1);
+    let graph = draft.graph;
+    for (const id of ids) {
+      const child = graph.nodes.find((n) => n.id === id && n.type === 'subgraph');
+      if (!child) return;
+      graph = child.config.graph as Graph;
+    }
+    const target = graph.nodes.find((n) =>
+      tokens.some((t) => t === n.id || t.startsWith(n.id + '.') || t.startsWith('["' + n.id + '",')),
+    );
+    navigate(ids);
+    choose(target?.id);
+  }
   function update(change: (graph: Graph) => void) {
     const next = structuredClone(draft);
     change(nested(next));
@@ -459,7 +475,7 @@ export default function Editor({
     const n = newNode(types.nodes[index], catalog);
     const next = structuredClone(draft);
     nested(next).nodes.push(n);
-    if (position) next.layout = { ...draft.layout, [n.id]: position };
+    if (position) next.layout = { ...draft.layout, [layoutKey(n.id)]: position };
     set(next);
     choose(n.id);
   }
@@ -548,18 +564,26 @@ export default function Editor({
       )}
       {error && (
         <p className="notice" role="alert">
-          {error}
+          {error} {/^root[ /]/.test(error) && <button onClick={locate}>定位问题</button>}
         </p>
       )}
       {notice && <p className="notice">{notice}</p>}
       <Canvas
         key={path.join('/')}
         graph={g}
-        layout={draft.layout}
+        layout={layerLayout(draft.layout, path)}
         types={types}
         selected={selected}
         onSelect={choose}
-        onMove={(layout) => set({ ...draft, layout })}
+        onMove={(layer) =>
+          set({
+            ...draft,
+            layout: {
+              ...draft.layout,
+              ...Object.fromEntries(Object.entries(layer).map(([id, pos]) => [layoutKey(id), pos])),
+            },
+          })
+        }
         onAdd={add}
         onError={problem}
         onLink={link}
@@ -635,10 +659,16 @@ export default function Editor({
                       )
                     )
                       return;
-                    update((v) => {
-                      v.nodes = v.nodes.filter((n) => n.id !== node.id);
-                      v.edges = v.edges.filter(keep);
-                    });
+                    const key = layoutKey(node.id);
+                    const next = structuredClone(draft);
+                    const current = nested(next);
+                    current.nodes = current.nodes.filter((n) => n.id !== node.id);
+                    current.edges = current.edges.filter(keep);
+                    for (const k of Object.keys(next.layout ?? {}))
+                      if (k === key || k.startsWith(key + '/')) delete next.layout![k];
+                    set(next);
+                    problem('');
+                    info('');
                     choose();
                   }}
                 >

@@ -726,3 +726,8 @@ pre {
   white-space: pre-wrap;
   overflow-wrap: anywhere;
 }
+
+.node-card .data-port.compatible {
+  background: var(--accent);
+  box-shadow: 0 0 0 5px #0f766e38;
+}

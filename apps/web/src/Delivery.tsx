@@ -46,7 +46,8 @@ export function Delivery({
   handoff,
   online,
   refresh,
-}: { v: Snapshot; online: boolean; refresh: () => void } & Transfer) {
+  inspect,
+}: { inspect: (ref: string) => void; v: Snapshot; online: boolean; refresh: () => void } & Transfer) {
   const [busy, wait] = useState(false),
     [error, problem] = useState('');
   async function act(id: string, expectedVersion: number, action: string) {
@@ -84,7 +85,11 @@ export function Delivery({
               <summary>
                 {String(c.criterion)} · {c.passed ? '通过' : '未通过'} · {String(c.summary)}
               </summary>
-              <pre>{toText(c.evidenceRefs)}</pre>
+              {c.evidenceRefs.map((ref, i) => (
+                <button key={ref} onClick={() => inspect(ref)}>
+                  查看证据 {i + 1}
+                </button>
+              ))}
             </details>
           ))}
           {!!d.review.issues?.length && <pre>{toText(d.review.issues)}</pre>}

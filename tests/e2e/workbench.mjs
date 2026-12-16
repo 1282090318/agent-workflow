@@ -1,6 +1,6 @@
 import { chromium } from 'playwright';
 import { once } from 'node:events';
-import { mkdtemp, rm } from 'node:fs/promises';
+import { mkdtemp, rm, readFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
 import { spawn } from 'node:child_process';
@@ -162,6 +162,61 @@ try {
   await conflict.getByText('关闭提示').click();
   await conflict.waitFor({ state: 'hidden' });
   await second.close();
+  await button('工作流库').click();
+  const layer = {
+    nodes: [
+      { id: 'in', type: 'start', config: { outputs: { task: 'String', count: 'Number?' } } },
+      { id: 'out', type: 'end', config: { inputs: { task: 'String' } } },
+    ],
+    edges: [{ kind: 'data', from: ['in', 'task'], to: ['out', 'task'] }],
+  };
+  const outer = structuredClone(layer);
+  outer.nodes.push({ id: 'nested', type: 'subgraph', label: '内部', config: { graph: layer } });
+  outer.edges = [
+    { kind: 'data', from: ['in', 'task'], to: ['nested', 'task'] },
+    { kind: 'data', from: ['nested', 'task'], to: ['out', 'task'] },
+  ];
+  const layout = { in: { x: 35, y: 70 }, 'nested/in': { x: 0, y: 0 } };
+  const upload = p.locator('input[type=file]').first();
+  await upload.setInputFiles({
+    name: '子图.json',
+    mimeType: 'application/json',
+    buffer: Buffer.from(JSON.stringify({ name: '嵌套验证', graph: outer, layout })),
+  });
+  await button('列表').click();
+  await p.locator('.node-list button').filter({ hasText: '内部' }).click();
+  await button('进入子图').click();
+  await button('移除连线 1').click();
+  await button('校验').click();
+  await button('定位问题').click();
+  await p.getByText('节点属性', { exact: true }).waitFor();
+  await button('连线').click();
+  await p.getByLabel('连线起点').selectOption('in/count');
+  await p.getByLabel('连线终点').selectOption('out/task');
+  await button('连接').press('Enter');
+  await p.getByText(/in.count 输出为 Number.*out.task 需要 String/).waitFor();
+  await p.getByLabel('连线起点').selectOption('in/task');
+  await button('连接').press('Enter');
+  await button('校验').click();
+  await p.getByText('定义校验通过').waitFor();
+  const card = p.locator('.react-flow__node[data-id="in"] strong');
+  await card.waitFor();
+  await card.hover();
+  const box = await card.boundingBox();
+  await p.mouse.down();
+  await p.mouse.move(box.x + box.width / 2 + 45, box.y + box.height / 2 + 30, { steps: 8 });
+  await p.mouse.up();
+  const downloaded = p.waitForEvent('download');
+  await button('导出 JSON').click();
+  const data = JSON.parse(await readFile(await (await downloaded).path(), 'utf8'));
+  assert.deepEqual(data.graph, outer);
+  assert.deepEqual(data.layout.in, layout.in);
+  assert.notDeepEqual(data.layout['nested/in'], layout['nested/in']);
+  await button('保存版本').click();
+  await p.locator('.resource-row').filter({ hasText: '嵌套验证' }).getByText('使用').click();
+  await p.getByLabel('task', { exact: true }).fill('嵌套图验证');
+  await button('启动工作流').click();
+  await p.locator('.state.completed').waitFor();
   assert.deepEqual(errors, []);
   console.log('通过：图编辑、目录、任务、断点、重连、草稿和回答');
 } finally {

@@ -16,6 +16,14 @@ import {
 import type { Graph, Node, Edge, Workflow, Shape, Ports, PublicFrame, Values } from '@weave/core/public';
 import { status, type NodeCatalog } from './api';
 import PanelResize from './PanelResize';
+export function layerLayout(layout: Workflow['layout'], path: string[]) {
+  const prefix = path.length ? path.join('/') + '/' : '';
+  return Object.fromEntries(
+    Object.entries(layout ?? {})
+      .filter(([id]) => id.startsWith(prefix) && !id.slice(prefix.length).includes('/'))
+      .map(([id, pos]) => [id.slice(prefix.length), pos]),
+  );
+}
 export const from = (e: Edge) => (e.kind === 'data' ? e.from[0] : e.from);
 export const to = (e: Edge) => (e.kind === 'data' ? e.to[0] : e.to);
 export function ports(n: Node, types: NodeCatalog): Shape {
@@ -60,7 +68,7 @@ export function checkEdge(g: Graph, e: Edge, types: NodeCatalog) {
     const output = ports(a, types).outputs[e.from[1]],
       input = ports(b, types).inputs[e.to[1]];
     if (!input || !output || output.replace(/\?$/, '') !== input.replace(/\?$/, ''))
-      throw Error('输出为 ' + output + '，目标需要 ' + input);
+      throw Error(e.from.join('.') + ' 输出为 ' + output + '，' + e.to.join('.') + ' 需要 ' + input);
     if (g.edges.some((edge) => edge.kind === 'data' && edge.to[0] === b.id && edge.to[1] === e.to[1]))
       throw Error('该输入已连接，请先移除原连线。');
   }
@@ -83,9 +91,10 @@ type Card = {
   state?: string;
   label: string;
   selected: boolean;
+  compatible?: string[];
 };
 function PortCard({ data }: NodeProps) {
-  const { id, name, kind, shape, state, label, selected, round, reason } = data as Card;
+  const { id, name, kind, shape, state, label, selected, round, reason, compatible } = data as Card;
   if (state)
     return (
       <div className={'node-card compact ' + (selected ? 'selected ' : '') + state}>
@@ -113,7 +122,7 @@ function PortCard({ data }: NodeProps) {
               type={input ? 'target' : 'source'}
               position={input ? Position.Left : Position.Right}
               id={k}
-              className="data-port"
+              className={'data-port' + (input && compatible?.includes(k) ? ' compatible' : '')}
             />
             <b>{k}</b>
             <small>
@@ -237,6 +246,7 @@ function View(props: Props) {
     media.addEventListener('change', change);
     return () => media.removeEventListener('change', change);
   }, []);
+  const [source, connecting] = useState<[string, string]>();
   const [edge, setEdge] = useState<number>();
   const panel = useRef<HTMLElement>(null);
   const flow = useReactFlow();
@@ -257,6 +267,16 @@ function View(props: Props) {
       kind: n.type,
       state,
       shape: ports(n, types),
+      compatible: source
+        ? Object.keys(ports(n, types).inputs ?? {}).filter((port) => {
+            try {
+              checkEdge(g, { kind: 'data', from: source, to: [n.id, port] }, types);
+              return true;
+            } catch {
+              return false;
+            }
+          })
+        : undefined,
       selected: n.id === selected || (!!chosen && [from(chosen), to(chosen)].includes(n.id)),
     };
     return {
@@ -386,6 +406,11 @@ function View(props: Props) {
               minZoom={0.1}
               maxZoom={2}
               nodesConnectable={!!onLink}
+              onConnectStart={(_, p) => {
+                if (p.nodeId && p.handleType === 'source' && p.handleId && p.handleId !== '$control')
+                  connecting([p.nodeId, p.handleId]);
+              }}
+              onConnectEnd={() => connecting(undefined)}
               onConnect={connect}
               deleteKeyCode={null}
               onNodeClick={(_, n) => {

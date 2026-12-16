@@ -114,6 +114,13 @@ export function snapshot(j: Job): Snapshot {
     artifacts: [],
   };
 }
+function* historicalSlots(f: Frame): Generator<Slot> {
+  for (const slot of [...slots(f), ...f.history]) {
+    yield slot;
+    if (slot.child) yield* historicalSlots(slot.child);
+    for (const prior of slot.past ?? []) yield* historicalSlots(prior);
+  }
+}
 export function trace(j: Job) {
   const rows: Trace[] = [...j.trace];
   for (const a of Object.values(j.agents)) {
@@ -149,12 +156,15 @@ export function trace(j: Job) {
             ...request,
             agent: a.definition.name,
             invocationId: i.id,
+            instance: a.id,
+            model: a.model.id,
             tools: batch?.entries.map((e) => ({
               id: e.call.id,
               evidenceRef: e.key,
               name: e.call.name,
               arguments: e.call.arguments,
               status: e.result?.status,
+              result: e.result,
               modelContent: e.modelContent,
             })),
           },
@@ -162,15 +172,14 @@ export function trace(j: Job) {
       }
     }
   }
-  for (const f of frames(j.run.root))
-    for (const s of slots(f))
-      if (s.state.batch)
-        rows.push({
-          id: s.id,
-          nodeInvocationId: s.id,
-          type: 'tool',
-          time: j.updatedAt,
-          detail: s.state.batch,
-        });
+  for (const s of historicalSlots(j.run.root))
+    if (s.state.batch)
+      rows.push({
+        id: s.id,
+        nodeInvocationId: s.id,
+        type: 'tool',
+        time: j.updatedAt,
+        detail: s.state.batch,
+      });
   return rows.sort((a, b) => a.time.localeCompare(b.time));
 }

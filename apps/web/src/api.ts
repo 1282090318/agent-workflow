@@ -104,7 +104,7 @@ export const api = {
   nodes: () => request<{ nodes: NodeType[]; operators: string[]; tools: string[] }>('node-types'),
   runs: () => request<Summary[]>('runs'),
   snapshot: (id: string) => request<Snapshot>('runs/' + id),
-  trace: (id: string, after = 0, node = '', invocation = '') =>
+  trace: (id: string, after = 0, node = '', invocation = '', evidence = '') =>
     request<{ entries: Trace[]; more: boolean; next: number }>(
       'runs/' +
         id +
@@ -113,7 +113,9 @@ export const api = {
         '&node=' +
         encodeURIComponent(node) +
         '&invocation=' +
-        encodeURIComponent(invocation),
+        encodeURIComponent(invocation) +
+        '&evidence=' +
+        encodeURIComponent(evidence),
     ),
 };
 export type NodeCatalog = Awaited<ReturnType<typeof api.nodes>>;

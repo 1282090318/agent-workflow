@@ -106,6 +106,7 @@ export function createHttp(service: Service) {
         Math.min(500, numeric(req.query.limit, 100)),
         req.query.node ? String(req.query.node) : undefined,
         req.query.invocation ? String(req.query.invocation) : undefined,
+        req.query.evidence ? String(req.query.evidence) : undefined,
       ),
     ),
   );

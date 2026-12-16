@@ -97,7 +97,7 @@ try {
   await capture('discussion');
   await p.locator('.topic article').filter({ hasText: '独立测试' }).getByText('报告').click();
   await p.locator('dialog summary').first().waitFor();
-  assert.equal(await p.locator('dialog summary').filter({ hasText: 'invocation' }).count(), 1);
+  assert.equal(await p.locator('dialog summary').filter({ hasText: '角色调用' }).count(), 1);
   await p.keyboard.press('Escape');
   await tab('交付').click();
   await p.getByText('已发布设计 · v1', { exact: true }).waitFor();
@@ -121,6 +121,16 @@ try {
   await p.locator('.state.completed').waitFor();
   await tab('交付').click();
   await p.getByText('独立审查通过').waitFor();
+  await p.locator('.outcome summary').filter({ hasText: 'AC-1' }).click();
+  await button('查看证据 1').click();
+  const step = p.locator('dialog > details > summary');
+  await step.first().waitFor();
+  assert.equal(await step.count(), 1);
+  await step.first().click();
+  await p.locator('dialog summary').filter({ hasText: 'read_file' }).click();
+  await p.getByRole('heading', { name: '实际回填', exact: true }).waitFor();
+  assert.match(await p.locator('dialog').innerText(), /save\.ts/);
+  await p.keyboard.press('Escape');
   const result = s.snapshot(p.url().split('/').at(-1)!).output!.delivery as { branch: string; sha: string };
   assert.equal(git('rev-parse', result.branch), result.sha);
   assert.equal(git('rev-parse', 'HEAD'), base);
