@@ -405,6 +405,17 @@ export class Runtime {
     ctx.save('document.published');
     delete ctx.slot.state.document;
   }
+  roles() {
+    return this.job.catalog['agent-templates'].map((r) => r.id);
+  }
+  checkRole(d: AgentDefinition) {
+    const model = modelFor(this.job.catalog, d);
+    this.checkModel(model);
+    if (model.tools === false) throw Error('TOOLS_NOT_SUPPORTED');
+    if (!d.name?.trim() || !d.systemPrompt?.trim()) throw Error('INVALID_ROLE');
+    for (const name of d.tools ?? [])
+      if (!builtins.includes(name) || this.policy(name) === 'deny') throw Error('TOOL_REVOKED ' + name);
+  }
   role(template: string) {
     const d = definition(this.job.catalog, { template });
     const model = modelFor(this.job.catalog, d);

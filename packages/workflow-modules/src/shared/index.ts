@@ -4,6 +4,8 @@ import type { Execution, Outcome, Slot } from '@weave/workflow';
 export type Partner = { agent: Instance; inv: Invocation; outcome: Outcome };
 export interface ModuleRuntime {
   document(ctx: Execution, doc: import('./export').Document): void;
+  checkRole(d: AgentDefinition): void;
+  roles(): string[];
   role(template: string): AgentDefinition;
   agent(
     ctx: Execution,

@@ -92,3 +92,17 @@ export const design = () => [
   ),
   answer('已提交'),
 ];
+
+export const taskData = (title: string, dependencies: string[] = [], criteria = ['AC-1']) => ({
+  title,
+  description: '执行 ' + title,
+  deliverables: [title],
+  dependencies,
+  agent: { type: 'template', templateId: 'executor' },
+  acceptanceCriteria: criteria,
+  verification: ['核查文件内容'],
+});
+export const planResponse = (...tasks: unknown[]) => [
+  answer('', ...tasks.map((task, i) => call('create_task', task, 'create' + i)), call('finalize_plan')),
+  answer('已提交计划'),
+];

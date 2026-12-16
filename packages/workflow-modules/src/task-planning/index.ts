@@ -1,0 +1,310 @@
+import { randomUUID } from 'node:crypto';
+import { commit, type AgentDefinition, type AgentSource, type Invocation } from '@weave/agent-node';
+import { define, schema, ok, fail, type Tool } from '@weave/tool';
+import type { Graph, Execution, Handler, Outcome, Values } from '@weave/workflow';
+import {
+  strings,
+  nonempty as text,
+  missing,
+  ref,
+  readonlyRole,
+  type ModuleRuntime,
+  type Ref,
+  type DesignSpec,
+} from '../shared';
+export type Reuse = { planVersion: number; taskId: string; commit: string; evidenceRefs: string[] };
+export type Task = {
+  id: string;
+  title: string;
+  description: string;
+  deliverables: string[];
+  dependencies: string[];
+  agent: AgentSource;
+  acceptanceCriteria: string[];
+  verification: string[];
+  scope?: { paths: string[] };
+  reuse?: Reuse;
+};
+type Deferral = { criterion: string; reason: string; owner: string };
+export type TaskPlan = Ref & { design: Ref; tasks: Task[]; deferred: Deferral[] };
+export type PlanDraft = { serial: number; tasks: Task[] };
+export function resolveExecutor(rt: ModuleRuntime, source: AgentSource): AgentDefinition {
+  const d = source.type === 'template' ? rt.role(source.templateId) : source.definition;
+  rt.checkRole(d);
+  return d;
+}
+const required = { ...strings, minItems: 1 };
+const role = {
+  oneOf: [
+    schema({ type: { const: 'template' }, templateId: text }),
+    schema({
+      type: { const: 'temporary' },
+      definition: schema(
+        {
+          name: text,
+          systemPrompt: text,
+          model: text,
+          tools: strings,
+          maxSteps: { type: 'integer', minimum: 1 },
+        },
+        ['name', 'systemPrompt', 'tools'],
+      ),
+    }),
+  ],
+};
+const fields = {
+  title: text,
+  description: text,
+  deliverables: required,
+  dependencies: strings,
+  agent: role,
+  acceptanceCriteria: strings,
+  verification: required,
+  scope: schema({ paths: strings }),
+  reuse: schema({
+    planVersion: { type: 'integer', minimum: 1 },
+    taskId: text,
+    commit: { type: 'string', pattern: '^[0-9a-f]{40}([0-9a-f]{24})?$' },
+    evidenceRefs: required,
+  }),
+};
+const main = Object.keys(fields).filter((k) => !['scope', 'reuse'].includes(k));
+export function order(tasks: Task[]): Task[] {
+  if (!tasks.length) throw Error('EMPTY_PLAN');
+  const ids = new Set(tasks.map((t) => t.id));
+  if (ids.size !== tasks.length || tasks.some((t) => !/^T[1-9]\d*$/.test(t.id)))
+    throw Error('INVALID_TASK_ID');
+  for (const t of tasks)
+    for (const dep of t.dependencies)
+      if (!ids.has(dep) || dep === t.id) throw Error('INVALID_DEPENDENCY ' + t.id + ' ' + dep);
+  const result: Task[] = [],
+    left = new Set(tasks);
+  while (left.size) {
+    const ready = [...left]
+      .filter((t) => t.dependencies.every((d) => result.some((r) => r.id === d)))
+      .sort((a, b) => Number(a.id.slice(1)) - Number(b.id.slice(1)));
+    if (!ready.length) throw Error('CYCLE ' + [...left].map((t) => t.id).join(' '));
+    for (const task of ready) {
+      left.delete(task);
+      result.push(task);
+    }
+  }
+  return result;
+}
+export function checkPlan(plan: TaskPlan, design: DesignSpec, validate: (t: Task) => void) {
+  if (plan.design.id !== design.id || plan.design.version !== design.version) throw Error('WRONG_DESIGN');
+  const all = new Set(design.acceptanceCriteria.map((c) => c.id)),
+    remaining = new Set(all);
+  for (const t of order(plan.tasks)) {
+    validate(t);
+    for (const id of t.acceptanceCriteria) {
+      if (!all.has(id)) throw Error('UNKNOWN_CRITERION ' + t.id + ' ' + id);
+      remaining.delete(id);
+    }
+  }
+  for (const d of plan.deferred) {
+    if (!d.reason?.trim() || !d.owner?.trim() || !remaining.delete(d.criterion))
+      throw Error('INVALID_DEFERRAL ' + d.criterion);
+  }
+  if (remaining.size) throw Error('UNCOVERED_CRITERIA ' + [...remaining].join(' '));
+}
+export function planningTools(
+  inv: Invocation,
+  d: PlanDraft,
+  v: Ref,
+  design: DesignSpec,
+  validate: (t: Task) => void,
+): Tool[] {
+  const get = (id: string) => d.tasks.find((t) => t.id === id);
+  const tools: Tool[] = [
+    define(
+      'create_task',
+      '创建任务。依赖和验收条件填 ID，角色可用模板或临时定义。',
+      schema(fields, main),
+      (input: Omit<Task, 'id'>) => {
+        const t = { ...input, id: 'T' + ++d.serial };
+        d.tasks.push(t);
+        return ok(t);
+      },
+    ),
+    define(
+      'get_task',
+      '查看草稿中的任务。',
+      schema({ id: text }),
+      ({ id }: { id: string }) => (get(id) ? ok(get(id)) : fail('UNKNOWN_TASK')),
+      { concurrency: 'parallel' },
+    ),
+    define('list_tasks', '查看本版草稿。', schema({}), () => ok(d.tasks), { concurrency: 'parallel' }),
+    define(
+      'update_task',
+      '按任务编号修改指定字段，将 reuse 置空可取消复用。',
+      schema({ ...fields, reuse: { anyOf: [fields.reuse, { type: 'null' }] }, id: text }, ['id']),
+      (input: Partial<Task> & { id: string }) => {
+        const t = get(input.id);
+        if (!t) return fail('UNKNOWN_TASK');
+        Object.assign(t, input);
+        if (!t.reuse) delete t.reuse;
+        return ok(t);
+      },
+    ),
+    define(
+      'remove_task',
+      '从本轮草稿删除指定任务，注意修复剩余依赖。',
+      schema({ id: text }),
+      ({ id }: { id: string }) => {
+        if (!get(id)) return fail('UNKNOWN_TASK');
+        d.tasks = d.tasks.filter((t) => t.id !== id);
+        return ok({ id });
+      },
+    ),
+    define(
+      'finalize_plan',
+      '校验并提交正式版本。未覆盖条件必须写明延期原因与独立审查责任人。',
+      schema(
+        { deferred: { type: 'array', items: schema({ criterion: text, reason: text, owner: text }) } },
+        [],
+      ),
+      ({ deferred = [] }: { deferred?: Deferral[] }, call) => {
+        const plan = { ...v, design: ref(design), tasks: d.tasks, deferred };
+        try {
+          checkPlan(plan, design, validate);
+        } catch (e) {
+          return fail('INVALID_PLAN', (e as Error).message);
+        }
+        const saved = commit(inv, 'plan', call.key, plan);
+        return saved.status === 'success' ? ok(v) : saved;
+      },
+    ),
+  ];
+  return tools.map((t) => ({
+    ...t,
+    execute: (args, c) =>
+      inv.commits.plan && t.concurrency !== 'parallel' ? fail('PLAN_SEALED') : t.execute(args, c),
+  }));
+}
+export function renderPlan(plan: TaskPlan) {
+  const lines = ['# 任务计划 v' + plan.version, '设计版本 ' + plan.design.id + ' v' + plan.design.version];
+  for (const t of order(plan.tasks)) {
+    lines.push(
+      '## ' + t.id + ' ' + t.title,
+      t.description,
+      '依赖 ' + (t.dependencies.join('、') || '无'),
+      '交付物 ' + t.deliverables.join('、'),
+      '验收条件 ' + t.acceptanceCriteria.join('、'),
+      '验证方式\n' + t.verification.map((v) => '- ' + v).join('\n'),
+    );
+    if (t.reuse) lines.push('复用 ' + t.reuse.commit);
+  }
+  for (const d of plan.deferred) lines.push(d.criterion + ' 由 ' + d.owner + ' 审查，原因 ' + d.reason);
+  return lines.join('\n\n') + '\n';
+}
+export type Planning = { id: string; version: number; draft: PlanDraft; reason?: unknown };
+export function round(previous?: TaskPlan, reason?: unknown, amend = false): Planning {
+  const tasks = previous && amend ? structuredClone(previous.tasks) : [];
+  return {
+    id: previous?.id ?? randomUUID(),
+    version: (previous?.version ?? 0) + 1,
+    draft: { tasks, serial: Math.max(0, ...tasks.map((t) => Number(t.id.slice(1)))) },
+    ...(reason ? { reason } : {}),
+  };
+}
+export async function planTasks(
+  rt: ModuleRuntime,
+  ctx: Execution,
+  s: Planning,
+  design: DesignSpec,
+  validateReuse?: (t: Task) => void,
+): Promise<Outcome> {
+  const validate = (t: Task) => {
+    resolveExecutor(rt, t.agent);
+    if (t.reuse) {
+      if (!validateReuse) throw Error('INVALID_REUSE');
+      validateReuse(t);
+    }
+  };
+  const { agent, inv, outcome } = await rt.agent(ctx, {
+    key: 'plan-' + s.version,
+    task: JSON.stringify({
+      design,
+      version: s.version,
+      reason: s.reason,
+      draft: s.draft.tasks,
+      templates: rt.roles(),
+    }),
+    definition: readonlyRole(rt.role(String(ctx.node.config.planner ?? 'planner'))),
+    extra: (_, i) => planningTools(i, s.draft, ref(s), design, validate),
+  });
+  if (outcome.status !== 'completed') return outcome;
+  await rt.releaseRole(agent.id, ctx.slot.id);
+  const plan = inv.commits.plan?.value as TaskPlan | undefined;
+  if (!plan) return missing;
+  checkPlan(plan, design, validate);
+  rt.document(ctx, {
+    source: ref(plan),
+    group: design.requirementSpec?.id ?? design.id,
+    title: design.title,
+    kind: 'task',
+    markdown: renderPlan(plan),
+    value: plan,
+  });
+  return { status: 'completed', output: { plan } };
+}
+export const plannerForm = { planner: { title: '编排器模板', type: 'string', default: 'planner' } };
+export function planning(rt?: ModuleRuntime): Handler {
+  return {
+    version: 1,
+    title: '任务编排',
+    ports: () => ({ inputs: { design: 'DesignSpec', reason: 'JSON?' }, outputs: { plan: 'TaskPlan' } }),
+    form: plannerForm,
+    validate(c) {
+      rt?.role(String(c.planner ?? 'planner'));
+    },
+    execute(ctx) {
+      return planTasks(
+        rt!,
+        ctx,
+        (ctx.slot.state.planning ??= round(undefined, ctx.input.reason)) as Planning,
+        ctx.input.design as DesignSpec,
+      );
+    },
+  };
+}
+export function toGraph(plan: TaskPlan): Graph {
+  const tasks = order(plan.tasks);
+  const g: Graph = {
+    nodes: [{ id: 'baseline', type: 'start', config: { outputs: { base: 'String' } } }],
+    edges: [],
+  };
+  const connect = (from: string, output: string, to: string, input: string) =>
+    g.edges.push({ kind: 'data', from: [from, output], to: [to, input] });
+  for (const t of tasks) {
+    const id = t.id;
+    const config = { implementation: 1, taskId: id, planId: plan.id, version: plan.version };
+    g.nodes.push(
+      {
+        id: 'prepare-' + id,
+        type: 'module',
+        label: '准备 ' + t.title,
+        config: { ...config, name: 'task-prepare', dependencies: t.dependencies },
+      },
+      { id, type: 'agent', label: t.title, config: { ...config, execution: true } },
+      {
+        id: 'collect-' + id,
+        type: 'module',
+        label: '收集 ' + t.title,
+        config: { ...config, name: 'task-collect' },
+      },
+    );
+    connect('baseline', 'base', 'prepare-' + id, 'base');
+    for (const dep of t.dependencies) connect('collect-' + dep, 'result', 'prepare-' + id, dep);
+    connect('prepare-' + id, 'work', id, 'work');
+    connect(id, 'submission', 'collect-' + id, 'submission');
+    connect('collect-' + id, 'result', 'results', id);
+  }
+  g.nodes.push({
+    id: 'results',
+    type: 'end',
+    config: { inputs: Object.fromEntries(tasks.map((t) => [t.id, 'JSON'])) },
+  });
+  return g;
+}

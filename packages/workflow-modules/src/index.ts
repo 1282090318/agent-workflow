@@ -1,3 +1,4 @@
+import { planning } from './task-planning';
 import { debate } from './multi-agent-debate';
 import { requirements, design } from './requirement-analysis';
 import { validRef, checkSpec, type ModuleRuntime } from './shared';
@@ -6,9 +7,11 @@ export function modules(rt?: ModuleRuntime) {
     'multi-agent-debate': debate(rt),
     'requirement-analysis': requirements(rt),
     'design-spec': design(rt),
+    'task-planning': planning(rt),
   };
 }
 export const records = {
+  TaskPlan: (v: unknown) => validRef(v) && 'tasks' in v && Array.isArray(v.tasks) && v.tasks.length > 0,
   RequirementSpec: (v: any) => {
     try {
       checkSpec(v);
