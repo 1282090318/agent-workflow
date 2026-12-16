@@ -3,6 +3,7 @@ import type { Finished, Prompt, Wait, Tool } from '@weave/tool';
 import type { Execution, Outcome, Slot } from '@weave/workflow';
 export type Partner = { agent: Instance; inv: Invocation; outcome: Outcome };
 export interface ModuleRuntime {
+  document(ctx: Execution, doc: import('./export').Document): void;
   role(template: string): AgentDefinition;
   agent(
     ctx: Execution,
@@ -40,3 +41,4 @@ export function readonlyRole(role: AgentDefinition, ask = true) {
   return { ...role, tools: (role.tools ?? []).filter((x) => allowed.includes(x)), optionalTools: [] };
 }
 export * from './spec';
+export * from './export';

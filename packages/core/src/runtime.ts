@@ -399,6 +399,12 @@ export class Runtime {
       };
     return { status: 'completed', output: { result: first.result.data, text: first.modelContent ?? '' } };
   }
+  document(ctx: Execution, doc: import('@weave/workflow-modules/shared').Document) {
+    if (ctx.signal.aborted) throw Error('CANCELLED');
+    ctx.slot.state.document = doc;
+    ctx.save('document.published');
+    delete ctx.slot.state.document;
+  }
   role(template: string) {
     const d = definition(this.job.catalog, { template });
     const model = modelFor(this.job.catalog, d);

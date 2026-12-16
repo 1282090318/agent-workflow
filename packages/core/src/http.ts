@@ -122,6 +122,16 @@ export function createHttp(service: Service) {
     if (!op) throw Error('OPERATION_NOT_FOUND');
     send(res, op);
   });
+  api.get('/specs', (req, res) => send(res, service.documents.designs(String(req.query.workspaceId))));
+  api.get('/specs/:id', (req, res) =>
+    send(
+      res,
+      service.documents.read(String(req.query.workspaceId), {
+        id: req.params.id,
+        version: numeric(req.query.version, 1),
+      }),
+    ),
+  );
   api.get('/artifacts', (_, res) => send(res, db.list('artifacts')));
   api.use((req, res) => {
     const [name, id, verb, operation, action] = req.path.slice(1).split('/');
@@ -133,6 +143,12 @@ export function createHttp(service: Service) {
       { subject: 'local', command, target, key: req.get('Idempotency-Key') ?? '', body },
       (): Change => {
         const version = numeric(body.expectedVersion);
+        if (name === 'specs' && id === 'import' && method === 'POST')
+          return {
+            reply: service.documents.import(body.workspaceId, body.title, body.markdown, body.criteria),
+          };
+        if (name === 'artifacts' && id && verb === 'retry' && method === 'POST')
+          return { reply: service.documents.retry(id, version, body.action) };
         if (collections.includes(name as Collection)) {
           const key = name as Collection;
           if (method === 'POST' && !id) {

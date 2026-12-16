@@ -13,6 +13,8 @@ import {
   missing,
   readonlyRole,
   draft,
+  ref,
+  renderSpec,
   specTools,
   checkSpec,
   waiting,
@@ -146,7 +148,16 @@ export function requirements(rt?: ModuleRuntime): Handler {
         }
         ctx.save('requirements.decision');
       }
-      return { status: 'completed', output: { requirement: s.approved } };
+      const spec = s.approved;
+      rt!.document(ctx, {
+        source: ref(spec),
+        group: spec.id,
+        title: spec.title,
+        kind: 'requirement',
+        markdown: renderSpec(spec),
+        value: spec,
+      });
+      return { status: 'completed', output: { requirement: spec } };
     },
   };
 }
@@ -177,6 +188,14 @@ export function design(rt?: ModuleRuntime): Handler {
       const design = inv.commits.design?.value as DesignSpec | undefined;
       if (!design) return missing;
       checkSpec(design, req);
+      rt!.document(ctx, {
+        source: ref(design),
+        group: req.id,
+        title: design.title,
+        kind: 'design',
+        markdown: renderSpec(design),
+        value: design,
+      });
       return { status: 'completed', output: { design } };
     },
   };

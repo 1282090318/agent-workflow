@@ -1,4 +1,5 @@
-import { randomUUID } from 'node:crypto';
+import { Documents } from './documents';
+import type { Document, Ref } from '@weave/workflow-modules/shared';
 import { Database, Conflict } from '@weave/dao';
 import {
   createWorkflow,
@@ -39,6 +40,7 @@ export class Service {
   readonly db: Database;
   readonly library: Library;
   readonly events: Events;
+  readonly documents: Documents;
   readonly ext: Extensions;
   private config: Config;
   private live = new Map<string, Session>();
@@ -58,6 +60,9 @@ export class Service {
       client: options.client,
       locks: new WriteCoordinator(),
     };
+    this.documents = new Documents(this.db, this.library, this.config.locks, (runId) =>
+      this.events.publish({ runId, type: 'artifact.changed', payload: {} }),
+    );
   }
   get filter() {
     return redactor(this.library.secrets());
@@ -85,16 +90,20 @@ export class Service {
       ...Object.keys(job.interactions).map((id) => ['interaction', id] as [string, string]),
       ...Object.keys(job.operations).map((id) => ['operation', id] as [string, string]),
     ];
-    const result = this.db.save({
-      id: run.id,
-      expectedVersion: before,
-      status: run.status,
-      summary: this.filter.clean(summary(next)),
-      snapshot: next,
-      links,
-      ready,
-      type: event,
-      payload: { nodeInvocationId: slot?.id, version: next.version, status: run.status },
+    const result = this.db.transaction(() => {
+      if (event === 'document.published' && slot?.state.document)
+        this.documents.register(job, slot.state.document as Document);
+      return this.db.save({
+        id: run.id,
+        expectedVersion: before,
+        status: run.status,
+        summary: this.filter.clean(summary(next)),
+        snapshot: next,
+        links,
+        ready,
+        type: event,
+        payload: { nodeInvocationId: slot?.id, version: next.version, status: run.status },
+      });
     });
     job.version = result.version;
     job.seq = result.event.seq;
@@ -135,6 +144,7 @@ export class Service {
     return row.snapshot;
   }
   recover() {
+    this.documents.recover();
     const rows = this.db.runs<Summary>();
     for (const { id } of rows) {
       const j = this.load(id);
@@ -164,7 +174,7 @@ export class Service {
     if (input.version != null && input.version !== workflow.version)
       throw new Conflict('VERSION_CONFLICT', workflow.version);
     const now = new Date().toISOString();
-    const title = String(input.title || input.inputs?.task || workflow.value.name)
+    const title = String(input.title || input.inputs?.task || input.inputs?.brief || workflow.value.name)
       .trim()
       .slice(0, 160);
     const job: Job = {
@@ -187,7 +197,21 @@ export class Service {
     };
     const s = this.build(job);
     s.rt.current();
-    job.run = s.engine.create(workflow.value.graph, input.inputs ?? {});
+    const inputs = structuredClone(input.inputs ?? {});
+    const fields = workflow.value.graph.nodes.find((n) => n.type === 'start')?.config.outputs as Record<
+      string,
+      string
+    >;
+    for (const [name, type] of Object.entries(fields ?? {})) {
+      if (type.replace(/\?$/, '') === 'DesignSpec' && inputs[name] != null)
+        inputs[name] = this.documents.design(input.workspaceId, inputs[name] as Ref);
+      if (type.replace(/\?$/, '') === 'RequirementSpec' && inputs[name] != null) {
+        const doc = this.documents.read(input.workspaceId, inputs[name] as Ref);
+        if (doc.kind !== 'requirement') throw Error('INVALID_REQUIREMENT');
+        inputs[name] = doc.value;
+      }
+    }
+    job.run = s.engine.create(workflow.value.graph, inputs);
     this.persist(job, 'run.created');
     this.db.afterCommit(() => {
       this.live.set(job.run.id, s);
@@ -238,6 +262,7 @@ export class Service {
       this.drain();
       await Promise.all(this.active.values());
     }
+    await this.documents.idle();
   }
   snapshot(id: string) {
     const view = snapshot(this.load(id));
@@ -313,6 +338,7 @@ export class Service {
     this.events.close();
     await Promise.all([...this.active.values()]);
     for (const { rt } of this.live.values()) await rt.close(false);
+    await this.documents.idle();
     this.db.close();
   }
 }
