@@ -1,0 +1,14 @@
+{
+  "name": "@weave/tools",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "exports": {
+    ".": "./src/index.ts",
+    "./ask-user": "./src/ask-user/index.ts",
+    "./agent-manage": "./src/agent-manage/index.ts"
+  },
+  "dependencies": {
+    "@weave/tool": "1.0.0"
+  }
+}

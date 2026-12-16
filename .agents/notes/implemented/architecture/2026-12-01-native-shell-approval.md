@@ -24,3 +24,5 @@ Status: implemented
 只适用于信任后端与工作区、能理解具体命令的本地单人模式。批准 Shell 即接受其本机权限，不代表与普通文件工具同等安全。无人批准时，需要 Shell 的调用不能推进。需求分析自身不获得 Shell 权限，见[分析工作流](2026-12-01-requirements-discussion-workflow.md)。
 
 关联记录审计：与[基础层存储及权限](2026-12-01-workflow-primitives.md)部分重叠，基础层只发布工具请求，不绑定审批 UI 或操作系统。与已否决的[浏览器目录持久化](../../rejected/feature/2026-12-01-weave-persistence-and-editable-artifacts.md)仅在目录授权上重叠，不继承浏览器文件句柄。
+
+授权与等待的通用检查点见[工具结算](2026-12-16-tool-resumption.md)。
