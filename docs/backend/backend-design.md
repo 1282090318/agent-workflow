@@ -4,7 +4,7 @@
 
 ## 1. 组装
 
-两个应用与十四个私有包按[工程结构](../../plan/architecture/package-structure.md)分工。Web 挂载 Client，Client 仅从 `@weave/core/public` 导入类型。Server 载入配置、启动 Core、监听回环地址并负责关闭。工作流引擎仅处理定义、依赖、调用与输出，不导入业务处理器。
+两个应用与十四个私有包按[工程结构](../architecture.md#4-包分工与源码依赖)分工。Web 挂载 Client，Client 仅从 `@weave/core/public` 导入类型。Server 载入配置、启动 Core、监听回环地址并负责关闭。工作流引擎仅处理定义、依赖、调用与输出，不导入业务处理器。
 
 Core 为 [Agent](../../packages/agent-node/README.md) 和独立工具节点注入文件、Shell、业务提问工厂。通用执行器管理注册、批次和恢复，不依赖具体工具包。
 

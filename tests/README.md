@@ -1,6 +1,6 @@
 # 织序重构验收记录
 
-2026-12-16 在 Linux x86_64、Node.js 24.24.0、npm 11.21.3、Git 2.53.0 和 Chromium 158.0.8127.18 上执行。范围按[路线](../plan/roadmap.md)和[回归矩阵](../plan/testing/README.md)整理。使用方法见[项目说明](../README.md)。
+2026-12-16 在 Linux x86_64、Node.js 24.24.0、npm 11.21.3、Git 2.53.0 和 Chromium 158.0.8127.18 上执行。范围按[验收路径](../docs/testing.md#2-六组验收场景)和[回归矩阵](../docs/testing.md#5-跨模块回归矩阵)整理。使用方法见[项目说明](../README.md)。
 
 ## 复跑
 

@@ -27,6 +27,6 @@ npm start
 
 ## 工程入口
 
-[使用与设计文档](docs/README.md)列出各应用和私有包的详细说明。[目标设计](plan/README.md)记录总体约束与验收范围。[贡献指南](CONTRIBUTING.md)说明本地开发与提交约定。
+从[文档总览](docs/README.md)查找教程与接口，按[架构与包分工](docs/architecture.md#4-包分工与源码依赖)进入各包说明。[测试策略](docs/testing.md)列出跨模块验收场景。[贡献指南](CONTRIBUTING.md)说明本地开发与提交约定。
 
 [验收记录](tests/README.md)保留分阶段的测试范围和限制。[浏览器回归](tests/e2e/README.md)说明截图采集方法。[真实供应商测试](tests/live/README.md)需单独启用并产生费用。
