@@ -23,3 +23,5 @@ Windows 原生 Shell 调用通过 `cmd.exe` 包装。超时或取消时只终止
 ## Testing
 
 `tests/run-service.test.ts` 用 Windows 后台进程持有管道，分别触发超时和取消，并校验空退出码与已捕获的输出。正常完成的路径由 Shell 审批和执行日志测试覆盖。
+
+实例与进程生命周期见[进程所有权](../architecture/2026-12-16-process-ownership.md)。

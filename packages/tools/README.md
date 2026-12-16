@@ -25,3 +25,13 @@
 搜索由独立 Worker 运行，默认 10 秒超时。`path` 缩小范围，`includeIgnored` 可包含普通忽略项，搜索不跟随目录链接。`limit` 默认 200、最大 1000，模型展示上限 30000 码点。续页按实际展示的 `cursor` 重发原查询。`SOURCE_CHANGED` 要求重新定位。目录整体没有快照保证。
 
 写入先检查全部目标和上下文，等待授权不持锁。持锁后重查路径和补丁唯一性。文本采用 UTF-8，已有 BOM 保留，补丁保留未变行的换行。文件分别写入临时文件再更名，跨文件不保证原子性。`WRITE_FAILED` 附各路径状态，未知结果进入核对。运行 `node --import tsx --test packages/tools/tests/file.test.ts` 可验证真实临时目录中的竞争、分页和审批。
+
+## Shell
+
+`createShellTools({cwd, owner, stream})` 从 `@weave/tools/shell` 返回 `tools` 和异步 `close()`。每个实例独占一个工厂返回值。`owner` 含实例 ID 与 `notify` 退出回调，缺省时只支持独立前台命令。`stream` 为每个输出流创建一个脱敏器，按序调用 `write` 和 `end`。`env` 显式补充子进程环境，宿主默认只传系统路径、用户目录、临时目录和语言相关变量。
+
+`shell` 接受 `command`、可选 `cwd`、`description`、`background` 与正安全整数 `timeout_ms`。前台默认 120 秒，计时从启动成功开始。每次执行独立解释器。指定 `executable` 不可用直接失败。自动选择按 Linux 的 bash、sh，macOS 的 zsh、bash、sh，Windows 的 pwsh、powershell.exe 顺序查找。审批展现解析后的工作目录、命令和有效时限。
+
+前台返回退出码、终止原因、是否确认退出及 stdout、stderr 的有界节选。后台返回 `process_id`，启动成功不承诺服务就绪。`shell_stop` 只接受当前实例的标识。退出时 `notify` 收到状态，异常退出再附最多 5000 个码点。Unix 使用进程组，Windows 包装器在执行命令前加入关闭时清理的 Job Object。回收调用 `close()`，返回 false 表示清理未确认。
+
+Shell 无沙箱，可以访问文件工具授权范围以外的资源。启动前需审查完整命令。独立测试见 [Shell 进程测试](tests/shell.test.ts)。

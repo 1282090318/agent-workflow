@@ -26,3 +26,5 @@ Status: implemented
 关联记录审计：与[基础层存储及权限](2026-12-01-workflow-primitives.md)部分重叠，基础层只发布工具请求，不绑定审批 UI 或操作系统。与已否决的[浏览器目录持久化](../../rejected/feature/2026-12-01-weave-persistence-and-editable-artifacts.md)仅在目录授权上重叠，不继承浏览器文件句柄。
 
 授权与等待的通用检查点见[工具结算](2026-12-16-tool-resumption.md)。
+
+实例与进程生命周期见[进程所有权](../architecture/2026-12-16-process-ownership.md)。
