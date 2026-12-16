@@ -5,7 +5,7 @@ import {
 } from '@xyflow/react';
 import '@xyflow/react/dist/style.css';
 import Icon from '../../shared/components/Icon';
-import {executionLink} from '../../../shared/execution-routes';
+import {executionLink} from '../../reference/execution-routes';
 import {
     active, api, ApiError, executionRows, executionRoundTasks, invocationRound, nodeNames, phases, removeExecutor, statuses, validateConnection, visibleLinks,
     type Diagram, type GraphNode, type Link, type Positions, type Review, type Run, type Snapshot,

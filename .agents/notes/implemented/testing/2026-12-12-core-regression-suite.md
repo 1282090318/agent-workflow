@@ -32,3 +32,7 @@ Status: implemented
 用 `npm test` 核对通过数及平台专用跳过项，用 `npm run build` 检查测试类型与前端构建。完整测试仍需要可启动本机 Git，无需真实模型或外部网络。
 
 新版界面契约见[工作台与图引擎](../feature/2026-12-16-workbench-contract.md)。
+
+## 默认验证入口
+
+默认入口收集 `packages/*/tests/*.test.ts`、`tests/integration` 和 `tests` 下的前端参照用例。旧服务端专用测试随旧实现移除，调用配对、权限、SQL 回滚、重启位置和失效通知由新包与集成测试约束。`npm run test:e2e` 和 `npm run baseline` 分开验证真实 API 与固定样本。

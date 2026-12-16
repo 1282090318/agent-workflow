@@ -7,7 +7,7 @@
 在仓库根目录运行 npm ci 和 npx playwright install chromium。启动独立的开发服务，另开终端采集。脚本覆盖 [baseline](baseline/) 中的图片，查看 git diff 后再决定是否接受变化。
 
 ```sh
-PORT=4317 DATA_PATH=:memory: DEEPSEEK_API_KEY='' npm run dev
+npm run baseline:dev
 # 第二个终端
 npm run baseline
 ```
@@ -23,3 +23,7 @@ npm run baseline
 | parallel、report | 进入并行验证，选保存逻辑并读取报告 | 桌面显示画布，700px 显示列表，两者均展示同一节点的第二次发言 |
 
 脚本另在 1180、1100、700、600px 两侧各取 1px，检查页面横向溢出及相应的输入区、侧栏和执行区布局。旧版没有通用子图编辑和版本核对场景。
+
+## 新工作台回归
+
+安装浏览器后在仓库根目录运行 `npm run build` 和 `npm run test:e2e`。[工作台用例](workbench.mjs)启动一个仅监听本机的生产实例，使用临时主目录、数据库和空密钥。它验证空白图保存与运行、目录弹窗、屏幕断点、刷新后定位任务、键盘关闭报告、导入独立提问节点、保存草稿和正式消费。此命令不覆盖旧参考图。

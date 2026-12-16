@@ -1,5 +1,5 @@
 import {useCallback, useEffect, useRef, useState, type FormEvent} from 'react';
-import type {ChoiceAnswer} from '../../../shared/conversation';
+import type {ChoiceAnswer} from '../../reference/conversation';
 import Icon from '../../shared/components/Icon';
 import WorkspaceDialog from './WorkspaceDialog';
 import PanelResize from './PanelResize';

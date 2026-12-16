@@ -241,7 +241,7 @@ function App() {
             工作流库
           </button>
           <button className="quiet" onClick={() => navigate('settings')}>
-            <i className="bi bi-sliders" />
+            <Icon name="sliders" size={14} />
             资源设置
           </button>
         </div>

@@ -2,7 +2,7 @@ import {useLayoutEffect, useMemo, useRef, useState} from 'react';
 import {Background, MarkerType, Panel, Position, ReactFlow, type Edge, type Node, type ReactFlowInstance} from '@xyflow/react';
 import CanvasControls from './CanvasControls';
 import CanvasNodes from './CanvasNodes';
-import {executionLink} from '../../../shared/execution-routes';
+import {executionLink} from '../../reference/execution-routes';
 import WorkflowNodeFields from './WorkflowNodeFields';
 import {addExecutor, fromVersion, validateDraft, type Draft} from './workflowDraft';
 import {api, ApiError, decodeMarkdown, executionRows, nodeNames, removeExecutor, specPath, validateConnection,

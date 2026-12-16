@@ -1,4 +1,4 @@
-import type { DiscussionEntry } from '../../shared/conversation.ts';
+import type { DiscussionEntry } from '../../reference/conversation.ts';
 
 export type RunStatus = 'running' | 'waiting' | 'completed' | 'cancelled' | 'interrupted' | 'failed';
 

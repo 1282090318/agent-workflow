@@ -7,15 +7,15 @@
     "node": ">=22.13"
   },
   "scripts": {
-    "dev": "node --import tsx src/server/index.ts",
+    "dev": "node --import tsx apps/server/src/index.ts",
     "build": "npm run check && vite build",
-    "start": "node --import tsx src/server/index.ts --production",
-    "test": "node --import tsx --test \"**/*.test.ts\"",
+    "start": "node --import tsx apps/server/src/index.ts --production",
+    "test": "node --import tsx --test \"tests/**/*.test.ts\" \"packages/*/tests/*.test.ts\"",
     "baseline": "node tests/e2e/baseline.mjs",
     "verify-notes": "tsx .agents/skills/write-notes-like-deepseek/scripts/verify-agent-note-tree.ts && tsx .agents/skills/write-notes-like-deepseek/scripts/verify-agent-note-format.ts && tsx .agents/skills/write-notes-like-deepseek/scripts/verify-archived-agent-notes.ts",
     "check": "tsc --noEmit && node scripts/check-boundaries.mjs",
-    "dev:preview": "node --import tsx apps/server/src/index.ts",
-    "build:preview": "npm run check && vite build apps/web --outDir ../../dist --emptyOutDir"
+    "baseline:dev": "vite --host 127.0.0.1 --port 4317 --strictPort --config tests/e2e/reference.config.ts",
+    "test:e2e": "node tests/e2e/workbench.mjs"
   },
   "dependencies": {
     "@xyflow/react": "^12.10.0",

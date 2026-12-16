@@ -1,6 +1,6 @@
-import type {AnalysisConversation, AnswerDraft, ChoiceQuestion, ChoiceAnswer} from '../../../shared/conversation';
-import {executionLink, executionRoutes} from '../../../shared/execution-routes';
-import type {MergeResults, ReviewResults, TaskResults} from '../../../shared/execution-results';
+import type {AnalysisConversation, AnswerDraft, ChoiceQuestion, ChoiceAnswer} from '../../reference/conversation';
+import {executionLink, executionRoutes} from '../../reference/execution-routes';
+import type {MergeResults, ReviewResults, TaskResults} from '../../reference/execution-results';
 export type TaskRow = {runId: string; kind: Kind; workspaceId: string; workspacePath: string; title: string; phase: string; status: Run['status']; done: boolean};
 
 export type Stage = 'req' | 'graph' | 'delivery';

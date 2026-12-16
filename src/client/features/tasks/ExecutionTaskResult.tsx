@@ -1,4 +1,4 @@
-import type {TaskResults} from '../../../shared/execution-results';
+import type {TaskResults} from '../../reference/execution-results';
 
 export default function ExecutionTaskResult({results, round, taskId}: {results?: TaskResults; round: number; taskId: string}) {
     const roundResults = results?.[round];

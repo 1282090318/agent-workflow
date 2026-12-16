@@ -1,4 +1,5 @@
 type IconName =
+  | 'sliders'
   | 'diagram-3-fill'
   | 'folder-fill'
   | 'folder-plus'

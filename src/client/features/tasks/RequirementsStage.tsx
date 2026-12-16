@@ -1,5 +1,5 @@
 import {useEffect, useMemo, useRef, useState, type ReactNode} from 'react';
-import {validAnswer, type AnswerDraft, type ChoiceAnswer} from '../../../shared/conversation';
+import {validAnswer, type AnswerDraft, type ChoiceAnswer} from '../../reference/conversation';
 import Icon from '../../shared/components/Icon';
 import MarkdownText from '../../shared/components/MarkdownText';
 import {

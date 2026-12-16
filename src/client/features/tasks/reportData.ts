@@ -1,4 +1,4 @@
-import type {LogEntry, RunStatus} from '../../../server/runs/log-types';
+import type {LogEntry, RunStatus} from './reference-log-types';
 export type {LogEntry};
 export type LogPage = {entries: LogEntry[]; more: boolean; status: RunStatus};
 
