@@ -1,11 +1,11 @@
 import { useEffect, useRef, useState } from 'react';
-import { SpecField, HandoffField, targets } from '../delivery/Specifications';
-import type { Catalog, Workflow, Handoff, Summary, Resource, Values } from '@weave/core/public';
+import NewTask, { useTaskDraft } from '../workspace/NewTask';
+import { targets } from '../delivery/Specifications';
+import type { Catalog, Workflow, Summary, Resource } from '@weave/core/public';
 import { api, request, status, type NodeCatalog } from '../api/index';
 import ThemePicker from '../theme/ThemePicker';
 import Resources from '../settings/Resources';
 import Editor, { blank } from '../workflow/Editor';
-import WorkspaceDialog from '../workspace/WorkspaceDialog';
 import PanelResize from './PanelResize';
 import Run from '../workspace/Run';
 import Icon from '../primitives/Icon';
@@ -21,6 +21,7 @@ import '../approval/queue.css';
 import '../conversation/conversation.css';
 import '../layout/responsive.css';
 import '../theme/views.css';
+import './home.css';
 
 const current = () => location.hash.slice(1) || 'home';
 export function App() {
@@ -28,24 +29,20 @@ export function App() {
     [types, define] = useState<NodeCatalog>(),
     [runs, list] = useState<Summary[]>([]);
   const [route, setRoute] = useState(current()),
-    [error, problem] = useState(''),
-    [busy, pending] = useState(false);
+    [error, problem] = useState('');
   const [draft, edit] = useState<Resource<Workflow>>();
   const [search, filter] = useState(''),
-    [drawer, toggle] = useState(false),
-    [dialog, browse] = useState(false);
-  const [workspace, bind] = useState(localStorage.getItem('workspace') ?? ''),
-    [flow, choose] = useState(''),
-    [inputs, fill] = useState<Record<string, string>>({});
-  const [handoff, setHandoff] = useState<Handoff>();
-  function selectFlow(value: string) {
-    choose(value);
-    setHandoff(undefined);
+    [drawer, toggle] = useState(false);
+  const [collapsed, collapse] = useState(() => localStorage.getItem('weave.collapsed') === 'true');
+  function fold() {
+    localStorage.setItem('weave.collapsed', String(!collapsed));
+    collapse(!collapsed);
   }
   const side = useRef<HTMLElement>(null),
-    trigger = useRef<HTMLButtonElement>(null),
     menu = useRef<HTMLButtonElement>(null);
-  const area = useRef<HTMLTextAreaElement>(null);
+  const taskDraft = useTaskDraft();
+  const { bind, fill, selectFlow, prefer, choose, setHandoff } = taskDraft;
+  const filePicker = useRef<HTMLInputElement>(null);
   const id = route.startsWith('run/') ? route.slice(4) : '';
   const refresh = () =>
     api
@@ -71,6 +68,11 @@ export function App() {
   useEffect(() => {
     if (!drawer) return;
     const el = side.current!;
+    const narrow = matchMedia('(max-width: 1100px)');
+    const closeDrawer = () => {
+      if (!narrow.matches) toggle(false);
+    };
+    narrow.addEventListener('change', closeDrawer);
     el.querySelector('button')?.focus();
     const key = (e: KeyboardEvent) => {
       if (e.key === 'Escape') toggle(false);
@@ -84,6 +86,7 @@ export function App() {
     };
     el.addEventListener('keydown', key);
     return () => {
+      narrow.removeEventListener('change', closeDrawer);
       el.removeEventListener('keydown', key);
       menu.current?.focus();
     };
@@ -96,20 +99,17 @@ export function App() {
     setRoute(to);
     toggle(false);
   }
-  const ws = catalog?.workspaces.find((r) => r.id === workspace);
-  const wf = catalog?.workflows.find((r) => r.id === flow) ?? catalog?.workflows[0];
-  const fields =
-    (wf?.value.graph.nodes.find((n) => n.type === 'start')?.config.outputs as Record<string, string>) ?? {};
-  const first = Object.keys(fields).find((k) => fields[k] === 'String');
-  const title = id
-    ? (runs.find((r) => r.id === id)?.title ?? '查看任务')
-    : draft
-      ? '编辑工作流'
-      : route === 'settings'
-        ? '资源设置'
-        : route === 'library'
-          ? '工作流库'
-          : '新建任务';
+  const title = draft
+    ? '编辑工作流'
+    : id
+      ? (runs.find((r) => r.id === id)?.title ?? '查看任务')
+      : route === 'agents'
+        ? 'Agent 管理'
+        : route === 'settings'
+          ? '资源设置'
+          : route === 'library'
+            ? '工作流库'
+            : '新建任务';
   const visible = runs.filter((r) => r.title.toLowerCase().includes(search.trim().toLowerCase()));
   const finished = (r: Summary) => ['completed', 'failed', 'cancelled', 'blocked'].includes(r.status);
   function task(r: Summary) {
@@ -138,34 +138,6 @@ export function App() {
       </button>
     );
   }
-  async function start() {
-    if (!ws || !wf || busy) return;
-    pending(true);
-    problem('');
-    try {
-      const values: Values = {};
-      for (const [name, type] of Object.entries(fields)) {
-        const value = inputs[name] ?? '';
-        if (!value.trim() && type.endsWith('?')) continue;
-        if (!value.trim()) throw Error('请填写 ' + name);
-        values[name] = type.startsWith('String') ? value : JSON.parse(value);
-      }
-      const result = await request<Summary>('runs', {
-        workspaceId: ws.id,
-        workflowId: wf.id,
-        version: wf.version,
-        inputs: values,
-        handoff,
-      });
-      fill({});
-      navigate('run/' + result.id);
-      void refresh();
-    } catch (e) {
-      problem((e as Error).message);
-    } finally {
-      pending(false);
-    }
-  }
   function copy(value: Workflow) {
     edit({ id: '', version: 0, value: { ...structuredClone(value), builtIn: false } });
   }
@@ -191,7 +163,7 @@ export function App() {
     }
   }
   return (
-    <div className="app" data-screen={route}>
+    <div className="app" data-screen={route} data-collapsed={collapsed}>
       {drawer && (
         <button
           className="drawer-shade"
@@ -208,8 +180,27 @@ export function App() {
           <div className="brand-title">
             织序 <small>WEAVE</small>
           </div>
+          {drawer && (
+            <button
+              className="icon-btn close-navigation"
+              aria-label="收起导航"
+              onClick={() => toggle(false)}
+            >
+              <Icon name="x-lg" size={16} />
+            </button>
+          )}
         </div>
-        <button className="new-task" onClick={() => navigate('home')}>
+        <button
+          className="new-task"
+          onClick={() => {
+            if (!draft && route !== 'home') {
+              prefer('project');
+              setHandoff(undefined);
+              choose('');
+            }
+            navigate('home');
+          }}
+        >
           <Icon name="plus-lg" size={14} />
           新建任务
         </button>
@@ -244,7 +235,9 @@ export function App() {
                 <summary className="workspace-row">
                   <Icon name="chevron-down" size={11} />
                   <Icon name="folder-fill" size={16} />
-                  {catalog?.workspaces.find((w) => w.id === key)?.value.name ?? '已移除的工作区'}
+                  <span>
+                    {catalog?.workspaces.find((w) => w.id === key)?.value.name ?? '已移除的工作区'}
+                  </span>
                 </summary>
                 {items.filter((r) => !finished(r)).map(task)}
                 {items.some(finished) && (
@@ -261,11 +254,27 @@ export function App() {
           })}
         </div>
         <div className="side-foot">
-          <button className="quiet" onClick={() => navigate('library')}>
+          <button
+            className="quiet"
+            aria-current={route === 'agents' ? 'page' : undefined}
+            onClick={() => navigate('agents')}
+          >
+            <Icon name="person" size={16} />
+            Agent 管理
+          </button>
+          <button
+            className="quiet"
+            aria-current={route === 'library' ? 'page' : undefined}
+            onClick={() => navigate('library')}
+          >
             <Icon name="diagram-3-fill" size={14} />
             工作流库
           </button>
-          <button className="quiet" onClick={() => navigate('settings')}>
+          <button
+            className="quiet"
+            aria-current={route === 'settings' ? 'page' : undefined}
+            onClick={() => navigate('settings')}
+          >
             <Icon name="sliders" size={14} />
             资源设置
           </button>
@@ -285,8 +294,20 @@ export function App() {
         <header className="topbar">
           <div className="title-row">
             <button
+              className="icon-btn fold-toggle"
+              aria-controls="sidebar"
+              aria-expanded={!collapsed}
+              aria-label={collapsed ? '展开侧栏' : '折叠侧栏'}
+              title={collapsed ? '展开侧栏' : '折叠侧栏'}
+              onClick={fold}
+            >
+              <Icon name="layout-sidebar" size={17} />
+            </button>
+            <button
               ref={menu}
               className="icon-btn sidebar-trigger"
+              aria-expanded={drawer}
+              aria-controls="sidebar"
               aria-label="打开任务列表"
               onClick={() => toggle(true)}
             >
@@ -300,6 +321,11 @@ export function App() {
           <div className="notice" role="alert">
             {error} <button onClick={load}>重新读取</button>
           </div>
+        )}
+        {!catalog && !error && (
+          <p className="empty" role="status">
+            正在读取工作台…
+          </p>
         )}
         {catalog &&
           types &&
@@ -335,27 +361,33 @@ export function App() {
                 navigate('home');
               }}
             />
-          ) : route === 'settings' ? (
-            <Resources catalog={catalog} types={types} reload={load} />
+          ) : route === 'settings' || route === 'agents' ? (
+            <Resources
+              key={route}
+              agents={route === 'agents'}
+              catalog={catalog}
+              types={types}
+              reload={load}
+            />
           ) : route === 'library' ? (
             <section className="page stack">
               <div className="row">
                 <button className="primary" onClick={() => copy({ name: '新工作流', graph: blank() })}>
                   空白工作流
                 </button>
-                <label className="button">
-                  导入 JSON
-                  <input
-                    hidden
-                    type="file"
-                    accept=".json"
-                    onChange={(e) => {
-                      const file = e.target.files?.[0];
-                      if (file) void importFile(file);
-                      e.target.value = '';
-                    }}
-                  />
-                </label>
+                <button onClick={() => filePicker.current?.click()}>导入 JSON</button>
+                <input
+                  ref={filePicker}
+                  aria-label="导入 JSON 文件"
+                  hidden
+                  type="file"
+                  accept=".json"
+                  onChange={(e) => {
+                    const file = e.target.files?.[0];
+                    if (file) void importFile(file);
+                    e.target.value = '';
+                  }}
+                />
               </div>
               {catalog.workflows.map((w) => (
                 <div key={w.id} className="resource-row">
@@ -394,169 +426,16 @@ export function App() {
               ))}
             </section>
           ) : (
-            <section className="view-home">
-              <div className="home-inner">
-                <h2 className="home-title">今天想完成什么？</h2>
-                <p className="home-lede">描述你的目标，选择本机工作区和工作流。</p>
-                <form
-                  className="composer"
-                  onSubmit={(e) => {
-                    e.preventDefault();
-                    void start();
-                  }}
-                >
-                  {first && (
-                    <textarea
-                      ref={area}
-                      aria-label={first}
-                      placeholder="例如，保存笔记时去掉标题首尾空格…"
-                      value={inputs[first] ?? ''}
-                      onInput={(e) => {
-                        const el = e.currentTarget;
-                        el.style.height = 'auto';
-                        el.style.height = Math.min(260, el.scrollHeight) + 'px';
-                      }}
-                      onChange={(e) => fill({ ...inputs, [first]: e.target.value })}
-                      onKeyDown={(e) => {
-                        if (!e.nativeEvent.isComposing && e.key === 'Enter' && (e.metaKey || e.ctrlKey)) {
-                          e.preventDefault();
-                          void start();
-                        }
-                      }}
-                    />
-                  )}
-                  {Object.entries(fields)
-                    .filter(([k]) => k !== first)
-                    .map(([k, type]) =>
-                      type === 'DesignSpec' ? (
-                        <SpecField
-                          key={workspace + k}
-                          workspaceId={workspace}
-                          value={inputs[k] ?? ''}
-                          change={(v) => fill({ ...inputs, [k]: v })}
-                        />
-                      ) : (
-                        <label key={k} className="additional">
-                          {k} · {type}
-                          <textarea
-                            value={inputs[k] ?? ''}
-                            onChange={(e) => fill({ ...inputs, [k]: e.target.value })}
-                            placeholder={type.startsWith('String') ? '输入文本' : '输入 JSON'}
-                          />
-                        </label>
-                      ),
-                    )}
-                  {!wf && (
-                    <button type="button" className="quiet empty" onClick={() => navigate('library')}>
-                      从空白图创建工作流
-                    </button>
-                  )}
-                  <div className="composer-foot">
-                    <button
-                      type="button"
-                      className="chip"
-                      aria-label="选择工作区文件夹"
-                      title={ws ? '绑定其他目录 · ' + ws.value.path : '选择工作区文件夹'}
-                      ref={trigger}
-                      onClick={() => browse(true)}
-                    >
-                      <Icon name="folder-fill" size={16} />
-                      <span>{ws ? '绑定目录' : '选择工作区'}</span>
-                    </button>
-                    {catalog.workspaces.length > 0 && (
-                      <select
-                        className="chip"
-                        aria-label="切换工作区"
-                        title={ws?.value.path}
-                        value={ws?.id ?? ''}
-                        onChange={(e) => {
-                          bind(e.target.value);
-                          fill(
-                            Object.fromEntries(
-                              Object.entries(inputs).filter(([k]) => fields[k] !== 'DesignSpec'),
-                            ),
-                          );
-                          localStorage.setItem('workspace', e.target.value);
-                        }}
-                      >
-                        <option value="">已有工作区</option>
-                        {catalog.workspaces.map((w) => (
-                          <option key={w.id} value={w.id}>
-                            {w.value.name}
-                          </option>
-                        ))}
-                      </select>
-                    )}
-                    <select
-                      className="chip"
-                      aria-label="选择工作流"
-                      value={wf?.id ?? ''}
-                      onChange={(e) => selectFlow(e.target.value)}
-                    >
-                      {catalog.workflows.map((w) => (
-                        <option key={w.id} value={w.id}>
-                          {w.value.name}
-                        </option>
-                      ))}
-                    </select>
-                    <div className="composer-right">
-                      <button
-                        className="send"
-                        aria-label="启动工作流"
-                        disabled={
-                          !wf ||
-                          !ws ||
-                          busy ||
-                          Object.entries(fields).some(([k, t]) => !t.endsWith('?') && !inputs[k]?.trim())
-                        }
-                      >
-                        <Icon name="arrow-up" size={18} />
-                      </button>
-                    </div>
-                  </div>
-                </form>
-                {wf && <HandoffField source={wf} catalog={catalog} value={handoff} change={setHandoff} />}
-                <div className="home-hints">
-                  <button onClick={() => navigate('library')}>
-                    <Icon name="diagram-3-fill" size={13} />
-                    选择或创建工作流
-                  </button>
-                  <span>Ctrl / ⌘ + Enter 发送</span>
-                </div>
-                {first && (
-                  <div className="goal-examples">
-                    {['保存笔记时去掉标题首尾空格', '梳理项目中的待办事项', '检查表单的输入校验'].map(
-                      (text) => (
-                        <button
-                          key={text}
-                          onClick={() => {
-                            fill({ ...inputs, [first]: text });
-                            area.current?.focus();
-                          }}
-                        >
-                          {text}
-                        </button>
-                      ),
-                    )}
-                  </div>
-                )}
-              </div>
-            </section>
+            <NewTask
+              catalog={catalog}
+              draft={taskDraft}
+              navigate={navigate}
+              problem={problem}
+              load={load}
+              refresh={refresh}
+            />
           ))}
       </main>
-      {dialog && (
-        <WorkspaceDialog
-          trigger={trigger}
-          onCancel={() => browse(false)}
-          onBind={(w) => {
-            localStorage.setItem('workspace', w.id);
-            bind(w.id);
-            fill(Object.fromEntries(Object.entries(inputs).filter(([k]) => fields[k] !== 'DesignSpec')));
-            browse(false);
-            load();
-          }}
-        />
-      )}
     </div>
   );
 }

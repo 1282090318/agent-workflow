@@ -10,15 +10,17 @@ const labels = {
 };
 type Key = keyof typeof labels;
 export default function Resources({
+  agents,
   catalog,
   types,
   reload,
 }: {
+  agents: boolean;
   catalog: Catalog;
   types: NodeCatalog;
   reload: () => void;
 }) {
-  const [key, group] = useState<Key>('workspaces');
+  const [key, group] = useState<Key>(agents ? 'agent-templates' : 'workspaces');
   const [draft, set] = useState<Resource<Values>>(),
     [error, problem] = useState(''),
     [secret, credential] = useState(''),
@@ -234,7 +236,9 @@ export default function Resources({
                   type="number"
                   min={1}
                   value={String(values.outputCapability ?? '')}
-                  onChange={(e) => change('outputCapability', e.target.value ? Number(e.target.value) : undefined)}
+                  onChange={(e) =>
+                    change('outputCapability', e.target.value ? Number(e.target.value) : undefined)
+                  }
                 />
               </label>
               <label className="choice">

@@ -27,6 +27,9 @@ export default function PanelResize({
     const element = panel.current;
     const handle = separator.current;
     if (!element || !handle) return;
+    const saved = Number(localStorage.getItem(widthProperty));
+    if (typeof maxWidth === 'number' && saved >= minWidth && saved <= maxWidth)
+      element.style.setProperty(widthProperty, saved + 'px');
     const syncWidth = () => {
       const limit = typeof maxWidth === 'number' ? maxWidth : maxWidth(element);
       handle.setAttribute('aria-valuemax', String(limit));
@@ -37,13 +40,15 @@ export default function PanelResize({
     if (typeof maxWidth === 'function' && element.parentElement) observer.observe(element.parentElement);
     syncWidth();
     return () => observer.disconnect();
-  }, [panel, maxWidth]);
+  }, [panel, maxWidth, minWidth, widthProperty]);
 
   function resize(width: number) {
     const element = panel.current;
     if (!element) return;
     const limit = typeof maxWidth === 'number' ? maxWidth : maxWidth(element);
-    element.style.setProperty(widthProperty, `${Math.min(limit, Math.max(minWidth, width))}px`);
+    const next = Math.min(limit, Math.max(minWidth, width));
+    element.style.setProperty(widthProperty, next + 'px');
+    if (typeof maxWidth === 'number') localStorage.setItem(widthProperty, String(next));
   }
 
   return (

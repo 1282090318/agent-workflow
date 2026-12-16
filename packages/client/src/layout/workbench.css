@@ -76,7 +76,7 @@ a {
 }
 .sidebar {
   position: relative;
-  width: var(--tasks-rail-width, var(--rail-default, 288px));
+  width: var(--tasks-rail-width, var(--rail-default, 280px));
   min-width: 0;
   display: flex;
   flex-direction: column;
@@ -441,7 +441,7 @@ a {
   color: var(--muted);
 }
 .composer {
-  margin-top: 28px;
+  margin-top: 16px;
   border: 1px solid var(--line-strong);
   border-radius: 18px;
   background: var(--surface);
@@ -636,7 +636,7 @@ a {
     display: none;
   }
   .task-row {
-    padding-inline: 6px 29px;
+    padding-inline: 6px;
   }
   .side-foot {
     padding-inline: 0;

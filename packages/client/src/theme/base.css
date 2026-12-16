@@ -261,6 +261,3 @@ option {
   background: var(--surface);
   color: var(--ink);
 }
-.main .pending-panel {
-  background: var(--surface);
-}
