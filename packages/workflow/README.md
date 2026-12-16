@@ -46,3 +46,7 @@ const run = await engine.start(
 ## 命令与事务
 
 持久化宿主可以向 `createWorkflow` 提供 `afterCommit`。取消命令先登记运行状态，待事务成功后再发出中断信号。不存在事务的内存宿主直接通知。等待中的节点通过 `wake` 重新具备调度资格，暂停状态仍需显式解除。
+
+## 导入边界
+
+图对象只接受 `nodes` 和 `edges`。节点由 `id`、`type`、`config` 和可选 `label` 构成，反馈边才接受 `map`。布局与运行实例单独保存。嵌套错误沿父节点路径返回。

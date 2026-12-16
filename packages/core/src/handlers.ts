@@ -15,6 +15,7 @@ import { definition, modelFor, type Runtime } from './runtime';
 import { builtins } from './catalog';
 
 export type Extensions = {
+  strictForms?: boolean;
   stages?: (runtime: Runtime) => Record<string, Handler>;
   modules?: (runtime?: Runtime) => Record<string, Handler>;
   records?: Record<string, (v: unknown) => boolean>;
@@ -41,11 +42,18 @@ export function handlers(c: Catalog, ext: Extensions = {}, rt?: Runtime) {
             : '';
       if (Object.hasOwn(stages, key)) return stages[key];
     }
+    if (
+      node.config.execution !== undefined ||
+      (node.type === 'module' &&
+        ['task-prepare', 'task-collect', 'task-agent'].includes(String(node.config.name)))
+    )
+      throw Error('INTERNAL_STAGE');
     if (node.type === 'agent')
       return {
         version: 1,
         ports: () => ({ inputs: { task: 'String' }, outputs: { text: 'String', data: 'JSON' } }),
         validate(config) {
+          if (Boolean(config.template) === Boolean(config.definition)) throw Error('INVALID_AGENT_SOURCE');
           const d = definition(c, config);
           const model = modelFor(c, d);
           binding(d, model, toolRegistry);
@@ -95,8 +103,32 @@ export function handlers(c: Catalog, ext: Extensions = {}, rt?: Runtime) {
         },
         execute: (ctx) => rt!.independent(ctx),
       };
-    if (node.type === 'module' && Object.hasOwn(modules, String(node.config.name)))
-      return modules[String(node.config.name)];
+    if (node.type === 'module' && Object.hasOwn(modules, String(node.config.name))) {
+      const handler = modules[String(node.config.name)];
+      if (!ext.strictForms) return handler;
+      return {
+        ...handler,
+        validate(config) {
+          handler.validate?.(config);
+          const form = handler.form ?? {};
+          for (const key of Object.keys(config))
+            if (!['name', 'implementation'].includes(key) && !Object.hasOwn(form, key))
+              throw Error('INVALID_MODULE_FIELD ' + key);
+          for (const [k, desc] of Object.entries(form)) {
+            const field = desc as Values,
+              value = config[k] ?? field.default;
+            if (field.resource !== 'agent-templates') continue;
+            for (const template of field.type === 'array' ? (value as string[]) : [value]) {
+              if (typeof template !== 'string' || !template) throw Error('INVALID_TEMPLATE ' + k);
+              const role = definition(c, { template }),
+                model = modelFor(c, role);
+              if (model.tools === false) throw Error('TOOLS_NOT_SUPPORTED ' + template);
+              binding(role, model, toolRegistry);
+            }
+          }
+        },
+      };
+    }
     throw Error('UNKNOWN_HANDLER ' + node.config.name);
   };
   return handler;

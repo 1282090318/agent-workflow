@@ -112,9 +112,13 @@ export function modelFor(c: Catalog, d: AgentDefinition) {
   return resolveModel(m, item(c, 'providers', m.providerId).value);
 }
 export function definition(c: Catalog, config: Values): AgentDefinition {
-  const row = config.template ? item(c, 'agent-templates', String(config.template)) : undefined;
-  if (row && config.version != null && row.version !== config.version)
-    throw Error('VERSION_UNAVAILABLE ' + config.template);
+  const row = config.template
+    ? config.version == null
+      ? item(c, 'agent-templates', String(config.template))
+      : c['agent-templates'].find((r) => r.id === config.template && r.version === config.version)
+    : undefined;
+  if (config.template && !row) throw Error('VERSION_UNAVAILABLE ' + config.template);
+
   const def = structuredClone((row?.value ?? config.definition) as AgentDefinition);
   if (!def) throw Error('MISSING_AGENT');
   for (const key of [
@@ -197,6 +201,11 @@ export class Runtime {
   }
   policy(name: string) {
     if (!builtins.includes(name)) return 'allow';
+    if (
+      ['write_file', 'apply_patch'].includes(name) &&
+      (this.current().write === false || this.ws.write === false)
+    )
+      return 'deny';
     const a = this.ws.grants[name] ?? 'deny',
       b = this.current().grants[name] ?? 'deny';
     return a === 'deny' || b === 'deny' ? 'deny' : a === 'ask' || b === 'ask' ? 'ask' : 'allow';
@@ -204,12 +213,12 @@ export class Runtime {
   private client(model: Model) {
     const id = model.credential!;
     const provider = item(this.job.catalog, 'providers', id).value;
-    const client =
-      this.config.client?.(model) ??
-      createClient(model, { apiKey: this.config.library.credential(id, provider) });
+    const fixture = this.config.client?.(model);
     const run = (r: Request, stream: boolean) =>
       this.config.limit.call(async () => {
         this.checkModel(model);
+        const client =
+          fixture ?? createClient(model, { apiKey: this.config.library.credential(id, provider) });
         return client[stream ? 'stream' : 'complete'](r);
       });
     return { model, stream: (r: Request) => run(r, true), complete: (r: Request) => run(r, false) };
@@ -434,7 +443,7 @@ export class Runtime {
       if (ids.includes(a.scope)) await this.releaseRole(a.id, a.scope);
   }
   roles() {
-    return this.job.catalog['agent-templates'].map((r) => r.id);
+    return [...new Set(this.job.catalog['agent-templates'].map((r) => r.id))];
   }
   checkRole(d: AgentDefinition) {
     const model = modelFor(this.job.catalog, d);
@@ -497,7 +506,7 @@ export class Runtime {
           : policy(call);
       const streams = new Map<string, ReturnType<Runtime['redact']['stream']>>();
       const progress = (step: Step, type: string, text: string) => {
-        const key = step.requestId + type;
+        const key = step.requestId + '/' + type;
         let stream = streams.get(key);
         if (!stream) {
           stream = this.redact.stream();
@@ -544,7 +553,10 @@ export class Runtime {
         await advanceOnce();
       for (const [key, s] of streams) {
         const text = s.end();
-        if (text) host.emit?.({ key, text });
+        if (text) {
+          const [requestId, type] = key.split('/');
+          host.emit?.({ requestId, type, text });
+        }
       }
     }
     let outcome: Outcome;

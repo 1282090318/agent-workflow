@@ -354,8 +354,8 @@ export function execution(rt?: ModuleRuntime): Handler {
     }),
     form: {
       ...plannerForm,
-      integrator: { type: 'string', title: '汇总角色', default: 'integrator' },
-      reviewer: { type: 'string', title: '审查角色', default: 'reviewer' },
+      integrator: { type: 'string', resource: 'agent-templates', title: '汇总角色', default: 'integrator' },
+      reviewer: { type: 'string', resource: 'agent-templates', title: '审查角色', default: 'reviewer' },
       confirm: { type: 'boolean', title: '逐版确认', default: true },
       concurrency: { type: 'integer', title: '本轮并发上限', default: 4 },
       repairs: { type: 'integer', title: '自动修复次数', default: 3, minimum: 0 },

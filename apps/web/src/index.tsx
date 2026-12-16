@@ -167,7 +167,18 @@ function App() {
       const raw = JSON.parse(await file.text());
       const value = raw.graph ? raw : { name: file.name, graph: raw };
       await request('workflows/validate', { graph: value.graph });
-      copy(value);
+      if (
+        typeof value.name !== 'string' ||
+        !value.name.trim() ||
+        (value.layout != null &&
+          (typeof value.layout !== 'object' ||
+            Array.isArray(value.layout) ||
+            Object.values(value.layout as NonNullable<Workflow['layout']>).some(
+              (p) => !Number.isFinite(p?.x) || !Number.isFinite(p?.y),
+            )))
+      )
+        throw Error('工作流名称或布局无效。');
+      copy({ name: value.name, graph: value.graph, layout: value.layout });
     } catch (e) {
       problem((e as Error).message);
     }

@@ -193,7 +193,10 @@ export class Service {
       } catch (e) {
         const job = this.load(row.id);
         job.run.status = 'failed';
-        job.run.reason = 'INCOMPATIBLE_CHECKPOINT ' + (e as Error).message;
+        const cause = (e as Error).message;
+        job.run.reason = /REVOKED|MISSING_CREDENTIAL|RESOURCE_NOT_FOUND/.test(cause)
+          ? cause
+          : 'INCOMPATIBLE_CHECKPOINT ' + cause;
         this.persist(job, 'run.failed');
       }
     }
@@ -202,6 +205,7 @@ export class Service {
     const catalog = this.library.catalog();
     const workspace = item(catalog, 'workspaces', input.workspaceId);
     const workflow = item(catalog, 'workflows', input.workflowId);
+    this.library.pinRoles(catalog, workflow.value.graph);
     if (input.version != null && input.version !== workflow.version)
       throw new Conflict('VERSION_CONFLICT', workflow.version);
     const now = new Date().toISOString();
@@ -266,7 +270,7 @@ export class Service {
     return { ...summary(job), runId: job.run.id };
   }
   validate(graph: Graph) {
-    checkGraph(this.library.catalog(), graph, this.ext);
+    checkGraph(this.library.pinRoles(this.library.catalog(), graph), graph, this.ext);
     return { valid: true };
   }
   private schedule(id: string) {

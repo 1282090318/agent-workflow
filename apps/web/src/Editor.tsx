@@ -197,8 +197,15 @@ function Properties({
           <label>
             角色模板
             <select
-              value={String(c.template ?? '')}
+              value={
+                c.template &&
+                c.version != null &&
+                c.version !== catalog['agent-templates'].find((r) => r.id === c.template)?.version
+                  ? 'pinned/' + String(c.template)
+                  : String(c.template ?? '')
+              }
               onChange={(e) => {
+                if (e.target.value.startsWith('pinned/')) return;
                 const row = catalog['agent-templates'].find((r) => r.id === e.target.value);
                 change({
                   ...n,
@@ -209,6 +216,15 @@ function Properties({
               }}
             >
               <option value="">临时角色</option>
+              {!!c.template &&
+                c.version != null &&
+                c.version !== catalog['agent-templates'].find((r) => r.id === c.template)?.version && (
+                  <option value={'pinned/' + String(c.template)}>
+                    {catalog['agent-templates'].find((r) => r.id === c.template)?.value.name ??
+                      String(c.template)}{' '}
+                    · 固定 v{String(c.version)}
+                  </option>
+                )}
               {catalog['agent-templates'].map((r) => (
                 <option key={r.id} value={r.id}>
                   {r.value.name} v{r.version}
@@ -298,6 +314,10 @@ function Properties({
                     onChange={(e) => patch({ [key]: e.target.value === '' ? '' : Number(e.target.value) })}
                   />
                 </label>
+              );
+            if (f.resource !== 'agent-templates')
+              return (
+                <JsonField key={key} label={title} value={value} change={(v) => patch({ [key]: v })} />
               );
             if (f.type === 'array')
               return (

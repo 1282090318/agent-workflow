@@ -170,12 +170,18 @@ export function validate(
     throw Error(path + ' ' + message);
   };
   if (path === 'root') json(graph);
-  if (!Array.isArray(graph?.nodes) || !Array.isArray(graph?.edges)) fail('INVALID_GRAPH');
+  if (
+    !Array.isArray(graph?.nodes) ||
+    !Array.isArray(graph?.edges) ||
+    Object.keys(graph).some((k) => k !== 'nodes' && k !== 'edges')
+  )
+    fail('INVALID_GRAPH');
   const nodes = new Map<string, Node>();
   const shapes = new Map<string, Shape>();
   for (const n of graph.nodes) {
     if (
       !valid(n?.id) ||
+      Object.keys(n).some((k) => !['id', 'type', 'label', 'config'].includes(k)) ||
       (n.label !== undefined && typeof n.label !== 'string') ||
       nodes.has(n.id) ||
       !kinds.includes(n.type) ||
@@ -214,6 +220,9 @@ export function validate(
     if (
       !e ||
       !['data', 'control', 'feedback'].includes(e.kind) ||
+      Object.keys(e).some(
+        (k) => !['kind', 'from', 'to', 'when'].includes(k) && !(e.kind === 'feedback' && k === 'map'),
+      ) ||
       (e.kind === 'data' &&
         (!Array.isArray(e.from) || e.from.length !== 2 || !Array.isArray(e.to) || e.to.length !== 2))
     )

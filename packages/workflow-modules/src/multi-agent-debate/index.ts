@@ -51,7 +51,7 @@ export const discussionForm = {
   rounds: { title: '每题发言上限', type: 'integer', default: 12 },
   members: { title: '参与人数上限', type: 'integer', default: 8 },
   topics: { title: '议题上限', type: 'integer', default: 20 },
-  participants: { title: '可邀请的角色模板', ...strings, default: [] },
+  participants: { title: '可邀请的角色模板', resource: 'agent-templates', ...strings, default: [] },
 };
 export function validateDebate(c: Values, rt?: ModuleRuntime) {
   limits(c);
@@ -332,7 +332,10 @@ export function debate(rt?: ModuleRuntime): Handler {
     title: '主持式讨论',
     version: 1,
     ports: () => ({ inputs: { goal: 'String', material: 'JSON?' }, outputs: { discussion: 'JSON' } }),
-    form: { host: { type: 'string', title: '主持人模板', default: 'facilitator' }, ...discussionForm },
+    form: {
+      host: { type: 'string', resource: 'agent-templates', title: '主持人模板', default: 'facilitator' },
+      ...discussionForm,
+    },
     validate(c) {
       validateDebate(c, rt);
       rt?.role(String(c.host ?? 'facilitator'));

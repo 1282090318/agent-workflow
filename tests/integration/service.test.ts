@@ -246,3 +246,92 @@ test('四次运行全等待后第五次运行仍可推进', async (t) => {
   await s.idle();
   assert.equal(s.snapshot(ids[4]).status, 'completed');
 });
+
+test('固定旧角色版本，模板更新不改变已保存的图，内部阶段和非法角色配置不能导入', async (t) => {
+  const { s, input } = setup(t);
+  t.after(() => s.close());
+  const d = { name: '甲', systemPrompt: '原系统指令', tools: ['read_file', 'ask_user', 'write_file'] };
+  const role = s.library.publish('agent-templates', d);
+  const g = structuredClone(graph);
+  const c = (g.nodes[1].config = { template: role.id, version: 1 } as Record<string, unknown>);
+  const saved = s.library.publish('workflows', { graph: g, name: '指定旧版本' });
+  s.library.publish('agent-templates', { ...d, systemPrompt: '改后系统指令' }, role.id, 1);
+  assert.deepEqual(s.validate(g), { valid: true });
+  const id = s.start({ ...input, workflowId: saved.id }).id;
+  await s.idle();
+  assert.equal(Object.values(s.load(id).agents)[0].definition.systemPrompt, d.systemPrompt);
+  c.version = 3;
+  assert.throws(() => s.validate(g), /VERSION_UNAVAILABLE/);
+  c.version = 1;
+  c.execution = true;
+  assert.throws(() => s.validate(g), /INTERNAL_STAGE/);
+  delete c.execution;
+  c.parallel = -1;
+  assert.throws(() => s.validate(g), /INVALID_AGENT/);
+  assert.throws(() =>
+    s.library.publish('workflows', { name: '布局', graph, layout: { a: { x: Infinity, y: 0 } } }),
+  );
+});
+test('恢复时单独报告撤权，禁止消费旧授权的写入', async (t) => {
+  const { s, create, input, path } = setup(t);
+  const id = s.start(input).id;
+  await s.idle();
+  const w = s.library.current('workspaces', input.workspaceId);
+  s.library.publish('workspaces', { ...w.value, write: false }, w.id, w.version);
+  await s.close();
+  const recovered = create();
+  t.after(() => recovered.close());
+  recovered.recover();
+  await recovered.idle();
+  const v = recovered.snapshot(id);
+  assert.equal(v.status, 'failed');
+  assert.match(v.reason!, /TOOL_REVOKED/);
+  assert.doesNotMatch(v.reason!, /INCOMPATIBLE_CHECKPOINT/);
+  assert.equal(readFileSync(path, 'utf8'), ' title ');
+});
+
+test('供应商会话值不写入资源、回执、事件和公开轨迹，增量跨块并保持尾段类型', async (t) => {
+  const { s, dir, input } = setup(t);
+  t.after(() => s.close());
+  const key = 'private-synthetic-marker-123';
+  const provider = s.library.current('providers', 'default');
+  s.db.command({ subject: 'test', command: 'key', target: 'default', key: 'once', body: { key } }, () => ({
+    reply: s.library.setCredential(provider.id, 1, key),
+  }));
+  assert.throws(() =>
+    s.library.publish('providers', { ...provider.value, token: key } as typeof provider.value),
+  );
+  assert.throws(() => s.library.publish('workflows', { name: key, graph }), /CREDENTIAL_IN_RESOURCE/);
+  assert.doesNotMatch(JSON.stringify(s.library.catalog()), /private-synthetic-marker/);
+  for (const name of ['state.db', 'state.db-wal'])
+    assert.equal(readFileSync(join(dir, name)).includes(key), false);
+  const alt = new Service({
+    defaults: { provider: provider.value, model: s.library.current('models', 'default').value, key },
+    client: (m) => ({
+      model: m,
+      complete: async () => answer('unused'),
+      stream: async (r) => {
+        for (const text of ['消息 pri', 'vate-synthe', 'tic-marker-123', ' 完成'])
+          r.onEvent?.({ type: 'text', text });
+        return answer('消息 ' + key + ' 完成', {
+          type: 'provider-data',
+          source: 'fixture',
+          data: 'private-hidden-block',
+        });
+      },
+    }),
+  });
+  t.after(() => alt.close());
+  const w = alt.library.publish('workspaces', s.library.current('workspaces', input.workspaceId).value);
+  const flow = alt.library.publish('workflows', { name: '公开轨迹', graph });
+  const events: unknown[] = [];
+  alt.events.publish = (e) => {
+    events.push(e);
+  };
+  const { id } = alt.start({ ...input, workspaceId: w.id, workflowId: flow.id });
+  await alt.idle();
+  assert.equal(alt.snapshot(id).status, 'completed');
+  const publicData = JSON.stringify([alt.snapshot(id), alt.trace(id), events]);
+  assert.doesNotMatch(publicData, /private-synthetic-marker|private-hidden-block/);
+  assert.match(JSON.stringify(events), /"type":"text","text":"消息 \[REDACTED\] 完成"/);
+});

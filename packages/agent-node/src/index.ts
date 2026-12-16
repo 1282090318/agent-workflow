@@ -125,6 +125,17 @@ export function binding(def: AgentDefinition, model: Model, tools: Registry) {
   if (
     !def.name?.trim() ||
     !def.systemPrompt?.trim() ||
+    [def.tools, def.optionalTools].some(
+      (list) =>
+        list !== undefined &&
+        (!Array.isArray(list) || list.some((k) => typeof k !== 'string' || !k.trim())),
+    ) ||
+    (def.parallel !== undefined && (!Number.isSafeInteger(def.parallel) || def.parallel < 1)) ||
+    (def.resultBudget !== undefined &&
+      def.resultBudget !== null &&
+      (!Number.isSafeInteger(def.resultBudget) || def.resultBudget < 0)) ||
+    (def.temperature !== undefined && !Number.isFinite(def.temperature)) ||
+    (def.enableFinishTask !== undefined && typeof def.enableFinishTask !== 'boolean') ||
     (def.maxSteps !== undefined && (!Number.isSafeInteger(def.maxSteps) || def.maxSteps < 1))
   )
     throw Error('INVALID_AGENT');

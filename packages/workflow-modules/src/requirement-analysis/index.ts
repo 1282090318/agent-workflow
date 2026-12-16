@@ -43,8 +43,13 @@ export function requirements(rt?: ModuleRuntime): Handler {
     title: '需求讨论与独立审查',
     ports: () => ({ inputs: { brief: 'String' }, outputs: { requirement: 'RequirementSpec' } }),
     form: {
-      host: { type: 'string', title: '需求主持人', default: 'analyst' },
-      reviewer: { type: 'string', title: '审查主持人', default: 'requirements-reviewer' },
+      host: { type: 'string', resource: 'agent-templates', title: '需求主持人', default: 'analyst' },
+      reviewer: {
+        type: 'string',
+        resource: 'agent-templates',
+        title: '审查主持人',
+        default: 'requirements-reviewer',
+      },
       returns: { type: 'integer', title: '询问用户前的退回次数', default: 3 },
       ...discussionForm,
     },
@@ -166,7 +171,9 @@ export function design(rt?: ModuleRuntime): Handler {
     version: 1,
     title: '设计与验收条件',
     ports: () => ({ inputs: { requirement: 'RequirementSpec' }, outputs: { design: 'DesignSpec' } }),
-    form: { author: { type: 'string', title: '设计编写者', default: 'designer' } },
+    form: {
+      author: { type: 'string', resource: 'agent-templates', title: '设计编写者', default: 'designer' },
+    },
     validate(c) {
       rt?.role(String(c.author ?? 'designer'));
     },

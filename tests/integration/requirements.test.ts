@@ -172,3 +172,19 @@ test('同次响应缺少正文或同时提交多章时保留草稿，单章成�
   );
   assert.match(calls[0].modelContent!, /同一条回复/);
 });
+
+test('无凭据仍可检查角色目录，拒绝未知模板及未声明模块字段', async (t) => {
+  const { s } = environment(t, []);
+  t.after(() => s.close());
+  const g = s.library.current('workflows', 'requirement-analysis').value.graph;
+  s.validate(g);
+  const c = g.nodes[1].config;
+  c.host = 'missing';
+  assert.throws(() => s.validate(g), /RESOURCE_NOT_FOUND/);
+  c.host = 'analyst';
+  c.participants = ['missing'];
+  assert.throws(() => s.validate(g), /RESOURCE_NOT_FOUND/);
+  c.participants = [];
+  c.runtime = { candidate: 'fake' };
+  assert.throws(() => s.validate(g), /INVALID_MODULE_FIELD/);
+});

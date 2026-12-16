@@ -29,3 +29,7 @@ const result = await advance(a, invocation.id, { client, tools, save });
 在仓库根目录运行 `node --import tsx --test packages/agent-node/tests/*.ts tests/integration/agent.test.ts`，其中写入和命令使用临时目录，模型由固定响应提供。
 
 `Bindings.additionalTools` 仅由宿主在当前调用注入。此处列出的名称与角色工具合并后仍须在传入注册表中存在。等待恢复时宿主按原调用重新绑定。
+
+## 绑定校验
+
+请求开始前校验名称、提示、工具数组、并发、步骤上限、结果字符预算和结束工具开关。`parallel`、`maxSteps` 为正安全整数，`resultBudget` 为非负安全整数，`temperature` 为有限数。工具注册表只暴露绑定后的定义。

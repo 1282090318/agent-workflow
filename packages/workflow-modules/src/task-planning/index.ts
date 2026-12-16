@@ -249,7 +249,9 @@ export async function planTasks(
   });
   return { status: 'completed', output: { plan } };
 }
-export const plannerForm = { planner: { title: '编排器模板', type: 'string', default: 'planner' } };
+export const plannerForm = {
+  planner: { title: '编排器模板', resource: 'agent-templates', type: 'string', default: 'planner' },
+};
 export function planning(rt?: ModuleRuntime): Handler {
   return {
     version: 1,

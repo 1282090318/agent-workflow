@@ -3,7 +3,7 @@ import { randomUUID } from 'node:crypto';
 import { isAbsolute } from 'node:path';
 import { Database, Conflict } from '@weave/dao';
 import { validateModel, type Model } from '@weave/llm-api';
-import { json, type Values } from '@weave/workflow';
+import { json, type Graph, type Values } from '@weave/workflow';
 import type { Catalog, Resources, Workspace, ModelResource, Provider } from './public';
 export const collections = ['providers', 'models', 'workspaces', 'agent-templates', 'workflows'] as const;
 export type Collection = (typeof collections)[number];
@@ -97,16 +97,59 @@ export class Library {
     for (const p of out.providers) p.value.available = !!this.credential(p.id, p.value);
     return out;
   }
+  pinRoles(catalog: Catalog, g: Graph) {
+    if (!Array.isArray(g?.nodes)) return catalog;
+    for (const node of g.nodes) {
+      if (node?.type === 'subgraph' && node.config?.graph)
+        this.pinRoles(catalog, node.config.graph as Graph);
+      if (node?.type !== 'agent' || !node.config?.template || node.config.version == null) continue;
+      const id = String(node.config.template),
+        version = Number(node.config.version);
+      const list = catalog['agent-templates'];
+      if (
+        !list.some((r) => r.id === id) ||
+        !Number.isSafeInteger(version) ||
+        list.some((r) => r.id === id && r.version === version)
+      )
+        continue;
+      const r = this.db.resource<Resources['agent-templates']>('agent-templates', id, version);
+      if (r && !r.deleted) list.push(r);
+    }
+    return catalog;
+  }
   publish<K extends Collection>(key: K, value: Resources[K], id?: string, expected = 0) {
     if (!collections.includes(key) || !value?.name?.trim()) throw Error('INVALID_RESOURCE');
     json(value);
+    const serialized = JSON.stringify(value);
+    if (
+      this.secrets().some(
+        (secret) => secret.length >= 8 && serialized.includes(JSON.stringify(secret).slice(1, -1)),
+      )
+    )
+      throw Error('CREDENTIAL_IN_RESOURCE');
     if (id) {
       const row = this.current(key, id);
       if ('builtIn' in row.value && row.value.builtIn) throw Error('BUILTIN_READ_ONLY');
     }
     let body: Values = { ...value };
+    if (key === 'workflows') {
+      const { layout } = value as Resources['workflows'];
+      if (
+        layout != null &&
+        (typeof layout !== 'object' ||
+          Array.isArray(layout) ||
+          Object.values(layout).some((p) => !Number.isFinite(p?.x) || !Number.isFinite(p?.y)))
+      )
+        throw Error('INVALID_LAYOUT');
+      if (Object.keys(value).some((k) => !['name', 'graph', 'layout', 'builtIn'].includes(k)))
+        throw Error('INVALID_WORKFLOW_FIELD');
+    }
     if (key === 'workspaces') body = workspace(value as Workspace);
     if (key === 'providers') {
+      if (
+        Object.keys(value).some((k) => !['name', 'vendor', 'protocol', 'baseURL', 'available'].includes(k))
+      )
+        throw Error('INVALID_PROVIDER_FIELD');
       const p = value as Provider;
       const url = new URL(p.baseURL);
       if (
@@ -121,12 +164,35 @@ export class Library {
       delete body.available;
     }
     if (key === 'models') {
+      if (
+        Object.keys(value).some(
+          (k) =>
+            ![
+              'name',
+              'id',
+              'providerId',
+              'window',
+              'maxInput',
+              'maxOutput',
+              'tools',
+              'temperature',
+              'thinking',
+            ].includes(k),
+        )
+      )
+        throw Error('INVALID_MODEL_FIELD');
       const m = value as ModelResource;
       validateModel(resolveModel(m, this.current('providers', m.providerId).value));
     }
     if (key === 'agent-templates') {
       const a = value as Resources['agent-templates'];
-      if (!a.systemPrompt?.trim() || a.tools?.some((n) => !builtins.includes(n)))
+      if (
+        !a.systemPrompt?.trim() ||
+        [a.tools, a.optionalTools].some(
+          (list) => list != null && (!Array.isArray(list) || list.some((n) => !builtins.includes(n))),
+        ) ||
+        (a.maxSteps != null && (!Number.isSafeInteger(a.maxSteps) || a.maxSteps < 1))
+      )
         throw Error('INVALID_AGENT_TEMPLATE');
       if (a.model) this.current('models', a.model);
     }
