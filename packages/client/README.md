@@ -7,7 +7,7 @@ kind: "package-reference"
 
 ## 概述
 
-Weave 的 React 工作台。公开入口是 [ProjectApp](src/projects/ProjectApp.tsx)，旧版工作区界面保留为 [App](src/layout/App.tsx)。[Web 应用](../../apps/web/README.md)负责挂载并按路由选择入口。客户端只从 [Core 公开契约](../core/src/public.ts)导入类型，运行数据通过同源 REST 和 SSE 获取。工程与欢迎页操作见[工程工作台](../../docs/frontend/projects.md)，启动、交接与断线恢复见[浏览器同步](../../docs/frontend/api-integration.md)。
+Weave 的 React 工作台。公开入口是 [ProjectApp](src/projects/ProjectApp.tsx)。[Web 应用](../../apps/web/README.md)负责挂载并按路由选择入口。客户端只从 [Core 公开契约](../core/src/public.ts)导入类型，运行数据通过同源 REST 和 SSE 获取。工程与欢迎页操作见[工程工作台](../../docs/guides/workbench.md)，启动、交接与断线恢复见[浏览器同步](../../docs/reference/browser-sync.md)。
 
 ## 目录
 
@@ -19,11 +19,11 @@ Weave 的 React 工作台。公开入口是 [ProjectApp](src/projects/ProjectApp
 
 ## 使用本包
 
-[Web 入口](../../apps/web/src/index.tsx)从 `@weave/client` 导入 `ProjectApp` 与 `App`，按地址选择入口。应用依赖本机服务提供的同源会话。启动与调试见[Web 应用](../../apps/web/README.md)，视觉基准和断点见[工程工作台](../../docs/frontend/projects.md)与[工作台布局](../../docs/frontend/workbench.md)。
+[Web 入口](../../apps/web/src/index.tsx)从 `@weave/client` 导入 `ProjectApp`。应用依赖本机服务提供的同源会话。启动与调试见[Web 应用](../../apps/web/README.md)，视觉基准和断点见[工程工作台](../../docs/guides/workbench.md)。
 
 ## 工程入口
 
-无 hash 时挂载 `ProjectApp` 的欢迎页；`#project/<工程 ID>/workflow/<工作流 ID>` 进入工程编辑外壳。工程标识和当前工作流保存在 hash 中，刷新后重新读取工程。首次进入 `#legacy` 时记录本机偏好，之后旧工作区路由（`#home`、`#run/...`、`#library` 等）继续显示旧版 `App`；打开欢迎页或工程路由会退出旧入口。工程外壳由[工程组件](src/projects/)和[工程 API 封装](src/api/projects.ts)组成；旧版任务、讨论、审批和交付视图仍在 [workspace](src/workspace/)、[approval](src/approval/)、[delivery](src/delivery/)、[conversation](src/conversation/) 中。
+无 hash 时挂载 `ProjectApp` 的欢迎页；`#project/<工程 ID>/workflow/<工作流 ID>` 进入工程编辑外壳。工程标识和当前工作流保存在 hash 中，刷新后重新读取工程。
 
 Agent 节点库提供新建、复制、编辑、试运行、发布全局、查看引用和删除。编辑器包含模型、系统提示词、工具组、外部输入、上下文接口、命名输出和完整 JSON；`agentManage` 与 `graphEdit` 是独立开关，分别授予成员管理与当前子图编辑能力。工作流中的 Agent 节点按角色定义显示自定义端口，最终回复与命名输出可分别连线。试运行在独立实例中调用真实模型和当前工程授权的工具，展示回复、工具调用、命名输出与缺项，不产生工程运行记录。
 
@@ -33,17 +33,16 @@ Agent 节点库提供新建、复制、编辑、试运行、发布全局、查�
 
 ### 从哪里开始
 
-欢迎页提供新建工程、打开已有工程、最近工程和模板预览。创建工程后进入工作台：左侧切换工作流、模型库、Agent 节点库、模块库、运行历史、工程设置和全局设置；右侧卡片提供节点、属性、上下文、资源和运行五页；底部面板提供运行日志、待处理、Agent 对话、输出与交付和问题。详细交互见[工程工作台](../../docs/frontend/projects.md)。
+欢迎页提供新建工程、打开已有工程、最近工程和模板预览。创建工程后进入工作台：左侧切换工作流、模型库、Agent 节点库、模块库、运行历史、工程设置和全局设置；右侧卡片提供节点、属性、上下文、资源和运行五页；底部面板提供运行日志、待处理、Agent 对话、输出与交付和问题。详细交互见[工程工作台](../../docs/guides/workbench.md)。
 
-旧版 `#legacy` 入口保留原有工作区任务流程：新建任务默认选择“完成项目”，也可选择“仅分析需求”或“自定义工作流”；“Agent 管理”直达角色模板，“资源设置”管理工作区、工具授权、供应商和模型。桌面侧栏可拖动分隔条或用方向键调整，顶栏按钮控制折叠，窄屏使用抽屉。尺寸和快捷键见[响应式与键盘操作](../../docs/frontend/workbench.md#4-响应式与键盘操作)。
 
-两个入口共用主题选择器；主题可跟随系统，或固定浅色、深色。新工作台的侧栏、卡片、底部面板偏好保存在本机浏览器。
+主题可跟随系统，或固定浅色、深色。新工作台的侧栏、卡片、底部面板偏好保存在本机浏览器。
 
 ## 图编辑速查
 
 | 操作 | 方法与影响范围 |
 | --- | --- |
-| 添加节点 | 在右侧“节点”页搜索并点击或拖入画布，或使用旧工作台的“添加节点”/双击/右键菜单。从输出端口拖到空白处可选择兼容节点 |
+| 添加节点 | 在右侧“节点”页搜索并点击或拖入画布。从输出端口拖到空白处可选择兼容节点 |
 | 连接 | 从输出端拖到高亮输入端，或在“节点”页的连接表单选择两端。数据为实线，端口名显示在节点两侧。控制为虚线，反馈线标有“反馈”。分支出口在连接表单中选择 |
 | 视口 | “适应”让整张图随可用空间调整。手动缩放、平移或点击“定位”后保留当前视角，再点“适应”恢复自动调整 |
 | 多选 | Ctrl 或 ⌘ 点击节点，Shift 拖动框选。列表也支持逐个多选 |
@@ -59,7 +58,6 @@ Agent 节点库提供新建、复制、编辑、试运行、发布全局、查�
 
 运行路由在所属工作流标签的工作区内渲染运行视图，编辑器实例保持挂载；运行视图分执行画布、日志、讨论、上下文、交付和子图与模块页签，支持选中节点与边的检查器、按运行/节点/级别过滤轨迹并定位画布（可继续翻页读取全部记录）、SSE 断线恢复与实时片段、待办与 Shell 审批、暂停/继续/取消/重新运行/删除、局部重跑与单节点试跑弹窗（可直接改选上游节点或根帧节点并重新预览）、受审交付与未知操作核对，以及逐帧另存为模块。讨论页的工具展开读取项目轨迹；底栏页签使用当前或最近运行快照，待处理跨运行聚合并保留数量跳转；运行历史按工作流与状态筛选，局部重跑与试跑带来源标记；工程设置可调整工作区工具授权、文件写入与附加目录。实时运行自动恢复并刷新，只有 `.weave/runs` 记录的历史运行只读，但仍可读取快照、轨迹、上下文与交付文件。
 
-旧版 `#legacy` 入口继续展示讨论、执行画布、调用轨迹、Shell 审批和受审交付：讨论按议题分组，上滚后停止自动跟随；运行画布结构只读；受审文件可查看内容、差异和隔离 HTML 预览并下载；快进限制与操作步骤见[使用教程](../../docs/core-workflows.md#8-核对和应用成果)。
 
 ## 维护入口
 
@@ -70,8 +68,7 @@ Agent 节点库提供新建、复制、编辑、试运行、发布全局、查�
 | [library](src/library/) | 模型库、Agent 节点库、模块库、运行历史、工程设置和全局设置 |
 | [run](src/run/) | 运行表单与运行详情 |
 | [layout](src/layout/)、[theme](src/theme/)、[primitives](src/primitives/) | 工作台、断点、语义配色、图标、复制、Markdown 和 JSON 输入 |
-| [workspace](src/workspace/)、[settings](src/settings/) | 启动参数、Git 检查、运行订阅、工作区与资源版本 |
 | [workflow](src/workflow/)、[shared](src/shared/) | 端口、图操作、编辑历史、视口与展开图遍历 |
 | [conversation](src/conversation/)、[approval](src/approval/)、[delivery](src/delivery/) | 群聊、报告、审批、规格和受审文件 |
 
-在仓库根目录运行 `npm run build`、`npm test` 和 `npm run test:e2e`。浏览器前置条件和截图方法见[端到端测试](../../tests/e2e/README.md)。
+在仓库根目录运行 `npm run build`、`npm test` 和 `npm run test:e2e`。浏览器前置条件和场景见[端到端测试](../../tests/e2e/README.md)。

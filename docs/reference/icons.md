@@ -1,6 +1,6 @@
 # 前端图标规范
 
-本文说明统一任务工作区如何选用和加载界面图标，以及如何为图标按钮提供可访问名称。执行图的节点、端口和连线属于图形内容，不属于界面图标；画布交互与布局见[工作台布局与交互](workbench.md)。
+本文说明工程工作台如何选用和加载界面图标，以及如何为图标按钮提供可访问名称。执行图的节点、端口和连线属于图形内容，不属于界面图标；画布交互与布局见[工作台布局与交互](../guides/workbench.md)。
 
 ## 1. 图标来源与组件
 
@@ -20,6 +20,6 @@
 
 ## 3. 字体加载与排障
 
-[前端入口](../../packages/client/src/layout/App.tsx)仅引入 `bootstrap-icons/font/bootstrap-icons.css`，不引入 Bootstrap 组件样式或脚本。Vite 将图标字体随应用构建，浏览器从同源加载，无需访问外部 CDN。
+[前端入口](../../packages/client/src/projects/ProjectApp.tsx)仅引入 `bootstrap-icons/font/bootstrap-icons.css`，不引入 Bootstrap 组件样式或脚本。Vite 将图标字体随应用构建，浏览器从同源加载，无需访问外部 CDN。
 
 如果只有个别图标缺失，核对渲染出的 `bi-` 类名与已安装版本的样式定义。如果所有图标都空白或显示为方框，检查图标样式是否生效，以及浏览器网络面板中的字体请求是否成功返回字体文件。

@@ -14,7 +14,7 @@ Status: implemented
 - 每项工具提供自动执行、每次询问、禁止三档，文件写入提供开关，附加目录通过 JSON 列表编辑；工具列表来自节点目录的 `tools`，未提供时回退到已有授权键。Shell 旁显示直接在本机运行的风险提示。
 - 保存调用既有工作区资源发布接口 `workspaces`（携带 `id` 与 `expectedVersion`），成功触发 `workspacePolicyChanged` 与 `workspace.policy` 事件并重新读取资源；失败按统一错误说明展示，不修改本地表单已填内容。
 - 授权只保存在本机工作区的授权记录中，不写入工程目录；工程迁移后仍需重新确认。运行级 Shell 策略仍在运行视图单独设置，不由此卡片代替；已提交的等待在恢复执行时重新核对授权，新请求按当前授权检查。
-- 工程设置标题区与说明同步提示可调整工具授权；权限文档在[工程与欢迎页](../../../../docs/projects.md)与[工程工作台](../../../../docs/frontend/projects.md)中登记。
+- 工程设置标题区与说明同步提示可调整工具授权；权限文档在[工程与欢迎页](../../../../docs/guides/projects.md)与[工程工作台](../../../../docs/guides/workbench.md)中登记。
 
 ## Alternatives considered
 

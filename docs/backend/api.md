@@ -27,7 +27,7 @@
 
 ## 3. 失败与重试
 
-参数错误返回 400，来源与授权错误返回 403，缺失资源返回 404，版本或幂等冲突返回 409。响应中的 `code` 标识原因，`currentVersion` 可用时指出服务端版本。状态命令成功只表示已受理。运行的最终状态从最新快照读取。界面重连见[浏览器同步](../frontend/api-integration.md)。
+参数错误返回 400，来源与授权错误返回 403，缺失资源返回 404，版本或幂等冲突返回 409。响应中的 `code` 标识原因，`currentVersion` 可用时指出服务端版本。状态命令成功只表示已受理。运行的最终状态从最新快照读取。界面重连见[浏览器同步](../reference/browser-sync.md)。
 
 ## 4. 规格和导出
 
@@ -90,7 +90,7 @@
 
 ## 12. 工程、资源库与连接测试
 
-工程路由以 `/api/v1/projects` 开头。创建、打开、最近记录、目录迁移、工作流/角色资源、运行表单、运行启动与历史由 [Core 工程层](../../packages/core/README.md#工程目录与工程-api)维护，路径和请求形状以该表为准。工程目录、本机状态和迁移行为见[工程与欢迎页](../projects.md)。
+工程路由以 `/api/v1/projects` 开头。创建、打开、最近记录、目录迁移、工作流/角色资源、运行表单、运行启动与历史由 [Core 工程层](../../packages/core/README.md#工程目录与工程-api)维护，路径和请求形状以该表为准。工程目录、本机状态和迁移行为见[工程与欢迎页](../guides/projects.md)。
 
 资源库接口 `GET /projects/:id/library/agents` 和 `/modules` 合并工程、用户全局与内置资源，返回作用域、版本和引用位置。`import` 把内置/全局角色复制到工程，`publish` 把工程角色发布为全局或追加版本；`id`、名称与版本冲突分别返回 `AGENT_EXISTS`、`NAME_CONFLICT`、`GLOBAL_EXISTS`、`VERSION_CONFLICT` 或 `BUILTIN_READ_ONLY`。删除被引用工程角色返回 `AGENT_REFERENCED`，带 `replacementId` 时重写受影响工作流后再删除。`ProjectInfo.missing` 每次读取重新计算角色、模型、凭据、模块和模型工具能力问题；依赖缺失允许保存为草稿，启动运行前严格校验。
 

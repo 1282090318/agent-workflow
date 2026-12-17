@@ -8,7 +8,7 @@ Status: implemented
 
 ## Decision
 
-采用[私有工作区包结构](../../../../docs/architecture.md#4-包分工与源码依赖)。图调度七类节点。注册的 [TypeScript 模块](../../../../packages/workflow-modules/README.md)持有局部实例和可保存的业务进度，沿用统一 Agent 循环和运行存储。任务计划按轮次构建子图。
+采用[私有工作区包结构](../../../../docs/development/architecture.md#4-包分工与源码依赖)。图调度七类节点。注册的 [TypeScript 模块](../../../../packages/workflow-modules/README.md)持有局部实例和可保存的业务进度，沿用统一 Agent 循环和运行存储。任务计划按轮次构建子图。
 
 [需求分析模块](../../../../packages/workflow-modules/docs/requirement-analysis.md)在讨论、独立审查和退回修订期间持有原需求主持人。退回时复用实例，登记新的修订调用。等待恢复则沿用原调用。每轮审查组独立创建和回收。
 
