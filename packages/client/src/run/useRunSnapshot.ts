@@ -1,0 +1,186 @@
+import { useCallback, useEffect, useRef, useState } from 'react';
+import { prefix } from '../api/index';
+import { projects } from '../api/projects';
+import { appendFragment, type Fragment, type Live } from '../conversation/discussionRows';
+import { simpleError } from '../projects/logic';
+import { RUN_POLL_MS, RUN_STREAM_EVENTS, reconnectDelay, runStreamPath } from './runLogic';
+import type { RunSnapshot } from './types';
+
+const TERMINAL = ['completed', 'failed', 'cancelled', 'blocked'];
+
+/**
+ * Live project run snapshot. SSE is used only when the route marks the run `live: true`;
+ * historical runs (`live: false`) are loaded once and never polled or controlled.
+ */
+export function useRunSnapshot(projectId: string, runId: string) {
+  const [view, setView] = useState<RunSnapshot>();
+  const [online, setOnline] = useState(false);
+  const [notice, notify] = useState('');
+  const [loadingError, setLoadingError] = useState('');
+  const [fragments, setFragments] = useState<Live>({});
+  const [deliveryRevision, setDeliveryRevision] = useState(0);
+  const [refreshToken, bump] = useState(0);
+  const viewRef = useRef<RunSnapshot | undefined>(undefined);
+  viewRef.current = view;
+  const refresh = useCallback(() => bump((value) => value + 1), []);
+
+  useEffect(() => {
+    setView(undefined);
+    setOnline(false);
+    notify('');
+    setLoadingError('');
+    setFragments({});
+    setDeliveryRevision(0);
+  }, [projectId, runId]);
+
+  useEffect(() => {
+    let removed = false;
+    let source: EventSource | undefined;
+    let retryTimer = 0;
+    let debounce = 0;
+    let pollTimer = 0;
+    let requestSeq = 0;
+    let streamAttempt = 0;
+    let loadAttempt = 0;
+    let lastEventSeq = 0;
+    let liveRun = false;
+    let pollBusy = false;
+
+    function closeSource() {
+      if (source) {
+        const current = source;
+        source = undefined;
+        current.close();
+      }
+      setOnline(false);
+    }
+
+    function retryLoad() {
+      if (removed) return;
+      clearTimeout(retryTimer);
+      retryTimer = window.setTimeout(() => void load(), reconnectDelay(++loadAttempt));
+    }
+
+    function handleEvent(next: EventSource, name: string, event: Event) {
+      if (removed || source !== next) return;
+      if (name === 'snapshot.required') {
+        closeSource();
+        void load();
+        return;
+      }
+      if (name === 'stream.gap') {
+        setFragments({});
+        notify('部分实时内容未能显示，请以最终结果为准。');
+        return;
+      }
+      if (name === 'stream.delta') {
+        try {
+          const data = JSON.parse((event as MessageEvent).data) as {
+            payload?: { invocationId?: string; payload?: Partial<Fragment> & { type?: string } };
+          };
+          const invocationId = data.payload?.invocationId;
+          const part = data.payload?.payload;
+          if (invocationId && part?.type === 'text' && part.text)
+            setFragments((old) => appendFragment(old, invocationId, part as Fragment));
+        } catch {
+          // Ignore a malformed live fragment; the final trace still has the complete reply.
+        }
+        return;
+      }
+      if (name === 'delivery.changed') setDeliveryRevision((value) => value + 1);
+      if (name === 'artifact.changed' || name === 'delivery.changed' || name === 'workspace.policy') {
+        void load();
+        return;
+      }
+      const seq = Number((event as MessageEvent).lastEventId);
+      if (!Number.isFinite(seq) || seq <= lastEventSeq) return;
+      lastEventSeq = seq;
+      if (debounce) return;
+      debounce = window.setTimeout(() => {
+        debounce = 0;
+        void load();
+      }, 80);
+    }
+
+    function openStream(after: number) {
+      if (removed || typeof EventSource === 'undefined') return;
+      lastEventSeq = after;
+      const next = new EventSource(prefix + runStreamPath(runId, after));
+      source = next;
+      next.onopen = () => {
+        if (removed || source !== next) return;
+        streamAttempt = 0;
+        loadAttempt = 0;
+        setOnline(true);
+        setLoadingError('');
+        notify((current) => (current.startsWith('实时连接中断') ? '' : current));
+      };
+      next.onerror = () => {
+        if (removed || source !== next) return;
+        next.close();
+        if (source === next) source = undefined;
+        setOnline(false);
+        notify('实时连接中断，正在重新连接…');
+        streamAttempt += 1;
+        clearTimeout(retryTimer);
+        retryTimer = window.setTimeout(() => void load(), reconnectDelay(streamAttempt));
+      };
+      for (const name of RUN_STREAM_EVENTS) {
+        next.addEventListener(name, (event) => handleEvent(next, name, event));
+      }
+    }
+
+    async function load() {
+      const current = ++requestSeq;
+      try {
+        const snap = await projects.run(projectId, runId);
+        if (removed || current !== requestSeq) return;
+        const isLive = snap.live === true;
+        liveRun = isLive;
+        loadAttempt = 0;
+        setView((old) => (old && old.version >= snap.version && old.live === snap.live ? old : snap));
+        setLoadingError('');
+        if (!isLive) {
+          closeSource();
+          return;
+        }
+        if (!source) {
+          // A fresh stream always resumes from the latest snapshot sequence (including server
+          // restarts where the previous sequence may no longer exist).
+          lastEventSeq = snap.lastEventSeq;
+          openStream(lastEventSeq);
+        } else {
+          if (snap.lastEventSeq > lastEventSeq) lastEventSeq = snap.lastEventSeq;
+          if (source.readyState === EventSource.OPEN) setOnline(true);
+        }
+      } catch (error) {
+        if (removed || current !== requestSeq) return;
+        setLoadingError(simpleError(error, '无法读取运行快照，请重试。'));
+        if (!source) retryLoad();
+      }
+    }
+
+    void load();
+    pollTimer = window.setInterval(() => {
+      if (removed || !liveRun || pollBusy) return;
+      const status = viewRef.current?.status;
+      if (status && TERMINAL.includes(status)) return;
+      pollBusy = true;
+      void load().finally(() => {
+        pollBusy = false;
+      });
+    }, RUN_POLL_MS);
+
+    return () => {
+      removed = true;
+      clearTimeout(retryTimer);
+      clearTimeout(debounce);
+      clearInterval(pollTimer);
+      source?.close();
+      source = undefined;
+    };
+    // refreshToken intentionally re-runs the loader to reconnect from a fresh snapshot.
+  }, [projectId, runId, refreshToken]);
+
+  return { view, online, notice, notify, loadingError, fragments, deliveryRevision, refresh };
+}

@@ -1,0 +1,175 @@
+import { chromium } from 'playwright';
+import { once } from 'node:events';
+import { mkdtemp, rm, readFile, writeFile, mkdir, readdir, stat } from 'node:fs/promises';
+import { join } from 'node:path';
+import { tmpdir } from 'node:os';
+import { spawn } from 'node:child_process';
+import { createServer } from 'node:net';
+import { setTimeout as sleep } from 'node:timers/promises';
+import assert from 'node:assert/strict';
+
+const tmp = await mkdtemp(join(tmpdir(), 'Weave 欢迎页 '));
+const projA = join(tmp, 'proj-a');
+const projB = join(tmp, 'proj-b');
+await mkdir(projA, { recursive: true });
+await mkdir(projB, { recursive: true });
+await writeFile(join(projA, 'notes.txt'), '业务文件保持不变\n');
+const listener = createServer().listen(0, '127.0.0.1');
+await once(listener, 'listening');
+const port = listener.address().port;
+await new Promise((resolve) => listener.close(resolve));
+const url = 'http://127.0.0.1:' + port;
+const child = spawn(process.execPath, ['--import', 'tsx', 'apps/server/src/index.ts', '--production'], {
+  env: {
+    ...process.env,
+    HOME: tmp,
+    USERPROFILE: tmp,
+    WEAVE_DB: join(tmp, 'app.db'),
+    WEAVE_STATE_DIR: join(tmp, 'state'),
+    DEEPSEEK_API_KEY: '',
+    PORT: String(port),
+  },
+  stdio: 'inherit',
+});
+let browser;
+try {
+  for (let i = 0; i < 100; i++) {
+    if (
+      await fetch(url).then(
+        (r) => r.ok,
+        () => false,
+      )
+    )
+      break;
+    await sleep(100);
+  }
+  browser = await chromium.launch({ executablePath: process.env.CHROMIUM });
+  const context = await browser.newContext({ locale: 'zh-CN', viewport: { width: 1440, height: 900 } });
+  const page = await context.newPage();
+  const errors = [];
+  page.on('pageerror', (error) => errors.push(error.message));
+  page.setDefaultTimeout(10000);
+  const button = (name) => page.getByRole('button', { name, exact: true });
+  const chooseDirectory = async (dialog, confirm, name) => {
+    await dialog.getByRole('button', { name: '选择目录', exact: true }).click();
+    const chooser = page.getByRole('dialog', { name: '选择工程目录' });
+    await chooser.waitFor();
+    await chooser.getByRole('button', { name, exact: true }).click();
+    await chooser.getByRole('button', { name: confirm, exact: true }).click();
+    await chooser.waitFor({ state: 'detached' });
+    await dialog.locator('.proj-path').filter({ hasText: name }).waitFor();
+  };
+
+  await page.goto(url);
+  await page.locator('.welcome').waitFor();
+  await page.getByText('还没有最近工程').waitFor();
+  assert.match(await page.locator('.welcome').innerText(), /织序/);
+  await button('新建工程').waitFor();
+  await button('打开已有工程').waitFor();
+
+  // 空白工程：选择目录、填写名称、默认模板，创建后进入首个工作流。
+  await button('新建工程').click();
+  const create = page.getByRole('dialog', { name: '新建工程' });
+  await create.waitFor();
+  await create.locator('#proj-create-name').fill('浏览器验收工程');
+  await chooseDirectory(create, '选择此目录', 'proj-a');
+  await create.locator('input[name="proj-template"][value="blank"]').check();
+  await create.getByText('空白工程', { exact: true }).first().waitFor();
+  await create.getByRole('button', { name: '创建工程', exact: true }).click();
+  await create.waitFor({ state: 'detached' });
+  await page.waitForURL(/#project\/[^/]+\/workflow\/main/);
+  await page.locator('.studio-shell').waitFor();
+  await page.locator('.studio-tab').filter({ hasText: '主流程' }).waitFor();
+  const projectId = page.url().match(/#project\/([^/]+)\//)[1];
+  assert.equal(await readFile(join(projA, 'notes.txt'), 'utf8'), '业务文件保持不变\n');
+  const manifest = JSON.parse(await readFile(join(projA, '.weave', 'project.json'), 'utf8'));
+  assert.equal(manifest.id, projectId);
+  assert.equal(manifest.name, '浏览器验收工程');
+  assert.equal(manifest.template.id, 'blank');
+  const workflowFile = JSON.parse(
+    await readFile(join(projA, '.weave', 'workflows', 'main.json'), 'utf8'),
+  );
+  assert.equal(workflowFile.versions.length, 1);
+  assert.equal(workflowFile.versions[0].version, 1);
+  assert.match((await readdir(join(projA, '.weave'))).join(','), /project\.json/);
+
+  // 重命名并保存新版本，检查工程文件与标签同步。
+  page.once('dialog', (dialog) => dialog.accept('主流程（已编辑）'));
+  await button('工作流').click();
+  await page.getByRole('menuitem', { name: '重命名当前工作流' }).click();
+  await page.locator('.studio-tab').filter({ hasText: '主流程（已编辑）' }).waitFor();
+  await page.locator('button[title="保存当前工作流版本"]').click();
+  await page.getByText(/已保存版本 v2/).waitFor();
+  await page.locator('.studio-tab').filter({ hasText: 'v2' }).waitFor();
+  const saved = JSON.parse(await readFile(join(projA, '.weave', 'workflows', 'main.json'), 'utf8'));
+  assert.equal(saved.versions.length, 2);
+  assert.equal(saved.versions[1].value.name, '主流程（已编辑）');
+
+  // 关闭工程回到欢迎页，最近列表应出现该工程及模板来源。
+  await button('返回欢迎页').click();
+  await page.locator('.welcome').waitFor();
+  await page.locator('.recent-row').filter({ hasText: '浏览器验收工程' }).waitFor();
+  assert.match(await page.locator('.recent-list').innerText(), /模板 · 空白工程/);
+  await page.reload();
+  await page.locator('.recent-row').filter({ hasText: '浏览器验收工程' }).waitFor();
+
+  // 从最近列表重新打开，恢复已保存的工作流名称。
+  await page.locator('.recent-row').filter({ hasText: '浏览器验收工程' }).locator('.recent-open').click();
+  await page.waitForURL(new RegExp('#project/' + projectId + '/workflow/main'));
+  await page.locator('.studio-tab').filter({ hasText: '主流程（已编辑）' }).waitFor();
+  await button('返回欢迎页').click();
+  await page.locator('.welcome').waitFor();
+
+  // 使用需求分析模板在另一个目录创建工程：模板角色、工作流复制到工程目录。
+  await button('新建工程').click();
+  const second = page.getByRole('dialog', { name: '新建工程' });
+  await second.waitFor();
+  await second.locator('#proj-create-name').fill('模板验收工程');
+  await chooseDirectory(second, '选择此目录', 'proj-b');
+  await second.locator('input[name="proj-template"][value="requirement-analysis"]').check();
+  await second.getByText('需求主持人').waitFor();
+  await second.getByRole('button', { name: '创建工程', exact: true }).click();
+  await second.waitFor({ state: 'detached' });
+  await page.waitForURL(/#project\/[^/]+\/workflow\/requirement-analysis/);
+  await page.locator('.studio-tab').filter({ hasText: '需求分析' }).waitFor();
+  const agents = await readdir(join(projB, '.weave', 'agents'));
+  assert.ok(agents.includes('analyst.json'));
+  assert.ok(agents.includes('designer.json'));
+  assert.ok(agents.includes('requirements-reviewer.json'));
+  const copied = JSON.parse(
+    await readFile(join(projB, '.weave', 'workflows', 'requirement-analysis.json'), 'utf8'),
+  );
+  assert.equal(copied.versions[0].value.name, '需求分析');
+  const original = JSON.parse(
+    await readFile(join(projA, '.weave', 'workflows', 'main.json'), 'utf8'),
+  );
+  assert.equal(original.versions[1].value.name, '主流程（已编辑）');
+
+  await button('返回欢迎页').click();
+  await page.locator('.welcome').waitFor();
+  assert.equal(await page.locator('.recent-row').count(), 2);
+
+  // 移除最近记录不删除工程目录。
+  await page.getByRole('button', { name: '移除最近记录：模板验收工程', exact: true }).click();
+  await page.getByText('已从最近记录移除“模板验收工程”').waitFor();
+  assert.equal(await page.locator('.recent-row').count(), 1);
+  assert.equal((await stat(join(projB, '.weave', 'project.json'))).isFile(), true);
+
+  // 打开已有工程目录：选择 proj-a，恢复工程并进入工作流。
+  await button('打开已有工程').click();
+  const opener = page.getByRole('dialog', { name: '打开已有工程' });
+  await opener.waitFor();
+  await opener.getByRole('button', { name: 'proj-a', exact: true }).click();
+  await opener.getByRole('button', { name: '打开此工程', exact: true }).click();
+  await opener.waitFor({ state: 'detached' });
+  await page.waitForURL(new RegExp('#project/' + projectId + '/workflow/main'));
+  await page.locator('.studio-tab').filter({ hasText: '主流程（已编辑）' }).waitFor();
+
+  assert.deepEqual(errors, []);
+  console.log('欢迎页与工程创建浏览器验收通过');
+} finally {
+  await browser?.close();
+  child.kill('SIGTERM');
+  await once(child, 'exit').catch(() => {});
+  await rm(tmp, { recursive: true, force: true });
+}

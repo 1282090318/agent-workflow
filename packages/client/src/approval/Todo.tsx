@@ -16,6 +16,7 @@ const titles: Record<string, string> = {
   freeze: '执行暂停',
   repair: '修复额度',
   reconciliation: '操作核对',
+  execution_preview: '确认执行子图',
 };
 export function responses(item: Interaction, values: Answer) {
   return item.questions

@@ -7,7 +7,7 @@ kind: "package-reference"
 
 ## 概述
 
-本地应用的组合入口。`new Service(options)` 组装工作区、版本库、SQLite、运行调度、实例与工具。`createHttp(service)` 返回 Express 应用。服务启动后调用 `recover()`，关闭时等待 `close()`。公开类型从 `@weave/core/public` 仅作类型导入。参考[集成用例](../../tests/integration/service.test.ts)。
+本地应用的组合入口。`new Service(options)` 组装工程目录、工作区、版本库、SQLite、运行调度、实例与工具。`createHttp(service)` 返回 Express 应用。服务启动后调用 `recover()`，关闭时等待 `close()`。公开类型从 `@weave/core/public` 仅作类型导入。参考[集成用例](../../tests/integration/service.test.ts)和[工程测试](tests/projects.test.ts)。
 
 ## 目录
 
@@ -40,6 +40,94 @@ try {
 ```
 
 这个示例只创建内存服务和 HTTP 应用，不监听端口。完整的配置、模板装载和监听顺序见[服务入口](../../apps/server/src/index.ts)。在宿主中使用时，数据库和事件订阅由同一进程持有，浏览器离线不会暂停运行。
+
+## 工程目录与工程 API
+
+`Service` 在构造时创建 `Projects` 和 `LocalState`。`options.stateDir` 指定最近列表与凭据所在目录；省略时只在内存中保存，不写真实目录。`options.templates` 同时提供角色、内置工作流和 `templates/projects/` 下的工程模板。`Projects` 管理 `.weave/` 中的工程清单、版本化工作流与角色、运行镜像、模板复制和目录迁移；`LocalState` 管理 `recent.json` 与权限为 `0600` 的 `credentials.json`。工程文件格式与迁移规则见[工程与欢迎页](../../docs/guides/projects.md)。
+
+每个工程以自身 ID 作为本机 `workspaces` 记录 ID，记录目录与工具授权。工程资源不进入 SQLite 资源表；`projects.catalog(projectId)` 把本机 providers、models、工作区、全局角色与工程文件中的工作流、角色合并成一次运行专用的目录，工程文件中的同 ID 资源优先。`startProject(projectId, {workflowId, version?, inputs, title?})` 在启动前用 `runInputs` 汇总顶层入口端口与 `input`、`file`、`directory` 节点，`prepareRun` 校验并注入本次输入节点值，`applyAttachments` 解析文件/目录路径并核对存在性、类型、读取权限与工作区授权，随后把核对后的真实路径写入运行副本和表单值，再以固定版本的图启动运行。原图和默认值不改；`startInputs` 保存表单实际值。`validateProject(projectId, graph, mode)` 在 `mode: 'run'` 时执行完整校验，在 `'draft'` 时允许缺少必填连接和不可达节点；保存工程工作流使用 draft，启动运行使用完整校验。
+
+工程路由由 `projectRoutes` 挂载，位于旧版命令路由之前。请求会话、CSRF、幂等键与错误格式沿用[本机 API](#本机-api)。主要路由如下：
+
+| 接口 | 约定 |
+| --- | --- |
+| `GET /project-templates` | 工程模板摘要：工作流、角色与运行前提 |
+| `GET /projects/recent`、`DELETE /projects/recent/:id` | 最近工程，删除记录不删除目录 |
+| `POST /projects`、`POST /projects/open` | 创建或打开工程。`open` 支持 `saveAs` 处理复制件 |
+| `GET /projects/:id`、`PUT /projects/:id`、`POST /projects/:id/close` | 工程信息、名称与默认模型、关闭 |
+| `GET /projects/:id/move-preview`、`POST /projects/:id/move` | 目录迁移预览与执行 |
+| `GET/POST /projects/:id/workflows`、`GET/PUT/DELETE /projects/:id/workflows/:id` | 工作流版本与布局 |
+| `GET /projects/:id/workflows/:id/form` | 运行表单字段，包含入口端口与公开输入节点 |
+| `POST /projects/:id/validate` | 整图校验；保存时由服务端做 draft 校验；传 `workflowId` 且 `mode:'run'` 时检查调用环 |
+| `GET/POST/PUT/DELETE /projects/:id/agents[/:id]` | 工程角色定义与版本 |
+| `POST /projects/:id/agents/test` | 用当前定义或已保存角色试运行，返回工具、回复、命名输出与缺项；不写运行记录 |
+| `GET/POST/PUT/DELETE /projects/:id/modules[/:id]` | 工程模块图与版本；新模块需要包含入口/出口的有效图，公开端口由 `endpoints` 推导 |
+| `GET /projects/:id/library/agents` | 合并工程、全局与内置角色，返回作用域、版本、引用位置和最新定义 |
+| `POST /projects/:id/library/agents/import`、`publish` | 从内置/全局复制到工程，或把工程角色发布到全局；处理 id、名称与版本冲突 |
+| `GET /projects/:id/library/agents/:id/references`、`POST .../remove` | 查看引用；被引用时要求替换角色或取消，替换后重写工作流版本 |
+| `GET /projects/:id/library/modules` | 内置与工程模块及工作流引用位置 |
+| `GET/PUT /projects/:id/contexts[/:id]` | 上下文池配置与资源版本；`PUT` 可 upsert，缺 `entries` 时保留现有条目 |
+| `POST /projects/:id/contexts/:id/entries`、`PUT/DELETE .../entries/:entryId` | 追加、带版本更新、删除上下文条目；同 `key` 幂等，版本不符 `VERSION_CONFLICT` |
+| `GET /projects/:id/contexts/:id/preview`、`POST .../clear`、`POST .../compress` | 容量/Token 预览；确认并匹配作用域后清空；显式压缩并返回告警或摘要 |
+| `POST /providers/:id/test` | 向供应商发送一次最小模型请求并分类返回地址、认证、模型或能力问题 |
+| `GET /projects/:id/runs`、`POST /projects/:id/runs` | 工程运行列表与启动 |
+| `GET /projects/:id/runs/:runId`、`GET .../trace`、`DELETE .../:runId` | 快照、报告与历史删除；无本机数据库记录时读取 `.weave/runs/` |
+| `POST /projects/:id/runs/:runId/save-module` | 把根图或带子帧的节点槽当前图另存为工程模块，原工作流不变 |
+| `POST /projects/:id/runs/:runId/rerun-preview`、`POST .../rerun` | 局部重跑或单节点试跑的预览与执行；新运行带 `rerunOf` 来源，原运行不变 |
+
+运行检查点提交后，服务把最新 Job 与摘要写入 `.weave/runs/<runId>.json`；镜像写入失败只记日志，不中断运行。工程运行沿用 `/runs/:id/events`、运行控制和交互回答路由。`Service.start` 与 `validate` 仍接受显式目录参数，旧版工作区和模板接口保持原有行为。
+
+### 资源库与连接测试
+
+工程角色保存在 `.weave/agents/`，全局与内置角色保存在本机 `agent-templates`。`projects.libraryAgents` 同时返回两类条目：工程与全局同 id 时两者都列出，引用位置归实际生效的工程副本；`import` 复制时接受 `targetId` 与 `name` 用于解决 id 或同名冲突，`publish` 以 `expectedVersion` 区分新建与追加版本，内置资源只读。删除工程角色前先查看引用；`remove` 没有替换角色时拒绝被引用的删除，带替换角色时为每个受影响工作流发布新版本并更新引用。`ProjectInfo.missing` 每次读取都重新计算角色、模型、凭据、模块和模型工具能力等问题；保存工作流时依赖缺失允许作为草稿保存，运行前严格校验。
+
+`POST /providers/:id/test` 接收 `modelId` 或候选 `model`。缺少凭据时不发送请求并返回 `requestSent:false`；有 fixture 客户端时优先检查凭据，凭据存在才使用 fixture 或真实客户端，请求只发送一条 `ping` 和 16 Token 输出上限。失败码分为 `AUTH_FAILED`、`MODEL_OR_ADDRESS_NOT_FOUND`、`ADDRESS_UNREACHABLE`、`CAPABILITY_MISMATCH` 与 `PROVIDER_ERROR`；响应、日志和错误详情不包含上游错误正文或凭据。
+
+### Agent 定义、节点端口与试运行
+
+`AgentDefinition` 可声明 `inputs`（外部输入）、`outputs`（命名输出）、`contexts`（上下文接口）、`agentManage`（成员管理）和 `graphEdit`（子图编辑）。Agent 节点端口由当前角色定义推导：有自定义输入时不再提供默认 `task` 输入，否则使用 `{task: 'String'}`；上下文接口追加为 `Context?`。有自定义输出时输出为 `text` 加各命名输出，否则保留 `{text, data}`。默认 `task` 和自定义必填输入在缺少值时由 `agentTask` 报 `MISSING_REQUIRED_INPUT`；多个输入以 `task` 为主任务，其余输入以 JSON 附在任务末尾。
+
+Agent 通过结束工具 `finish_task({outputs})` 提交命名输出；`outputs` 的键必须已声明，未提交的必填输出由节点输出校验报 `MISSING_REQUIRED_OUTPUT`。`Service.testAgent(projectId, {definition?, agentId?, version?, inputs?})` 使用独立实例和真实工具授权试运行：definition 优先于保存角色；模型优先取角色模型，否则取工程默认模型，再取本机 `default`。试运行按当前工程 grants 判定工具；需要审批的调用不自动批准，用户提问与核对不等待，均以工具错误返回模型。试运行不创建 Run/Job、不写 `.weave/runs`，文件与已允许的 Shell 仍产生真实效果；结束后关闭 Shell 进程。
+
+### 上下文池与共享记忆
+
+`context` 节点无输入，输出 `read`（`ContextRead`）、`write`（`ContextWrite`）和 `readwrite`（`ContextReadWrite`）三个访问引用 `{pool, access, scope}`。Agent 定义的 `contexts` 端口按访问权生成 `ContextRead?`/`ContextWrite?`/`ContextReadWrite?`；`contextGrants` 取接口声明与引用权限的交集。未连接的接口不参与运行。
+
+池配置与持久条目保存在 `.weave/contexts/<poolId>.json`（`ProjectContext`）：默认 `scope: 'run'`、`capacity: 4000`、`rules: {read: 'each', write: ['user_input', 'final_reply']}`。保存工作流时扫描含子图的 `context` 节点，按节点配置创建缺失资源、绑定工作流范围，已有配置不覆盖。`project|workflow` 范围条目持久化；`run|subgraph` 条目保存在 `Job.contexts`，新运行或新子图重置。`snapshot.contexts` 是运行快照副本，`snapshot.contextInjections` 记录每个请求实际注入的上下文内容与估算输入。
+
+Agent 运行前，`beforePrepare` 按池的读取规则注入：`first` 只在首个业务请求前注入已有条目；`each` 后续请求继续注入新增或更新版本的条目（按 `invocationId + entryId + version` 去重）；`manual` 不注入。上下文工具按接口权限暴露：`context_search`/`context_read` 需要读权限，`context_add`/`context_update`/`context_delete` 需要写权限；只写接口没有搜索/读取工具，跨接口越权返回 `FORBIDDEN`。自动写入按 `rules.write` 记录用户输入、最终/中间回复、工具调用与结果，使用稳定键去重，等待恢复不重复。工具与自动写入都不触发图调度。
+
+条目按字符数计容量，pinned 条目在压缩时保留。超容量时保留全部条目并置 `warning=OVER_CAPACITY`；`POST .../compress` 用配置的压缩模型和提示词把未固定条目压缩成一条 `summary` 条目，成功清除告警，失败保留原文并置 `warning=COMPRESSION_FAILED`。手动清空要求 `confirm: true` 且 `scope` 与池范围一致，确认后移除全部条目。API、注入、工具结果和快照输出都过滤已登记凭据。
+
+模块或子流程的非根帧内，`scope: 'run'` 和 `scope: 'subgraph'` 的上下文池使用 `${frameId}:${poolId}` 作为运行内键，使同一模块的多个实例各自持有局部池；根帧的本次运行池按 poolId 共享。`project|workflow` 池和显式传入的上下文引用仍共享工程资源。局部池条目保留在本次 Job 与快照直到运行结束。
+
+### 工程模块与工作流调用
+
+工程模块资源 `ProjectModule` 由 `{name, description?, graph, layout?}` 组成；新模块必须包含一个入口和至少一个出口，公开端口由 `endpoints(graph)` 推导（入口输出为输入、出口输入为输出）。`Projects` 提供模块 CRUD 与全版本历史，`ProjectInfo.workflowHistory/moduleHistory` 和 `Catalog.projectWorkflows/projectModules` 携带工程内全部版本；`LibraryModule` 增加 `versions`、`inputs/outputs` 与 `editable`（工程模块可编辑，内置特殊模块只读）。`DELETE` 模块不会自动修改引用工作流。
+
+`module` 节点优先解析工程模块（先于内置特殊模块）：`config` 为 `{name, implementation?, projectModule?, constants?}`，`implementation` 固定版本、缺省最新；端点为模块图 endpoints，执行返回展开子帧并在子帧完成后自动发布结果（`Description.auto`），子流程等待/取消沿用引擎子帧机制。内置模块仍按原处理器和手动 child 管理。旧无 graph 模块可列出/编辑但不能作为节点调用；与内置同名且无有效图时回退内置。
+
+`call` 节点 `config = {workflowId, version?, constants?}`，目标解析自同工程 `projectWorkflows`，版本缺省最新；端口与执行同工程模块一样来自目标图 endpoints 并自动展开。`Service.start`（含 `startProject`、handoff、rerun）和带 `workflowId` 的严格 `validateProject` 在启动前调用 `checkWorkflowRecursion`，遍历根图、子图、call 目标与工程模块图，按 `(kind,id,version)` 判环并报 `WORKFLOW_RECURSION <名称 (id)> -> ...`；draft 保存和 draft 校验跳过递归检测。固定旧版本的 call/module 在目标升级后仍使用旧图；跟随最新且端口被删时由图校验报错。
+
+### 成员管理、动态执行与图编辑
+
+`agentManage` 与 `graphEdit` 是两项独立能力，运行时只在 Agent 正式运行于对应作用域时绑定工具，`Service.testAgent` 不绑定。成员管理工具由 `@weave/tool-agent-manage` 的 `agentTeam` 提供：`list_agents`、`create_agent`、`assign_agent`、`collect_agent`、`stop_agent`、`remove_agent`；图编辑工具为 `read_graph` 与 `edit_graph`。管理状态保存在 `Job.teams`，随运行检查点持久化；作用域键为帧 ID（根帧或普通子帧）、`module:<节点槽 ID>`（模块编排）或 `<父作用域>#<成员 ID>`（成员的嵌套作用域）。成员 ID 是本次运行内全局递增的 `M<n>`，嵌套作用域的 owner 是成员实例。
+
+帧策略 `FramePolicy` 可携带 `members`、`depth`、`templates` 与 `models`，由 `expand` 结果给出并在缺省时继承父帧。成员上限按作用域内非 `released` 成员计数；模板必须属于帧策略或模块 `participants` 白名单；成员模型默认只能是管理者当前模型，`models` 非空时改为该白名单；成员工具受当前工程 grants 约束，写入与 Shell 工具还必须也是管理者自身已具备的工具；临时角色固定为只读工具。模板带 `agentManage` 或 `graphEdit` 时要求嵌套深度至少 1，`graphEdit` 还要求管理者自身具备该能力；默认深度为 0。拒绝原因使用独立错误码：`MEMBER_LIMIT`、`TEMPLATE_FORBIDDEN`、`MODEL_FORBIDDEN`、`TOOL_FORBIDDEN`（`details.reason` 区分 `BEYOND_MANAGER` 与 `PROJECT_GRANT`）、`NESTED_MANAGE_DISABLED`、`CAPABILITY_ESCALATION`、`MEMBER_BUSY`、`RELEASED`、`NO_ASSIGNMENT`、`MEMBER_FORBIDDEN`（`details.reason` 为 `SELF` 或 `CROSS_SCOPE`）与 `MEMBER_NOT_FOUND`。
+
+`assign_agent` 返回 `childInvocation` 等待，同一响应内并行的分派由 `Runtime.agent` 循环并发执行成员调用，按 assignment 结算并把正文与命名输出回填给管理者；成员等待用户回答时等待 ID 沿节点 `waits` 向上传递。暂停恢复沿用成员实例、调用与等待位置，已完成 assignment 不重复调用模型。`stop_agent` 与 `remove_agent` 先标记忙碌 assignment 为 `stopped`、中止成员运行并取消其 invocation，使其挂起的交互失效并唤醒等待该成员的管理者节点；移除再按成员实例创建时的作用域释放实例。成员与 assignment 历史保留在 `Job.teams`。`Runtime.team(scope)`、`Runtime.teams()` 与 `Runtime.validateGraph(graph)` 供业务模块读取成员视图和校验交付图。
+
+图引擎提供 `editGraph(run, frameId, operations, info)`：一次提交 `addNodes`、`updateNodes`、`removeNodes`、`addEdges`、`removeEdges`，只允许修改未执行节点与指向未执行节点的边；操作应用到候选图后执行整图 run 校验，失败时原图与槽位不变，成功后替换帧图、为新增节点建立槽位并记录 `GraphEditRecord` 到 `frame.edits`。`PublicFrame.edits` 与交付暴露变更；端点节点、`module`/`call`/`subgraph` 节点的增改以及超出编辑者自身能力的写入、Shell、管理授权由运行时能力检查拒绝（`ENDPOINT_NODE_FORBIDDEN`、`NODE_EDIT_FORBIDDEN`、`CAPABILITY_ESCALATION`）。`Service.saveRunModule(projectId, runId, {name, description?, nodeInvocationId?})` 读取传入节点槽的子帧当前图（省略时根图），经工程模块创建校验后新增模块资源，不修改原工作流或模板。
+
+`agent-execution` 模块（见 [Workflow Modules](../workflow-modules/docs/agent-execution.md)）在编排阶段以 `module:<槽 ID>` 作用域运行编排 Agent，通过 `deliver_task_document` 与 `deliver_execution_plan` 收集任务文档、总结与可执行子图；模块生成 `ExecutionPreview` 并以 `execution_preview` 交互请求确认，随后以帧策略展开子图，完成后交付总结、文档、最终图、出口输出、成员视图、全部作用域与 `edits`。预览交互与结果字段见[接口参考](../../docs/backend/api.md#12-工程资源库与连接测试)。
+
+### 局部重跑、单节点试跑与运行轨迹
+
+`rerunPreview(projectId, runId, {slotId, only?, inputs?})` 与 `rerunFrom(projectId, runId, {slotId, only?, inputs?, expectedVersion})` 共用规划逻辑：目标只接受根帧节点槽，重置目标及沿所有边可达的后代，`only` 只重置目标并把后代记为 `skipped`。非重置槽必须为终态：`completed`/`skipped` 原样保留（含 slot id、输出与子帧），`failed`/`blocked`/`cancelled` 转为 `skipped`，其余非终态报 `RUN_ACTIVE`。目标输入优先取原槽输入，否则合并常量与已完成上游的数据边（遵循 `when`/`case`），再合并 `inputs` 覆盖并用 `shape`/`checkValues` 校验；缺失必填端口报 `MISSING_INPUT`，类型非法报 `INVALID_INPUTS`。预览还检查根帧输入与可复用槽输出中的 `File`/`Directory` 路径是否可读（`MISSING_FILE`）、重置集合内外部操作是否仍未确认（`UNRESOLVED_OPERATION`，已确认操作列入 `operations.repeated`）、反馈边是否只覆盖部分节点（`FEEDBACK_PARTIAL_RERUN`），并提示工作流版本、工作区路径/设置与授权变化；工作区失效报 `WORKSPACE_REVOKED` 或 `INVALID_DIRECTORY`。规划复用原运行的固定工作流、图与目录，只把工作区条目刷新为当前工程授权，使新节点按当前 grants 执行。
+
+`rerunFrom` 校验 `expectedVersion`（不符返回 409 `VERSION_CONFLICT`），存在阻塞问题时抛出首个 `CODE: message` 且不创建运行。新运行使用新运行 ID 与根槽 ID，`Summary.rerunOf = {runId, slotId, node, label?, only?}`，标题追加“从「节点」重跑”或“试跑「节点」”，`trace` 首条为 `rerun.created`；沿用原运行的 `startInputs`、`handoff`、`shellPolicy` 与固定版本资源，不复制交互、实例、成员作用域、上下文与清理状态（运行/子图池重新初始化），保留槽的子帧与 `past` 保留。原运行在数据库不存在时可从 `.weave/runs` 读取，只接受属于当前工程的运行；格式不兼容报 `INCOMPATIBLE_CHECKPOINT`。模型内部调用不是根帧节点槽，不能单独重跑。预览与执行字段见[接口参考](../../docs/backend/api.md#12-工程资源库与连接测试)，完整取舍见[局部重跑决策](../../.agents/notes/implemented/feature/2026-12-18-run-node-rerun.md)。
+
+工程运行快照路由返回 `{...snapshot, live}`；`GET /projects/:id/runs/:runId/trace` 返回 `{entries, more, next}` 并支持 `after/limit/node/invocation/evidence`，单页最多 500 条，可继续翻页。本机数据库中的运行可继续使用 `/runs/:id/events` 事件流与运行控制接口；只存在于 `.weave/runs` 的历史运行只能读取快照与轨迹，但交付/仓库接口会按已知工程工作区的外部清单定位运行文件，读取受审文件、差异、下载与预览（应用仍遵守当前工作区与 Git 状态检查）。运行视图与调试面板的行为见[运行视图决策](../../.agents/notes/implemented/feature/2026-12-18-run-view-debugging.md)。
 
 ## 运行与恢复
 
@@ -137,7 +225,7 @@ sequenceDiagram
 
 [事件发送器](src/events.ts)先登记订阅，再读取该运行的持久序号上限。每页最多补读 128 条，随后按顺序消费补读期间排队的通知。已发送的序号会被忽略，持久序号不连续时关闭连接。
 
-连接写入受阻或正在补读时，队列默认最多容纳 512 条通知，总字节上限为 2 MiB。超限时，持久事件导致断开，瞬时通知按调用记录缺口，恢复写入后发送 `stream.gap`。浏览器如何重建视图见[订阅和重连](../../docs/frontend/api-integration.md#3-运行断线与阅读位置)。
+连接写入受阻或正在补读时，队列默认最多容纳 512 条通知，总字节上限为 2 MiB。超限时，持久事件导致断开，瞬时通知按调用记录缺口，恢复写入后发送 `stream.gap`。浏览器如何重建视图见[订阅和重连](../../docs/reference/browser-sync.md#3-运行断线与阅读位置)。
 
 ## 内置目录
 

@@ -1,8 +1,41 @@
-import type { Graph, Values, Frame, Kind, Ports, NodeStatus, Run } from '@weave/workflow';
-import type { AgentDefinition } from '@weave/agent-node';
+import type {
+  Graph,
+  Values,
+  Frame,
+  Kind,
+  Ports,
+  NodeStatus,
+  Run,
+  GraphEditRecord,
+  GraphEditOperation,
+  FramePolicy,
+} from '@weave/workflow';
+import type {
+  AgentContextField,
+  AgentDefinition,
+  AgentInputField,
+  AgentOutputField,
+} from '@weave/agent-node';
 import type { Interaction, Answer, Policy } from '@weave/tool';
 import type { Model } from '@weave/llm-api';
-export type { Graph, Values, Kind, Ports, Answer, Interaction, AgentDefinition, Model, Policy };
+import type { ContextInjection, ContextRunPool, ProjectModule } from './project-types';
+export type {
+  Graph,
+  Values,
+  Kind,
+  Ports,
+  GraphEditRecord,
+  GraphEditOperation,
+  FramePolicy,
+  Answer,
+  Interaction,
+  AgentDefinition,
+  AgentInputField,
+  AgentOutputField,
+  AgentContextField,
+  Model,
+  Policy,
+};
 export type { Node, Edge, Shape } from '@weave/workflow';
 export type ShellPolicy = 'ask' | 'allow' | 'workspace';
 export type ShellDecision = 'approve' | 'reject' | 'approve_run';
@@ -47,7 +80,11 @@ export type Resources = {
   workflows: Workflow;
 };
 export type Resource<T> = { id: string; version: number; value: T };
-export type Catalog = { [K in keyof Resources]: Resource<Resources[K]>[] };
+export type Catalog = { [K in keyof Resources]: Resource<Resources[K]>[] } & {
+  /** Project-local history snapshots injected by Projects.catalog; never DB collections. */
+  projectWorkflows?: Resource<Workflow>[];
+  projectModules?: Resource<ProjectModule>[];
+};
 export type NodeType = {
   type: Kind;
   name: string;
@@ -57,6 +94,17 @@ export type NodeType = {
   outputs: Ports;
   form?: Values;
   defaults?: Values;
+  portInfo?: {
+    inputs?: Record<string, { description?: string; maxConnections?: number }>;
+    outputs?: Record<string, { description?: string; maxConnections?: number }>;
+  };
+};
+export type RerunOrigin = {
+  runId: string;
+  slotId: string;
+  node: string;
+  label?: string;
+  only?: boolean;
 };
 export type Summary = {
   id: string;
@@ -66,9 +114,11 @@ export type Summary = {
   title: string;
   workspaceId: string;
   workflowId: string;
+  workflowVersion?: number;
   createdAt: string;
   updatedAt: string;
   pending: number;
+  rerunOf?: RerunOrigin;
 };
 export type Operation = {
   id: string;
@@ -82,6 +132,68 @@ export type Operation = {
   status: 'unknown' | 'confirmed' | 'partial' | 'absent';
   evidence?: unknown;
   version: number;
+};
+export type RerunOptions = {
+  slotId: string;
+  only?: boolean;
+  inputs?: Values;
+};
+export type RerunRequest = RerunOptions & { expectedVersion: number };
+export type RerunPreviewNode = {
+  node: string;
+  label?: string;
+  status: NodeStatus;
+};
+export type RerunPreviewInput = {
+  port: string;
+  type: string;
+  required: boolean;
+  supplied: boolean;
+  source?: 'original' | 'upstream' | 'constant' | 'override';
+};
+export type RerunPreviewIssue = {
+  code: string;
+  message: string;
+  node?: string;
+  port?: string;
+  path?: string;
+  ports?: string[];
+  operation?: string;
+  kind?: string;
+  status?: string;
+  sourceNode?: string;
+};
+export type RerunPreviewOperation = {
+  id: string;
+  kind: string;
+  node?: string;
+  sourceNode?: string;
+  status: Operation['status'];
+};
+export type RerunPreview = {
+  projectId: string;
+  runId: string;
+  slotId: string;
+  node: string;
+  label?: string;
+  only: boolean;
+  reusable: RerunPreviewNode[];
+  reset: RerunPreviewNode[];
+  skipped: RerunPreviewNode[];
+  upstream: RerunPreviewNode[];
+  inputs: RerunPreviewInput[];
+  input?: Values;
+  issues: RerunPreviewIssue[];
+  changes: {
+    workflowVersion?: { original: number; current?: number; changed: boolean };
+    workspace?: string[];
+    grants?: string[];
+  };
+  operations: {
+    unresolved: RerunPreviewOperation[];
+    repeated: RerunPreviewOperation[];
+  };
+  executable: boolean;
 };
 export type PublicSlot = {
   id: string;
@@ -102,9 +214,12 @@ export type PublicFrame = {
   slots: PublicSlot[];
   history: PublicSlot[];
   reason?: string;
+  policy?: FramePolicy;
+  edits?: GraphEditRecord[];
 };
 export type Handoff = { workflowId: string; version: number; output: string; input: string };
 export type Snapshot = Summary & {
+  live?: boolean;
   shell?: { override: ShellPolicy; effective: Policy };
   usage: {
     input: number;
@@ -129,6 +244,8 @@ export type Snapshot = Summary & {
   output?: Values;
   reason?: string;
   artifacts: Resource<Values>[];
+  contexts?: ContextRunPool[];
+  contextInjections?: ContextInjection[];
 };
 export type Trace = { id: string; nodeInvocationId: string; time: string; type: string; detail: unknown };
 
@@ -171,3 +288,5 @@ export type PublicSpeaker = {
   discussion: string;
   topic: string;
 };
+
+export * from './project-types';

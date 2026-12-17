@@ -2,7 +2,7 @@ import { useState } from 'react';
 import type { Edge, Graph } from '@weave/core/public';
 import type { NodeCatalog } from '../api/index';
 import { JsonField } from '../primitives/JsonField';
-import { checkEdge, ports } from './graph';
+import { ports } from './graph';
 
 export function LinkForm({
   graph,
@@ -16,7 +16,9 @@ export function LinkForm({
   const [a, setA] = useState(''),
     [b, setB] = useState(''),
     [kind, setKind] = useState('data'),
-    [when, setWhen] = useState('');
+    [when, setWhen] = useState(''),
+    [choice, setChoice] = useState(''),
+    [limit, setLimit] = useState('');
   function options(output: boolean) {
     return graph.nodes
       .filter((n) => n.type !== (output ? 'end' : 'start'))
@@ -49,6 +51,8 @@ export function LinkForm({
           setA('');
           setB('');
           setWhen('');
+          setChoice('');
+          setLimit('');
         }}
       >
         <option value="data">数据</option>
@@ -61,6 +65,8 @@ export function LinkForm({
         onChange={(e) => {
           setA(e.target.value);
           setWhen('');
+          setChoice('');
+          setLimit('');
         }}
       >
         <option value="">起点</option>
@@ -80,8 +86,41 @@ export function LinkForm({
           </select>
         </label>
       )}
+      {src?.type === 'branch' && kind !== 'feedback' && (
+        <label>
+          分支出口
+          <select value={choice} onChange={(e) => setChoice(e.target.value)}>
+            <option value="">全部</option>
+            {[
+              ...(Array.isArray(src.config.cases)
+                ? (src.config.cases as { name?: unknown }[])
+                    .map((c) => c?.name)
+                    .filter((n): n is string => typeof n === 'string')
+                : []),
+              String(src.config.fallback ?? 'none'),
+            ].map((name) => (
+              <option key={name} value={name}>
+                {name}
+              </option>
+            ))}
+          </select>
+        </label>
+      )}
       {kind === 'feedback' && (
-        <JsonField label="下一轮输入名到条件输出名的映射" value={map} change={setMap} />
+        <>
+          <JsonField label="下一轮输入名到条件输出名的映射" value={map} change={setMap} />
+          <label>
+            本边迭代上限
+            <input
+              type="number"
+              min={1}
+              step={1}
+              value={limit}
+              placeholder="留空沿用运行上限"
+              onChange={(e) => setLimit(e.target.value)}
+            />
+          </label>
+        </>
       )}
       <button
         disabled={!src || !dst || (kind === 'feedback' && when === '')}
@@ -93,11 +132,19 @@ export function LinkForm({
                   from: a.split('/') as [string, string],
                   to: b.split('/') as [string, string],
                   ...branch,
+                  ...(choice ? { case: choice } : {}),
                 }
               : kind === 'control'
-                ? { kind, from: a, to: b, ...branch }
-                : { kind: 'feedback', from: a, to: b, when: when === 'true', map },
-          )
+                ? { kind, from: a, to: b, ...branch, ...(choice ? { case: choice } : {}) }
+                : {
+                    kind: 'feedback',
+                    from: a,
+                    to: b,
+                    when: when === 'true',
+                    map,
+                    ...(limit.trim() ? { limit: Number(limit) } : {}),
+                  },
+        )
         }
       >
         连接

@@ -1,4 +1,5 @@
 import { randomUUID } from 'node:crypto';
+import { isDeepStrictEqual } from 'node:util';
 import {
   sourceOf,
   type Model,
@@ -35,6 +36,26 @@ import {
   type Wait,
   type Finished,
 } from '@weave/tool';
+export type AgentInputField = {
+  name: string;
+  type: string;
+  required?: boolean;
+  description?: string;
+  defaultValue?: unknown;
+};
+export type AgentOutputField = {
+  name: string;
+  type: string;
+  required?: boolean;
+  description?: string;
+  kind?: 'reply' | 'text' | 'json' | 'files' | 'plan' | 'worktree';
+};
+export type AgentContextField = {
+  name: string;
+  access?: 'read' | 'write' | 'readwrite';
+  description?: string;
+};
+export type AgentOutputs = { text: string; data?: unknown; [key: string]: unknown };
 export type AgentDefinition = {
   name: string;
   description?: string;
@@ -50,6 +71,11 @@ export type AgentDefinition = {
   context?: Policy;
   resultBudget?: number;
   parallel?: number;
+  inputs?: AgentInputField[];
+  outputs?: AgentOutputField[];
+  contexts?: AgentContextField[];
+  agentManage?: boolean;
+  graphEdit?: boolean;
 };
 export type AgentSource =
   | { type: 'temporary'; definition: AgentDefinition }
@@ -76,6 +102,7 @@ export type Step = {
   reply?: Reply;
   batch?: Batch;
   estimate?: Prepared['estimate'];
+  injections?: Injection[];
   compression?: Prepared['compression'];
   segment?: unknown;
   accepted?: boolean;
@@ -120,13 +147,51 @@ export type Bindings = {
   decide?: (control: Control) => Decision | undefined;
   progress?: (event: Progress, step: Step) => void;
   beforeRequest?: () => void;
+  beforePrepare?: () => void | Promise<void>;
   close?: () => Promise<boolean>;
   blocked?: () => string | undefined;
 };
-export function binding(def: AgentDefinition, model: Model, tools: Registry) {
+const agentFieldTypes = ['String', 'Number', 'Boolean', 'JSON', 'File', 'Directory'] as const;
+const outputKinds = ['reply', 'text', 'json', 'files', 'plan', 'worktree'] as const;
+const contextAccess = ['read', 'write', 'readwrite'] as const;
+const portName = /^[\p{L}\p{N}_:.-]+$/u;
+const validPortName = (name: unknown): name is string =>
+  typeof name === 'string' && portName.test(name) && !Object.hasOwn(Object.prototype, name);
+function serializable(value: unknown, seen = new Set<unknown>()): boolean {
+  if (value === null || typeof value === 'string' || typeof value === 'boolean') return true;
+  if (typeof value === 'number') return Number.isFinite(value);
+  if (typeof value !== 'object' || seen.has(value)) return false;
+  seen.add(value);
+  let ok: boolean;
+  if (Array.isArray(value)) {
+    ok = true;
+    for (const item of value)
+      if (!serializable(item, seen)) {
+        ok = false;
+        break;
+      }
+  } else {
+    const proto = Object.getPrototypeOf(value);
+    ok =
+      (proto === Object.prototype || proto === null) &&
+      Object.values(value as Record<string, unknown>).every((item) => serializable(item, seen));
+  }
+  seen.delete(value);
+  return ok;
+}
+function validField(field: unknown): field is Record<string, unknown> {
+  return !!field && typeof field === 'object' && !Array.isArray(field);
+}
+function validType(type: unknown): type is string {
+  return typeof type === 'string' && (agentFieldTypes as readonly string[]).includes(type);
+}
+export function validateAgentDefinition(def: AgentDefinition) {
+  if (!def || typeof def !== 'object' || Array.isArray(def)) throw Error('INVALID_AGENT');
   if (
-    !def.name?.trim() ||
-    !def.systemPrompt?.trim() ||
+    typeof def.name !== 'string' ||
+    !def.name.trim() ||
+    typeof def.systemPrompt !== 'string' ||
+    !def.systemPrompt.trim() ||
     [def.tools, def.optionalTools].some(
       (list) =>
         list !== undefined &&
@@ -141,8 +206,120 @@ export function binding(def: AgentDefinition, model: Model, tools: Registry) {
     (def.maxSteps !== undefined && (!Number.isSafeInteger(def.maxSteps) || def.maxSteps < 1))
   )
     throw Error('INVALID_AGENT');
+  const inputNames = new Set<string>();
+  if (def.inputs !== undefined) {
+    if (!Array.isArray(def.inputs)) throw Error('INVALID_AGENT');
+    for (const field of def.inputs) {
+      if (!validField(field)) throw Error('INVALID_AGENT');
+      if (!validPortName(field.name) || inputNames.has(field.name) || !validType(field.type))
+        throw Error('INVALID_AGENT');
+      if (field.required !== undefined && typeof field.required !== 'boolean')
+        throw Error('INVALID_AGENT');
+      if (field.description !== undefined && typeof field.description !== 'string')
+        throw Error('INVALID_AGENT');
+      if (
+        Object.hasOwn(field, 'defaultValue') &&
+        field.defaultValue !== undefined &&
+        !serializable(field.defaultValue)
+      )
+        throw Error('INVALID_AGENT');
+      inputNames.add(field.name);
+    }
+  }
+  if (def.outputs !== undefined) {
+    if (!Array.isArray(def.outputs)) throw Error('INVALID_AGENT');
+    const names = new Set<string>();
+    for (const field of def.outputs) {
+      if (!validField(field)) throw Error('INVALID_AGENT');
+      if (
+        !validPortName(field.name) ||
+        names.has(field.name) ||
+        field.name === 'text' ||
+        field.name === 'data' ||
+        !validType(field.type)
+      )
+        throw Error('INVALID_AGENT');
+      if (field.required !== undefined && typeof field.required !== 'boolean')
+        throw Error('INVALID_AGENT');
+      if (field.description !== undefined && typeof field.description !== 'string')
+        throw Error('INVALID_AGENT');
+      if (
+        field.kind !== undefined &&
+        !(outputKinds as readonly string[]).includes(field.kind as string)
+      )
+        throw Error('INVALID_AGENT');
+      names.add(field.name);
+    }
+  }
+  if (def.contexts !== undefined) {
+    if (!Array.isArray(def.contexts)) throw Error('INVALID_AGENT');
+    const taken = new Set<string>(def.inputs?.length ? inputNames : ['task']);
+    for (const field of def.contexts) {
+      if (!validField(field)) throw Error('INVALID_AGENT');
+      if (!validPortName(field.name) || taken.has(field.name)) throw Error('INVALID_AGENT');
+      if (
+        field.access !== undefined &&
+        !(contextAccess as readonly string[]).includes(field.access as string)
+      )
+        throw Error('INVALID_AGENT');
+      if (field.description !== undefined && typeof field.description !== 'string')
+        throw Error('INVALID_AGENT');
+      taken.add(field.name);
+    }
+  }
+  if (def.agentManage !== undefined && typeof def.agentManage !== 'boolean')
+    throw Error('INVALID_AGENT');
+  if (def.graphEdit !== undefined && typeof def.graphEdit !== 'boolean')
+    throw Error('INVALID_AGENT');
+}
+export function agentPorts(def: AgentDefinition): {
+  inputs: Record<string, string>;
+  outputs: Record<string, string>;
+} {
+  const inputs: Record<string, string> = {};
+  if (def.inputs?.length) {
+    for (const field of def.inputs)
+      inputs[field.name] =
+        field.type + (field.required === false || field.defaultValue !== undefined ? '?' : '');
+  } else inputs.task = 'String';
+  for (const field of def.contexts ?? [])
+    inputs[field.name] =
+      field.access === 'read'
+        ? 'ContextRead?'
+        : field.access === 'write'
+          ? 'ContextWrite?'
+          : 'ContextReadWrite?';
+  const outputs: Record<string, string> = { text: 'String' };
+  if (def.outputs?.length)
+    for (const field of def.outputs)
+      outputs[field.name] = field.type + (field.required === false ? '?' : '');
+  else outputs.data = 'JSON';
+  return { inputs, outputs };
+}
+export function agentOutputs(
+  def: AgentDefinition,
+  text: string | undefined,
+  data: unknown,
+): AgentOutputs {
+  if (!def.outputs?.length) return { text: text as string, data };
+  const source =
+    data && typeof data === 'object' && !Array.isArray(data)
+      ? (data as Record<string, unknown>)
+      : {};
+  const out: AgentOutputs = { text: String(text ?? '') };
+  for (const field of def.outputs) {
+    const key = 'output:' + field.name;
+    if (Object.hasOwn(source, key)) out[field.name] = source[key];
+  }
+  return out;
+}
+export function binding(def: AgentDefinition, model: Model, tools: Registry) {
+  validateAgentDefinition(def);
   budget(model, def.maxOutput ?? model.maxOutput, def.context);
-  if (model.tools === false && def.tools?.length) throw Error('TOOLS_NOT_SUPPORTED');
+  if (model.tools === false && (def.tools?.length || def.outputs?.length))
+    throw Error('TOOLS_NOT_SUPPORTED');
+  if (def.outputs?.some((field) => field.required !== false) && def.enableFinishTask === false)
+    throw Error('OUTPUTS_REQUIRE_FINISH_TASK');
   return tools.bind(def.tools ?? [], model.tools === false ? [] : def.optionalTools);
 }
 export function createInstance(
@@ -190,7 +367,11 @@ export function commit(inv: Invocation, slot: string, key: string, value: unknow
     const prior = inv.commits[slot];
     return prior.key === key ? ok(prior.value) : fail('ALREADY_COMMITTED');
   }
-  if (inv.status !== 'running' || !/^[a-zA-Z][\w-]*$/.test(slot) || value === undefined)
+  if (
+    inv.status !== 'running' ||
+    !(/^[a-zA-Z][\w-]*$/.test(slot) || /^output:[\p{L}\p{N}_:.-]+$/u.test(slot)) ||
+    value === undefined
+  )
     return fail('INVALID_COMMIT');
   inv.commits[slot] = { key, value: structuredClone(value) };
   return ok(value);
@@ -294,18 +475,44 @@ function registry(a: Instance, i: Invocation, b: Bindings) {
     a.model,
     b.tools,
   );
-  if (a.definition.enableFinishTask !== false && a.model.tools !== false)
+  if (a.definition.enableFinishTask !== false && a.model.tools !== false) {
+    const declared = a.definition.outputs ?? [];
     tools.add(
-      define(
+      define<{ outputs?: Record<string, unknown> }>(
         'finish_task',
-        '确认工具实际结果后，作为本响应唯一的工具调用结束当前任务。可同时发送正文。',
-        schema({}),
-        () => {
+        '确认工具实际结果后，作为本响应唯一的工具调用结束当前任务。可同时发送正文。' +
+          (declared.length ? '已声明的命名输出通过 outputs 按名称提交。' : ''),
+        schema({ outputs: { type: 'object', additionalProperties: true } }, []),
+        ({ outputs }, ctx) => {
           const items = i.requests.at(-1)?.batch?.entries;
-          return items?.length === 1 ? ok({ finished: true }) : fail('FINISH_MUST_BE_ONLY_CALL');
+          if (items?.length !== 1) return fail('FINISH_MUST_BE_ONLY_CALL');
+          if (!declared.length) {
+            const first = outputs && Object.keys(outputs)[0];
+            return first !== undefined ? fail('UNKNOWN_OUTPUT ' + first) : ok({ finished: true });
+          }
+          if (outputs) {
+            const names = new Set(declared.map((field) => field.name));
+            for (const name of Object.keys(outputs))
+              if (!names.has(name)) return fail('UNKNOWN_OUTPUT ' + name);
+            for (const [name, value] of Object.entries(outputs)) {
+              const existing = i.commits['output:' + name];
+              if (existing) {
+                if (!isDeepStrictEqual(existing.value, value))
+                  return fail('ALREADY_COMMITTED output:' + name);
+                continue;
+              }
+              const result = commit(i, 'output:' + name, ctx.key + ':' + name, value);
+              if (result.status !== 'success') return result;
+            }
+          }
+          for (const field of declared)
+            if (field.required !== false && !Object.hasOwn(i.commits, 'output:' + field.name))
+              return fail('MISSING_REQUIRED_OUTPUT ' + field.name);
+          return ok({ finished: true });
         },
       ),
     );
+  }
   return tools;
 }
 const active = new WeakSet<Instance>();
@@ -342,6 +549,7 @@ async function run(a: Instance, i: Invocation, b: Bindings): Promise<Invocation>
     if (prepared) {
       step.step = ++i.steps;
       step.estimate = prepared.estimate;
+      step.injections = structuredClone(prepared.injections);
       step.compression = prepared.compression;
       step.retryOf = i.retryOf;
       delete i.retryOf;
@@ -412,6 +620,7 @@ async function run(a: Instance, i: Invocation, b: Bindings): Promise<Invocation>
           ['增加 10 步', '解除本次限制', '结束调用'],
           { steps: i.steps },
         );
+      await b.beforePrepare?.();
       let prepared: Prepared;
       try {
         prepared = await prepare(a.memory, b.client, {

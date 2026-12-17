@@ -8,6 +8,7 @@ import { operators, kinds } from '@weave/workflow';
 import { collections, builtins, type Collection } from './catalog';
 import { types } from './handlers';
 import { repositoryRoutes } from './repository-http';
+import { projectRoutes } from './project-http';
 import type { Service } from './service';
 import type { Answer, Workflow } from './public';
 type Change = { reply: unknown; owner?: string };
@@ -137,6 +138,7 @@ export function createHttp(service: Service) {
   );
   api.get('/artifacts', (_, res) => send(res, db.list('artifacts')));
   repositoryRoutes(api, service);
+  projectRoutes(api, service);
   api.use(async (req, res) => {
     const [name, id, verb, operation, action] = req.path.slice(1).split('/');
     const body = req.body ?? {};
@@ -223,14 +225,17 @@ export function createHttp(service: Service) {
   api.use((err: Error, req: Request, res: Response, _next: NextFunction) => {
     const message = service.filter.text(err.message);
     const code = message.match(/^[A-Z_]{3,}/)?.[0] ?? 'INVALID_REQUEST';
+    const configured = (err as Error & { status?: unknown }).status;
     const status =
-      err instanceof Conflict
-        ? 409
-        : code.endsWith('_NOT_FOUND')
-          ? 404
-          : /DENIED|REVOKED|FORBIDDEN|READ_ONLY/.test(code)
-            ? 403
-            : 400;
+      typeof configured === 'number' && configured >= 400 && configured <= 599
+        ? configured
+        : err instanceof Conflict
+          ? 409
+          : code.endsWith('_NOT_FOUND')
+            ? 404
+            : /DENIED|REVOKED|FORBIDDEN|READ_ONLY/.test(code)
+              ? 403
+              : 400;
     res
       .status(status)
       .json({ code, message, currentVersion: err instanceof Conflict ? err.currentVersion : undefined });

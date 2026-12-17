@@ -4,25 +4,31 @@
 
 ## 1. 阅读入口
 
-从[架构与包分工](architecture.md)了解运行时调用、节点选择、两套模板交接和源码依赖。每个包的 README 维护公开用法、示例和限制，跨包接口按下表查询。
+从[架构与包分工](development/architecture.md)了解运行时调用、节点选择、两套模板交接和源码依赖。每个包的 README 维护公开用法、示例和限制，跨包接口按下表查询。
 
-[测试策略](testing.md)列出模型协议、恢复、故障注入和跨模块验收场景。各次实测的环境、结果与缺口保留在[测试记录](../tests/README.md)。
+[测试策略](development/testing.md)列出模型协议、恢复、故障注入和跨模块验收场景。各次实测的环境、结果与缺口保留在[测试记录](../tests/README.md)。
 
 ## 2. 使用教程
 
 | 目标 | 入口和边界 |
 | --- | --- |
-| 通过本机目录建立任务并运行图 | [核心工作流](core-workflows.md)负责用户操作，故障定位见[前端接入](frontend/api-integration.md) |
-| 采集桌面与窄屏视觉样本 | [浏览器回归](../tests/e2e/README.md)说明浏览器条件与交互测试边界 |
+| 创建、打开和迁移新版工程 | [工程与欢迎页](guides/projects.md)负责目录、模板、本机状态和迁移；交互见[工程工作台](guides/workbench.md) |
+| 在工程工作台搭建工作流、管理角色/上下文/模块并运行 | [工程工作台](guides/workbench.md)覆盖欢迎页、编辑器、Agent、上下文、模块、运行视图、底栏与验收场景；[工程与欢迎页](guides/projects.md)负责目录、模板与迁移 |
+| 从空白图到交付 | [运行与交付](guides/run-and-deliver.md)介绍文本流程、软件开发交接和受审成果 |
+| 在群聊模板中按议题发言并裁决，或让编排 Agent 组建成员、确认并执行动态子图 | [群聊模块](../packages/workflow-modules/docs/group-chat.md) · [Agent 执行模块](../packages/workflow-modules/docs/agent-execution.md)；运行图变更与另存见[工程与欢迎页](guides/projects.md) |
+| 在运行视图中定位节点与边、过滤日志、处理待办与审批、局部重跑并核对交付 | [工程工作台](guides/workbench.md#52-运行视图与调试) · [接口参考](backend/api.md#12-工程资源库与连接测试) |
+| 运行工程端到端测试 | [浏览器回归](../tests/e2e/README.md)说明浏览器条件与覆盖范围 |
 
 ## 3. 接口和架构参考
 
 | 主题 | 主要文档 | 包级接口与示例 |
 | --- | --- | --- |
-| 工作台、图标和布局 | [工作台布局与交互](frontend/workbench.md) · [图标规范](frontend/icons.md) | [Web 入口](../apps/web/README.md) · [Client](../packages/client/README.md) |
+| 工程与欢迎页 | [工程与欢迎页](guides/projects.md) · [工程工作台](guides/workbench.md) | [Core](../packages/core/README.md#工程目录与工程-api) · [Client](../packages/client/README.md) |
+| 工作台、图标和布局 | [工作台布局与交互](guides/workbench.md) · [图标规范](reference/icons.md) | [Web 入口](../apps/web/README.md) · [Client](../packages/client/README.md) |
 | 进程和工作区 | [后端设计](backend/backend-design.md) | [Server](../apps/server/README.md) |
-| 本机 REST、SSE 和运行快照 | [接口参考](backend/api.md) · [前端同步](frontend/api-integration.md) | [Core](../packages/core/README.md) |
+| 本机 REST、SSE 和运行快照 | [接口参考](backend/api.md) · [前端同步](reference/browser-sync.md) | [Core](../packages/core/README.md) |
 | 节点、端口、依赖、暂停和恢复 | [图引擎](../packages/workflow/README.md) | [可执行样例](../packages/workflow/tests/graph.test.ts) |
+| 工具授权、目录范围与 Shell 审批 | [工程与欢迎页](guides/projects.md#3-本机状态与授权) · [Shell 授权](backend/api.md#9-shell-授权) | [Shell](../packages/tool-shell/README.md) · [文件](../packages/tool-file/README.md) |
 | 实例所有权和任务输入 | [角色来源](backend/agent-prompt-sources.md) | [Agent](../packages/agent-node/README.md) |
 | 模型协议和连接 | [模型配置](backend/deepseek-api.md) | [模型客户端](../packages/llm-api/README.md) |
 | 估算、压缩、程序注入 | [实例上下文](../packages/context/README.md) | [预算和切分测试](../packages/context/tests/context.test.ts) |
@@ -36,4 +42,6 @@
 | 工作流 | 业务规则 | 输出与交付 |
 | --- | --- | --- |
 | [需求分析](../templates/workflows/requirement-analysis/workflow.json) | [主持式讨论](../packages/workflow-modules/docs/multi-agent-debate.md) · [审查与退回](../packages/workflow-modules/docs/requirement-analysis.md) | [规格版本与 Markdown](../packages/workflow-modules/docs/spec.md) |
+| [群聊](../templates/workflows/group-chat/workflow.json) | [群聊](../packages/workflow-modules/docs/group-chat.md) · [主持式讨论](../packages/workflow-modules/docs/multi-agent-debate.md) | 公开记录与汇总结论 |
+| [Agent 动态执行](../templates/workflows/agent-execution/workflow.json) | [Agent 执行](../packages/workflow-modules/docs/agent-execution.md) | 任务文档、总结、可执行子图、成员与图变更 |
 | [任务执行](../templates/workflows/task-execution/workflow.json) | [任务计划](../packages/workflow-modules/docs/task-planning.md) · [工作树与独立审查](../packages/workflow-modules/docs/task-execution.md) | [受审文件](backend/api.md#10-仓库和受审文件) · [应用到当前分支](backend/api.md#11-应用到当前分支) |

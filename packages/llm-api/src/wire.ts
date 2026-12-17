@@ -3,7 +3,6 @@ import {
   type Model,
   type Request,
   type Block,
-  type Call,
   type Reply,
   type Progress,
   type Usage,

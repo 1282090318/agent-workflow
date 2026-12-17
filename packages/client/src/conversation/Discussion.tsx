@@ -2,7 +2,7 @@ import Icon from '../primitives/Icon';
 import { useState, useLayoutEffect, useRef, useMemo } from 'react';
 import type { Values, Trace } from '@weave/core/public';
 import MarkdownText from '../primitives/MarkdownText';
-import { api, status } from '../api/index';
+import { status } from '../api/index';
 import { discussionGroups, type Live } from './discussionRows';
 
 const names: Record<string, string> = {
@@ -15,16 +15,21 @@ const names: Record<string, string> = {
   'review.result': '独立审查',
 };
 
+export type DiscussionTraceFetcher = (
+  node: string,
+  invocation: string,
+) => Promise<{ entries: Trace[]; more: boolean }>;
+
 function Tools({
-  id,
   node,
   invocation,
   open,
+  fetchTrace,
 }: {
-  id: string;
   node: string;
   invocation: string;
   open: () => void;
+  fetchTrace: DiscussionTraceFetcher;
 }) {
   const [tools, set] = useState<Values[]>();
   const [more, next] = useState(false);
@@ -38,7 +43,7 @@ function Tools({
         wait(true);
         fail('');
         try {
-          const result = await api.trace(id, 0, node, invocation);
+          const result = await fetchTrace(node, invocation);
           set(result.entries.flatMap((r) => (r.detail as { tools?: Values[] }).tools ?? []));
           next(result.more);
         } catch (e) {
@@ -71,6 +76,7 @@ export function Discussion({
   live,
   phase,
   running,
+  fetchTrace,
 }: {
   id: string;
   entries: Trace[];
@@ -79,6 +85,7 @@ export function Discussion({
   live: Live;
   phase: string;
   running: boolean;
+  fetchTrace: DiscussionTraceFetcher;
 }) {
   const key = 'weave.discussion.' + id;
   const [memory] = useState<Reading>(() => {
@@ -192,7 +199,12 @@ export function Discussion({
                     ))}
                   {invocation &&
                     (row.type === 'discussion.speech' || row.type === 'discussion.summary') && (
-                      <Tools id={id} node={row.nodeInvocationId} invocation={invocation} open={report} />
+                      <Tools
+                        node={row.nodeInvocationId}
+                        invocation={invocation}
+                        open={report}
+                        fetchTrace={fetchTrace}
+                      />
                     )}
                 </article>
               );

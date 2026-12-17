@@ -71,9 +71,10 @@ flowchart LR
 | `subgraph` | `config.graph` 内联子图。各出口必须公开相同结构 |
 | `agent` | 宿主解析角色、模型与工具，管理实例和调用 |
 | `tool` | 宿主校验工具及参数，执行前复核授权 |
-| `module` | 宿主提供可恢复的业务处理器，图只读取公开输出 |
+| `module` | 内置特殊模块由宿主提供可恢复的业务处理器；工程模块图由宿主解析为可编辑子图并展开，图只读取公开输出 |
+| `call` | 调用同工程目标工作流及其版本；公开端口来自目标图入口/出口，展开子帧并在完成后发布结果 |
 
-后三类由 `handlers(node)` 解析，返回实现版本、端口、可选的表单和校验函数，以及 `execute`。`config.implementation` 用于指定处理器实现版本。下面的 [Core](../core/README.md) 示例另用 `version` 选择角色模板版本。假定角色库提供第 1 版 `analyst` 和默认模型，`tools: []` 清空角色的常规工具列表。
+后三类由 `handlers(node)` 解析，返回实现版本、端口、可选的表单和校验函数，以及 `execute`。`config.implementation` 用于指定处理器实现版本。`execute` 返回 `expand` 的节点在子帧结束后由引擎发布子帧输出：`subgraph` 固定如此，其他节点由处理器在描述中设置 `auto: true` 启用；未设置 `auto` 的模块仍手动管理自己的 child 帧。`call` 与工程模块 handler 设置 `auto`，内置 task-execution 等保留原有手动机制；启动前检查调用环，不在图引擎内部递归展开。下面的 [Core](../core/README.md) 示例另用 `version` 选择角色模板版本。假定角色库提供第 1 版 `analyst` 和默认模型，`tools: []` 清空角色的常规工具列表。
 
 ```json
 {
@@ -134,6 +135,12 @@ flowchart LR
 ### 动态版本替换
 
 静态子图直接发布出口。动态模块返回 `expand`，一次交付整张图、输入、递增版本和可选的 `limit`。父节点让出名额，子图稳定后由父处理器读取 `slot.child`。旧图未稳定时禁止替换。换版后旧图标为 `superseded` 并存入 `past`，旧等待不能驱动新版。
+
+### 帧策略与运行时图编辑
+
+`expand` 结果可携带 `policy`，子帧保存为 `Frame.policy`，缺省时继承父帧；宿主据此在帧内限制成员管理范围、成员数、嵌套深度、模板与模型。`Frame.edits` 保存运行时图编辑记录，随运行快照持久化。
+
+引擎返回的 `editGraph(run, frameId, operations, info)` 原子提交 `addNodes`、`updateNodes`、`removeNodes`、`addEdges` 与 `removeEdges`。`removeNodes` 只接受未执行或已跳过的节点，`updateNodes` 与增删连线的目标只接受未执行节点（或本次新增节点）；运行中、等待中、已展开、已完成节点和处于 `draining` 的帧都拒绝修改。候选图完成整图 `validate` 后才替换帧图：新增节点建立新槽位，移除节点删除槽位，已完成槽位保持不变，因此不会重放。每次成功编辑追加一条 `GraphEditRecord`（编辑者、节点槽、前后数量、增删改的节点与边）到 `Frame.edits`；失败不产生记录也不改变原图。编辑 API 只做引擎侧的结构与校验约束，节点/工具能力边界由宿主在调用前检查。
 
 ### 冻结后的收尾
 

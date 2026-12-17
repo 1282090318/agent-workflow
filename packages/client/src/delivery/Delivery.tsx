@@ -3,13 +3,7 @@ import { useState } from 'react';
 import { ReviewedFiles } from './ReviewedFiles';
 import type { Snapshot, Values } from '@weave/core/public';
 import { request, toText } from '../api/index';
-import type { targets } from './Specifications';
 import MarkdownText from '../primitives/MarkdownText';
-type Target = ReturnType<typeof targets>[number];
-export type Transfer = {
-  targets: Target[];
-  handoff: (target: Target, workspace: string, document: { id: string; version: number }) => void;
-};
 type Paper = {
   kind: string;
   id: string;
@@ -44,19 +38,21 @@ const state: Record<string, string> = {
 };
 export function Delivery({
   v,
-  targets,
-  handoff,
   online,
+  canExport,
   refresh,
   inspect,
   revision,
+  openRun,
 }: {
   revision: number;
   inspect: (ref: string) => void;
   v: Snapshot;
   online: boolean;
+  canExport: boolean;
   refresh: () => void;
-} & Transfer) {
+  openRun?: (runId: string) => void;
+}) {
   const [busy, wait] = useState(false),
     [error, problem] = useState('');
   async function act(id: string, expectedVersion: number, action: string) {
@@ -135,25 +131,12 @@ export function Delivery({
                 <small>{a.requirementIds?.join(' · ')}</small>
               </p>
             ))}
-          {p.kind === 'design' && (
-            <div className="row">
-              {targets.map((t) => (
-                <button
-                  key={t.workflowId}
-                  disabled={!online}
-                  onClick={() => handoff(t, v.workspaceId, { id: p.id, version: p.version })}
-                >
-                  交接至{t.title}
-                </button>
-              ))}
-            </div>
-          )}
         </article>
       ))}
-      {v.handoff?.runId && (
-        <a className="notice" href={'#run/' + v.handoff.runId}>
+      {v.handoff?.runId && openRun && (
+        <button type="button" className="notice" onClick={() => openRun(v.handoff!.runId!)}>
           打开自动交接的执行任务
-        </a>
+        </button>
       )}
       {v.handoff?.error && <p role="alert">自动交接失败 · {v.handoff.error}</p>}
       {v.output?.text != null && <MarkdownText text={String(v.output.text)} />}
@@ -184,7 +167,7 @@ export function Delivery({
               }).map(([action, label]) => (
                 <button
                   key={action}
-                  disabled={!online || busy || ['queued', 'writing'].includes(s)}
+                  disabled={!canExport || busy || ['queued', 'writing'].includes(s)}
                   className={action === 'overwrite' ? 'danger' : ''}
                   onClick={() => act(row.id, row.version, action)}
                 >

@@ -27,7 +27,7 @@
 
 ## 3. 失败与重试
 
-参数错误返回 400，来源与授权错误返回 403，缺失资源返回 404，版本或幂等冲突返回 409。响应中的 `code` 标识原因，`currentVersion` 可用时指出服务端版本。状态命令成功只表示已受理。运行的最终状态从最新快照读取。界面重连见[浏览器同步](../frontend/api-integration.md)。
+参数错误返回 400，来源与授权错误返回 403，缺失资源返回 404，版本或幂等冲突返回 409。响应中的 `code` 标识原因，`currentVersion` 可用时指出服务端版本。状态命令成功只表示已受理。运行的最终状态从最新快照读取。界面重连见[浏览器同步](../reference/browser-sync.md)。
 
 ## 4. 规格和导出
 
@@ -69,6 +69,8 @@
 
 [交付查询](../../packages/core/README.md#受审交付)读取已通过审查的提交。单文件路径使用仓库内相对路径，拒绝空段、`.`、`..` 和 NUL。读取和单文件下载限 8 MiB 以内的普通文件，符号链接和子模块仅列出条目。含 NUL 或无法按 UTF-8 解码时 `text` 为 `null`。
 
+交付读取与预览不只支持 SQLite 中的运行：当运行只存在于已知工程工作区的 `.weave/runs` 文件时，服务按工程目录的外部清单定位运行文件并使用快照中的交付基线；工作区必须仍是该工程的当前工作区且目录可用，否则按 `WORKSPACE_REVOKED` 等既有原因失败。运行控制、交互回答与快照事件仍只对 SQLite 中有记录的运行可用；文件历史运行的应用请求同样核对当前工作区、基线根目录与 Git 状态。
+
 预览仅接受可解码的 `.htm` 和 `.html` 文件。响应设置沙箱和内容安全策略，仅放行内联样式、数据图片与数据字体。工作台通过 `sandbox=""` 的 iframe 嵌入预览，脚本与表单提交被禁用。
 
 ## 11. 应用到当前分支
@@ -85,3 +87,35 @@
 | `FAST_FORWARD_REQUIRED` | 当前 HEAD 不是受审提交的祖先 |
 
 应用只允许快进，不会自动暂存、贮藏或推送。若返回 `GIT_RESULT_UNKNOWN`，先核对现场，再按[仓库写入边界](backend-design.md#4-执行目录)处理。
+
+## 12. 工程、资源库与连接测试
+
+工程路由以 `/api/v1/projects` 开头。创建、打开、最近记录、目录迁移、工作流/角色资源、运行表单、运行启动与历史由 [Core 工程层](../../packages/core/README.md#工程目录与工程-api)维护，路径和请求形状以该表为准。工程目录、本机状态和迁移行为见[工程与欢迎页](../guides/projects.md)。
+
+资源库接口 `GET /projects/:id/library/agents` 和 `/modules` 合并工程、用户全局与内置资源，返回作用域、版本和引用位置。`import` 把内置/全局角色复制到工程，`publish` 把工程角色发布为全局或追加版本；`id`、名称与版本冲突分别返回 `AGENT_EXISTS`、`NAME_CONFLICT`、`GLOBAL_EXISTS`、`VERSION_CONFLICT` 或 `BUILTIN_READ_ONLY`。删除被引用工程角色返回 `AGENT_REFERENCED`，带 `replacementId` 时重写受影响工作流后再删除。`ProjectInfo.missing` 每次读取重新计算角色、模型、凭据、模块和模型工具能力问题；依赖缺失允许保存为草稿，启动运行前严格校验。
+
+`GET /projects/:id/library/agents` 的每个条目还带 `value`，为当前版本的 `AgentDefinition`，供编辑器与试运行使用。工程角色定义新增 `inputs`、`outputs`、`contexts`、`agentManage` 和 `graphEdit`；`POST /projects/:id/agents` 与 `PUT /projects/:id/agents/:id` 校验并保存这些字段。Agent 节点端口由角色定义推导，输入/输出的必填、默认值和保留名规则见 [Core Agent 段落](../../packages/core/README.md#agent-定义节点端口与试运行)。
+
+`agentManage` 与 `graphEdit` 只在正式运行的成员管理或图编辑作用域中绑定工具，试运行不绑定。成员管理工具为 `list_agents`、`create_agent`、`assign_agent`、`collect_agent`、`stop_agent`、`remove_agent`；图编辑工具为 `read_graph` 与 `edit_graph`。授权、上限、嵌套深度、模型与工具限制及错误码见 [Core 成员管理](../../packages/core/README.md#成员管理动态执行与图编辑)与[运行时图编辑决策](../../.agents/notes/implemented/feature/2026-12-17-runtime-graph-editing.md)。
+
+`POST /projects/:id/agents/test` 接收 `{definition?, agentId?, version?, inputs?}`，优先使用未保存的 `definition`，否则读取工程或本机/内置角色。响应包含 `ok`、`status`、`text`、`outputs`、`missing`、`errors`、`input`、`tools`、`replies`、`steps`、`model` 和 `agent`。试运行使用独立实例，不产生项目运行记录；缺少凭据或引用不到资源时返回错误码；需要审批或用户回答的调用不会等待。模型未指定时依次取工程默认模型和本机默认模型。
+
+上下文池接口位于 `/projects/:id/contexts`。`GET` 列出资源，`PUT /:contextId` 可创建或更新配置（body `{value, expectedVersion?}`；缺 `entries` 时保留现有条目，已有资源版本不符返回 `VERSION_CONFLICT`）。`POST .../entries`、`PUT .../entries/:entryId`、`DELETE .../entries/:entryId` 管理条目，`key` 相同不重复追加，更新与删除携带 `expectedVersion`。`POST .../clear` 要求 `{confirm: true, scope}` 且 `scope` 与池范围一致，否则返回 `CLEAR_CONFIRMATION_REQUIRED` 或 `SCOPE_MISMATCH`；确认后移除全部条目。`GET .../preview` 返回字符、容量、估算 Token、固定条目与可压缩数；`POST .../compress` 可带 `{model?, prompt?}` 覆盖压缩设置，成功返回 `{context, compressed: true, removed, summary}`，失败返回 `{context, compressed: false, removed: [], warning: 'COMPRESSION_FAILED', message}` 并保留原文。
+
+上下文作用范围、自动注入/写入规则、工具权限和快照字段见 [Core 上下文池段落](../../packages/core/README.md#上下文池与共享记忆)。运行快照中的 `contexts` 与 `contextInjections` 供运行详情与上下文页展示，不改变仍可写的池。
+
+工程模块接口位于 `/projects/:id/modules`：`GET/POST` 列表与创建，`GET/PUT/DELETE /:moduleId` 读取（可带 `?version=`）、保存新版本与删除；POST body `{value, id?, note?}`，PUT body `{value, expectedVersion, note?}`。新模块必须包含有效入口/出口图，公开端口由 `endpoints` 推导；`value` 只接受 `name`、`description`、`graph`、`layout`。`LibraryModule` 增加 `versions`、`inputs/outputs` 和 `editable`；`ProjectInfo` 增加全部版本的 `workflowHistory` 与 `moduleHistory`。
+
+`POST /projects/:id/runs/:runId/save-module` 把运行中的图另存为工程模块，请求体为 `{name, description?, nodeInvocationId?}`，返回新建的 `Resource<ProjectModule>`。带 `nodeInvocationId` 时定位该节点槽的子帧并保存其当前图（含运行时图编辑结果）；省略时保存根图。保存复用模块创建校验，只新增模块资源，不修改原工作流或模板；节点槽不存在返回 `NODE_INVOCATION_NOT_FOUND`，槽位没有子帧返回 `NO_CHILD_FRAME`。
+
+运行快照的公开帧带可选的 `policy` 与 `edits`：`policy` 是该帧从模块或父帧继承的管理限制，`edits` 是运行时图编辑的记录列表（编辑者、节点槽、前后数量、增删改节点与边）。轨迹包含 `graph.edit` 与 `team.created`、`team.assigned`、`team.running`、`team.waiting`、`team.completed`、`team.stopped`、`team.failed`、`team.removed` 事件。Agent 执行模块的确认交互 `execution_preview` 在 `details` 中提供 `summary`、可选 `taskDocument`、`members`、`agents`、`tools`、`dependencies` 与 `confirmations`；通过普通交互回答提交“批准”或“取消”，见[Agent 执行](../../packages/workflow-modules/docs/agent-execution.md#3-执行前预览与确认)。
+
+运行摘要的 `version` 表示快照版本，`workflowVersion` 表示启动时的工作流版本。历史摘要缺少后者时，运行历史只显示工作流名称。
+
+运行轨迹接口 `GET /projects/:id/runs/:runId/trace` 支持 `after`、`limit`、`node`（节点槽 ID）、`invocation` 与 `evidence` 查询，返回 `{entries, more, next}`；单页最多 500 条，客户端以 `next` 作为下一页 `after` 增量读取全部记录。实时运行沿用 `/runs/:id/events` 事件流并按 `lastEventSeq` 补读；只存在于 `.weave/runs` 的历史运行没有事件流，只能读取快照与轨迹。
+
+局部重跑接口 `POST /projects/:id/runs/:runId/rerun-preview`（body `{slotId, only?, inputs?}`）与 `POST /projects/:id/runs/:runId/rerun`（body 另加 `expectedVersion`）。两者共同规划：`slotId` 定位根帧节点槽，`only` 只试跑目标并跳过后代。预览返回 `reusable`、`reset`、`skipped`、`upstream`、`inputs`、`input`、`issues`、`changes`、`operations` 与 `executable`；阻塞问题包括 `RUN_ACTIVE`、`MISSING_INPUT`、`INVALID_INPUTS`、`MISSING_FILE`、`UNRESOLVED_OPERATION`、`FEEDBACK_PARTIAL_RERUN`、`WORKSPACE_REVOKED` 与 `INVALID_DIRECTORY`，`changes` 与 `operations.repeated` 只作提示。执行成功返回 `Summary & {runId}`，新运行的 `rerunOf` 记录原运行与目标槽，标题和 `rerun.created` 轨迹标明重跑来源；版本不匹配返回 409，存在阻塞问题时以首个问题的 `CODE: message` 失败且不创建运行。完整规则见[局部重跑决策](../../.agents/notes/implemented/feature/2026-12-18-run-node-rerun.md)。
+
+`POST /projects/:id/validate` 支持 body `{graph, mode?, workflowId?}`；带 `workflowId` 且 `mode` 为 `run`（缺省）时遍历工程工作流、工程模块与子图检测调用环，错误为 `WORKFLOW_RECURSION <名称 (id)> -> ...`；`#draft` 模式跳过。工作流保存仍为 draft，启动运行和浏览器“校验”可触发递归检查；`call` 节点的固定旧版本在目标升级后仍解析旧图，跟随最新且目标删去端口时由端口校验报错。
+
+`POST /api/v1/providers/:id/test` 对指定模型发送一次最小请求。缺少凭据返回 HTTP 200 的 `{ok:false, code:'MISSING_CREDENTIAL', requestSent:false}`；失败码包括 `AUTH_FAILED`、`MODEL_OR_ADDRESS_NOT_FOUND`、`ADDRESS_UNREACHABLE`、`CAPABILITY_MISMATCH` 和 `PROVIDER_ERROR`。响应只包含固定中文说明，不含上游错误正文或凭据。

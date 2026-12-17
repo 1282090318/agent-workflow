@@ -2,7 +2,7 @@ import { randomUUID } from 'node:crypto';
 import { readFileSync, realpathSync } from 'node:fs';
 import {
   advance,
-  binding,
+  cancel,
   createInstance,
   dispose,
   enqueue,
@@ -15,6 +15,7 @@ import {
   type Step,
 } from '@weave/agent-node';
 import { createClient, validateModel, type Model, type Client, type Request } from '@weave/llm-api';
+import { Conflict } from '@weave/dao';
 import { redactor } from '@weave/log';
 import {
   Registry,
@@ -25,6 +26,8 @@ import {
   choose,
   ok,
   fail,
+  define,
+  schema,
   batch,
   dispatch,
   type Host,
@@ -36,6 +39,7 @@ import {
   type Finished,
   type Settlement,
 } from '@weave/tool';
+import { agentTeam, type TeamMemberView, type TeamScope } from '@weave/tool-agent-manage';
 import { askUser } from '@weave/tool-ask-user';
 import { createShellTools, interpreter } from '@weave/tool-shell';
 import { createFileTools, digest, WriteCoordinator } from '@weave/tool-file';
@@ -43,14 +47,53 @@ import {
   frames,
   slots,
   type Run,
+  type Frame,
   type Slot,
   type Execution,
+  type Node,
   type Values,
   type Outcome,
+  type FramePolicy,
+  type Graph,
+  type GraphEditOperation,
+  type GraphEditRecord,
 } from '@weave/workflow';
-import type { Catalog, Interaction, Operation, Workspace, Workflow, Trace, ShellPolicy } from './public';
+import type {
+  Catalog,
+  ContextEntry,
+  ContextEntrySource,
+  ContextRunPool,
+  ContextScope,
+  Interaction,
+  Operation,
+  ProjectContext,
+  Resource,
+  Workspace,
+  Workflow,
+  Trace,
+  ShellPolicy,
+  RerunOrigin,
+} from './public';
 import { Library, item, resolveModel, builtins } from './catalog';
+import {
+  capability,
+  CONTEXT_DEFAULTS,
+  contextAddEntry,
+  contextAppendEntries,
+  contextDeleteEntry,
+  contextFromConfig,
+  contextPoolFromValue,
+  contextProjectPath,
+  contextUpdateEntry,
+  normalizeContextNodeConfig,
+  readContextAt,
+  saveContextAt,
+  type ContextPoolConfig as RuntimeContextPoolConfig,
+  type ContextGrant,
+  type ContextRef,
+} from './contexts';
 import type { Events } from './events';
+import { graphEditingTools } from './graph-tools';
 
 export type Job = {
   format: string;
@@ -73,6 +116,11 @@ export type Job = {
   shellPolicy?: ShellPolicy;
   handoff?: import('./public').Snapshot['handoff'];
   cleanup?: string[];
+  contexts?: Record<string, ContextRunPool>;
+  contextConfig?: Record<string, RuntimeContextPoolConfig>;
+  teams?: Record<string, TeamState>;
+  teamSerial?: number;
+  rerunOf?: RerunOrigin;
 };
 export type Config = {
   library: Library;
@@ -83,6 +131,49 @@ export type Config = {
   locks: WriteCoordinator;
   worktrees?: string;
 };
+type TeamAssignment = {
+  id: string;
+  task: string;
+  status: 'pending' | 'running' | 'completed' | 'stopped' | 'failed';
+  waitId?: string;
+  createdAt: string;
+  endedAt?: string;
+  invocationId?: string;
+  text?: string;
+  data?: unknown;
+  error?: string;
+};
+type TeamMember = {
+  id: string;
+  role: string;
+  template?: string;
+  definition: AgentDefinition;
+  instanceId: string;
+  status: 'idle' | 'running' | 'released';
+  tools: string[];
+  model?: string;
+  assignments: TeamAssignment[];
+  createdAt: string;
+};
+type TeamState = {
+  scope: string;
+  frameId: string;
+  owner: string;
+  limits: { members: number; depth: number; templates?: string[]; models?: string[] };
+  serial: number;
+  members: TeamMember[];
+};
+const READ_ONLY_TOOLS = ['read_file', 'glob', 'grep'];
+const WRITE_SHELL_TOOLS = ['write_file', 'apply_patch', 'shell', 'shell_stop'];
+const ENDPOINT_NODE_TYPES = ['start', 'end', 'input', 'file', 'directory'];
+const MANAGEMENT_FLAGS = ['agentManage', 'graphEdit'] as const;
+const errorMessage = (error: unknown) => (error instanceof Error ? error.message : String(error));
+const errorCode = (error: unknown) => {
+  const message = errorMessage(error);
+  return /^[A-Z][A-Z0-9_]*/.exec(message)?.[0] ?? (message.split(' ')[0] || 'ERROR');
+};
+const statusOfMember = (member: TeamMember) => member.status;
+const statusOfAssignment = (assignment: TeamAssignment) => assignment.status;
 export class Limiter {
   private queue: (() => void)[] = [];
   private used = 0;
@@ -183,16 +274,84 @@ type AgentOptions = {
   blocked?: () => string | undefined;
   reuse?: string;
   publicSpeaker?: { discussion: string; topic: string };
+  contexts?: ContextGrant[];
+  /** Management scope for member tools; defaults to the current frame. */
+  scope?: string;
+  /** Limits used when the management scope is created. */
+  policy?: FramePolicy;
+  /** Set to false to withhold graph editing tools from this call. */
+  graph?: boolean;
+  signal?: AbortSignal;
 };
 export class Runtime {
   private shells = new Map<string, ReturnType<typeof createShellTools>>();
   private flush?: () => void;
+  private graphEditor?: (
+    frame: Frame,
+    operations: GraphEditOperation,
+    info: { by: string; nodeInvocationId: string; reason?: string },
+  ) => GraphEditRecord;
+  private graphValidator?: (graph: Graph) => void;
+  private memberRuns = new Map<string, { controller: AbortController; scope: string; memberId: string }>();
+  private wake?: (id: string) => boolean;
   constructor(
     readonly job: Job,
     readonly config: Config,
   ) {}
   setSave(fn: () => void) {
     this.flush = fn;
+  }
+  setGraphEditor(
+    fn: (
+      frame: Frame,
+      operations: GraphEditOperation,
+      info: { by: string; nodeInvocationId: string; reason?: string },
+    ) => GraphEditRecord,
+  ) {
+    this.graphEditor = fn;
+  }
+  setGraphValidator(fn: (graph: Graph) => void) {
+    this.graphValidator = fn;
+  }
+  setWake(fn: (id: string) => boolean) {
+    this.wake = fn;
+  }
+  validateGraph(graph: Graph) {
+    if (!this.graphValidator) throw Error('GRAPH_VALIDATION_UNAVAILABLE');
+    this.graphValidator(graph);
+  }
+  team(scope: string): TeamMemberView[] {
+    const state = this.job.teams?.[scope];
+    return state ? this.teamView(state) : [];
+  }
+  teams(): Record<string, TeamMemberView[]> {
+    return Object.fromEntries(
+      Object.entries(this.job.teams ?? {}).map(([scope, state]) => [scope, this.teamView(state)]),
+    );
+  }
+  private teamView(state: TeamState): TeamMemberView[] {
+    return state.members.map((member) => {
+      const latest = member.assignments.at(-1);
+      return {
+        id: member.id,
+        role: member.role,
+        ...(member.template ? { template: member.template } : {}),
+        status: member.status,
+        tools: [...member.tools],
+        ...(member.model ? { model: member.model } : {}),
+        ...(latest
+          ? {
+              latest: {
+                id: latest.id,
+                task: latest.task,
+                status: latest.status,
+                ...(latest.text !== undefined ? { text: latest.text } : {}),
+                ...(latest.error !== undefined ? { error: latest.error } : {}),
+              },
+            }
+          : {}),
+      };
+    });
   }
   get redact() {
     return redactor(this.config.library.secrets());
@@ -204,6 +363,1008 @@ export class Runtime {
     const w = this.config.library.current('workspaces', this.job.workspaceId).value;
     if (w.path !== this.ws.path || realpathSync(w.path) !== w.path) throw Error('WORKSPACE_REVOKED');
     return w;
+  }
+  private contextProjectPath() {
+    return contextProjectPath(this.job.workspaceId, this.ws.path);
+  }
+  private contextMaps() {
+    this.job.contexts ??= {};
+    this.job.contextConfig ??= {};
+    return { pools: this.job.contexts, configs: this.job.contextConfig };
+  }
+  private poolConfig(
+    value: ProjectContext,
+    id: string,
+    persistent: boolean,
+    frameId?: string,
+  ): RuntimeContextPoolConfig {
+    return {
+      id,
+      name: value.name,
+      scope: value.scope,
+      capacity: value.capacity,
+      rules: structuredClone(value.rules),
+      ...(value.compression ? { compression: structuredClone(value.compression) } : {}),
+      ...(value.workflowId ? { workflowId: value.workflowId } : {}),
+      persistent,
+      ...(frameId !== undefined ? { frameId } : {}),
+    };
+  }
+  private poolValue(config: RuntimeContextPoolConfig, state?: ContextRunPool): ProjectContext {
+    const pool = state ?? this.job.contexts?.[config.id];
+    return {
+      name: config.name,
+      scope: config.scope,
+      capacity: config.capacity,
+      rules: structuredClone(config.rules),
+      ...(config.compression ? { compression: structuredClone(config.compression) } : {}),
+      ...(config.workflowId ? { workflowId: config.workflowId } : {}),
+      entries: structuredClone(pool?.entries ?? []),
+      ...(pool?.warning !== undefined ? { warning: pool.warning } : {}),
+      ...(pool?.updatedAt !== undefined ? { updatedAt: pool.updatedAt } : {}),
+    };
+  }
+  private setJobPool(poolId: string, value: ProjectContext) {
+    const { pools } = this.contextMaps();
+    pools[poolId] = contextPoolFromValue(poolId, value);
+  }
+  private contextPoolState(poolId: string, scope: ContextScope): {
+    config: RuntimeContextPoolConfig;
+    value: ProjectContext;
+    resource?: Resource<ProjectContext>;
+    mirrorChanged: boolean;
+  } {
+    const path = this.contextProjectPath();
+    const { pools, configs } = this.contextMaps();
+    const before = pools[poolId] ? JSON.stringify(pools[poolId]) : '';
+    let config = configs[poolId];
+    if (!config) {
+      const resource = path ? readContextAt(path, poolId) : undefined;
+      if (resource) {
+        const persistent =
+          !!path && (resource.value.scope === 'project' || resource.value.scope === 'workflow');
+        config = this.poolConfig(resource.value, poolId, persistent);
+        configs[poolId] = config;
+        if (persistent) this.setJobPool(poolId, resource.value);
+        else if (!pools[poolId]) this.setJobPool(poolId, resource.value);
+        else {
+          pools[poolId].name = resource.value.name;
+          pools[poolId].capacity = resource.value.capacity;
+          pools[poolId].scope = resource.value.scope;
+        }
+      } else {
+        const value = contextFromConfig({
+          poolId,
+          name: poolId,
+          scope,
+          capacity: CONTEXT_DEFAULTS.capacity,
+          rules: structuredClone(CONTEXT_DEFAULTS.rules),
+        });
+        config = this.poolConfig(value, poolId, false);
+        configs[poolId] = config;
+        if (!pools[poolId]) this.setJobPool(poolId, value);
+      }
+    }
+    if (config.persistent && path) {
+      const resource = readContextAt(path, poolId);
+      if (resource) {
+        const next = this.poolConfig(resource.value, poolId, true, config.frameId);
+        configs[poolId] = next;
+        this.setJobPool(poolId, resource.value);
+        return {
+          config: next,
+          value: resource.value,
+          resource,
+          mirrorChanged: before !== JSON.stringify(pools[poolId]),
+        };
+      }
+    }
+    const pool = pools[poolId] ?? contextPoolFromValue(poolId, this.poolValue(config));
+    pools[poolId] ??= pool;
+    return {
+      config,
+      value: this.poolValue(config, pool),
+      mirrorChanged: before !== JSON.stringify(pools[poolId]),
+    };
+  }
+  private contextCommit(
+    config: RuntimeContextPoolConfig,
+    state: { resource?: Resource<ProjectContext> },
+    value: ProjectContext,
+  ): ProjectContext {
+    const path = this.contextProjectPath();
+    if (config.persistent && path) {
+      const saved = saveContextAt(path, config.id, value, {
+        ...(state.resource ? { expectedVersion: state.resource.version } : {}),
+      });
+      const next = this.poolConfig(saved.value, config.id, true, config.frameId);
+      this.contextMaps().configs[config.id] = next;
+      this.setJobPool(config.id, saved.value);
+      return saved.value;
+    }
+    const { configs } = this.contextMaps();
+    const next: RuntimeContextPoolConfig = {
+      ...config,
+      name: value.name,
+      scope: value.scope,
+      capacity: value.capacity,
+      rules: structuredClone(value.rules),
+      ...(value.compression ? { compression: structuredClone(value.compression) } : {}),
+      ...(value.workflowId ? { workflowId: value.workflowId } : {}),
+    };
+    configs[config.id] = next;
+    this.setJobPool(config.id, value);
+    return value;
+  }
+  contextNode(ctx: Execution, node: Node): { read: ContextRef; write: ContextRef; readwrite: ContextRef } {
+    const config = normalizeContextNodeConfig(node.config, node.label);
+    const poolId = config.poolId;
+    const path = this.contextProjectPath();
+    const existing = path ? readContextAt(path, poolId) : undefined;
+    const scope: ContextScope = existing?.value.scope ?? config.scope;
+    const runtimeKey =
+      (scope === 'run' || scope === 'subgraph') && ctx.frame !== this.job.run.root
+        ? `${ctx.frame.id}:${poolId}`
+        : poolId;
+    let value: ProjectContext;
+    let persistent = false;
+    if (scope === 'project' || scope === 'workflow') {
+      if (path) {
+        if (existing) {
+          value = existing.value;
+          if (scope === 'workflow' && !value.workflowId) {
+            value = saveContextAt(
+              path,
+              poolId,
+              { ...value, workflowId: this.job.workflowId },
+              { expectedVersion: existing.version },
+            ).value;
+          }
+        } else {
+          value = saveContextAt(
+            path,
+            poolId,
+            contextFromConfig({ ...config, scope }, this.job.workflowId),
+            { expectedVersion: 0, note: '来自工作流上下文节点' },
+          ).value;
+        }
+        persistent = true;
+      } else {
+        value = contextFromConfig({ ...config, scope }, this.job.workflowId);
+      }
+    } else {
+      value = existing
+        ? existing.value
+        : contextFromConfig({ ...config, scope }, this.job.workflowId);
+    }
+    const { pools, configs } = this.contextMaps();
+    const previous = configs[runtimeKey];
+    const nextConfig = this.poolConfig(
+      value,
+      runtimeKey,
+      persistent,
+      scope === 'subgraph' ? ctx.frame.id : undefined,
+    );
+    configs[runtimeKey] = nextConfig;
+    if (persistent) {
+      this.setJobPool(runtimeKey, value);
+    } else {
+      const reset =
+        scope === 'subgraph' ? previous?.frameId !== ctx.frame.id : !pools[runtimeKey];
+      if (reset) this.setJobPool(runtimeKey, value);
+      else {
+        pools[runtimeKey].name = value.name;
+        pools[runtimeKey].capacity = value.capacity;
+        pools[runtimeKey].scope = scope;
+      }
+      if (scope === 'subgraph') nextConfig.frameId = ctx.frame.id;
+    }
+    return {
+      read: { pool: runtimeKey, access: 'read', scope },
+      write: { pool: runtimeKey, access: 'write', scope },
+      readwrite: { pool: runtimeKey, access: 'readwrite', scope },
+    };
+  }
+  private contextBeforePrepare(agent: Instance, inv: Invocation, grants: ContextGrant[]) {
+    for (const grant of grants) {
+      if (!capability(grant.access).read) continue;
+      const state = this.contextPoolState(grant.pool, grant.scope);
+      const rule = state.config.rules.read;
+      if (rule === 'manual') continue;
+      if (rule === 'first' && inv.steps !== 0) continue;
+      const source = 'context:' + this.redact.text(state.value.name);
+      for (const entry of state.value.entries) {
+        enqueue(agent, {
+          id: `context:${inv.id}:${grant.pool}:${entry.id}:${entry.version}`,
+          source,
+          poolId: grant.pool,
+          text: this.redact.text(`[${entry.writer} · ${entry.source}] ${entry.text}`),
+        });
+      }
+    }
+  }
+  private contextRecord(ctx: Execution, agent: Instance, inv: Invocation, grants: ContextGrant[]) {
+    if (!grants.length) return;
+    const writes = grants.filter((grant) => capability(grant.access).write);
+    if (!writes.length) return;
+    const writer = agent.definition.name;
+    const candidates: {
+      key?: string;
+      text: string;
+      writer: string;
+      source: ContextEntrySource;
+    }[] = [
+      { key: `user:${inv.id}`, text: inv.input, writer: '用户输入', source: 'user_input' },
+    ];
+    const business = inv.requests.filter((step) => step.kind === 'business');
+    const last = business.at(-1);
+    for (const step of business) {
+      const reply = step.reply;
+      if (!reply || reply.status !== 'completed' || !reply.text.trim()) continue;
+      const final = inv.status === 'completed' && step === last;
+      candidates.push({
+        key: final ? `reply:${inv.id}:final` : `reply:${inv.id}:${step.requestId}:intermediate`,
+        text: reply.text,
+        writer,
+        source: final ? 'final_reply' : 'intermediate_reply',
+      });
+    }
+    for (const step of inv.requests)
+      for (const entry of step.batch?.entries ?? []) {
+        const args = JSON.stringify(entry.call.arguments ?? {});
+        candidates.push({
+          key: `tool:${inv.id}:${entry.key}:call`,
+          text: `工具调用 ${entry.call.name}：${args}`,
+          writer,
+          source: 'tool_call',
+        });
+        const result = entry.result;
+        if (!result || result.status === 'waiting' || result.status === 'cancelled') continue;
+        const content =
+          entry.modelContent ??
+          ('modelContent' in result ? result.modelContent : JSON.stringify(result));
+        candidates.push({
+          key: `tool:${inv.id}:${entry.key}:result`,
+          text: `工具结果 ${entry.call.name}：${content}`,
+          writer,
+          source: 'tool_result',
+        });
+      }
+    let changed = false;
+    for (const grant of writes) {
+      const state = this.contextPoolState(grant.pool, grant.scope);
+      const rules = state.value.rules.write;
+      const selected = candidates.filter((candidate) =>
+        (rules as readonly string[]).includes(candidate.source),
+      );
+      if (!selected.length) {
+        if (state.mirrorChanged) changed = true;
+        continue;
+      }
+      const appended = contextAppendEntries(
+        state.value,
+        selected.map((candidate) => ({
+          text: this.redact.text(candidate.text),
+          writer: candidate.writer,
+          source: candidate.source,
+          ...(candidate.key ? { key: candidate.key } : {}),
+        })),
+      );
+      if (appended.added.length) {
+        this.contextCommit(state.config, state, appended.value);
+        changed = true;
+      } else if (state.mirrorChanged) changed = true;
+    }
+    if (changed) ctx.save('context.updated');
+  }
+  private contextTools(agent: Instance, inv: Invocation, grants: ContextGrant[]): Tool[] {
+    if (!grants.length || agent.model.tools === false) return [];
+    const reads = grants.filter((grant) => capability(grant.access).read);
+    const writes = grants.filter((grant) => capability(grant.access).write);
+    const pick = (eligible: ContextGrant[], requested: unknown): ContextGrant | Finished => {
+      if (requested !== undefined) {
+        if (typeof requested !== 'string' || !requested.trim()) return fail('INVALID_ARGUMENTS');
+        const name = requested.trim();
+        const matches = grants.filter((grant) => grant.name === name || grant.pool === name);
+        if (!matches.length) return fail('CONTEXT_NOT_FOUND ' + name);
+        return matches.find((grant) => eligible.includes(grant)) ?? fail('FORBIDDEN');
+      }
+      if (eligible.length === 1) return eligible[0];
+      return fail('CONTEXT_REQUIRED');
+    };
+    const params = (
+      eligible: ContextGrant[],
+      properties: Record<string, unknown>,
+      required: string[],
+    ) =>
+      schema(
+        {
+          context: {
+            type: 'string',
+            minLength: 1,
+            description:
+              '上下文接口名：' +
+              eligible.map((grant) => grant.name).join('、') +
+              (eligible.length > 1 ? '（多接口时必须指定）' : '（单接口时可省略）'),
+          },
+          ...properties,
+        },
+        eligible.length > 1 ? ['context', ...required] : required,
+      );
+    const toolError = (error: unknown): Finished => {
+      if (error instanceof Conflict)
+        return fail('VERSION_CONFLICT', { currentVersion: error.currentVersion });
+      const message = error instanceof Error ? error.message : String(error);
+      return fail(message.split(' ')[0] || 'CONTEXT_ERROR', { message });
+    };
+    const clean = (data: unknown) => this.redact.clean(data);
+    const tools: Tool[] = [];
+    if (reads.length) {
+      tools.push(
+        define<{ query: string; limit?: number; context?: string }>(
+          'context_search',
+          '在已授权的上下文池条目中搜索关键词，返回匹配条目。',
+          params(
+            reads,
+            {
+              query: { type: 'string', minLength: 1 },
+              limit: { type: 'integer', minimum: 1 },
+            },
+            ['query'],
+          ),
+          (input) => {
+            const grant = pick(reads, input.context);
+            if ('status' in grant) return grant;
+            try {
+              const needle = input.query.trim().toLowerCase();
+              if (!needle) return fail('INVALID_ARGUMENTS');
+              const state = this.contextPoolState(grant.pool, grant.scope);
+              const matched = state.value.entries.filter((entry) =>
+                [entry.text, entry.writer, entry.source, entry.key ?? ''].some((text) =>
+                  text.toLowerCase().includes(needle),
+                ),
+              );
+              const data = clean({ entries: matched.slice(0, input.limit ?? 20) });
+              return ok(data, JSON.stringify(data));
+            } catch (error) {
+              return toolError(error);
+            }
+          },
+          { concurrency: 'parallel' },
+        ),
+        define<{ ids?: string[]; limit?: number; context?: string }>(
+          'context_read',
+          '读取已授权的上下文池条目，可用 ids 指定条目，limit 限制返回数量。',
+          params(
+            reads,
+            {
+              ids: { type: 'array', items: { type: 'string', minLength: 1 } },
+              limit: { type: 'integer', minimum: 1 },
+            },
+            [],
+          ),
+          (input) => {
+            const grant = pick(reads, input.context);
+            if ('status' in grant) return grant;
+            try {
+              const state = this.contextPoolState(grant.pool, grant.scope);
+              const limit = input.limit ?? 50;
+              let entries: ContextEntry[];
+              if (input.ids) {
+                const byId = new Map(state.value.entries.map((entry) => [entry.id, entry]));
+                entries = input.ids
+                  .map((id) => byId.get(id))
+                  .filter((entry): entry is ContextEntry => !!entry);
+              } else {
+                entries = state.value.entries.slice(-limit);
+              }
+              const data = clean({ entries: entries.slice(0, limit) });
+              return ok(data, JSON.stringify(data));
+            } catch (error) {
+              return toolError(error);
+            }
+          },
+          { concurrency: 'parallel' },
+        ),
+      );
+    }
+    if (writes.length) {
+      tools.push(
+        define<{ text: string; pinned?: boolean; context?: string }>(
+          'context_add',
+          '向已授权的上下文池追加一条内容；pinned 为 true 时固定保留。',
+          params(
+            writes,
+            {
+              text: { type: 'string', minLength: 1 },
+              pinned: { type: 'boolean' },
+            },
+            ['text'],
+          ),
+          (input, tool) => {
+            const grant = pick(writes, input.context);
+            if ('status' in grant) return grant;
+            try {
+              if (!input.text.trim()) return fail('INVALID_TEXT');
+              const state = this.contextPoolState(grant.pool, grant.scope);
+              const result = contextAddEntry(state.value, {
+                text: this.redact.text(input.text),
+                ...(input.pinned !== undefined ? { pinned: input.pinned } : {}),
+                key: `tool:${inv.id}:${tool.key}`,
+                writer: agent.definition.name,
+                source: 'tool_call',
+              });
+              if (result.added) this.contextCommit(state.config, state, result.value);
+              const entry = clean(result.entry);
+              return ok({ entry }, JSON.stringify({ entry }));
+            } catch (error) {
+              return toolError(error);
+            }
+          },
+        ),
+        define<{ id: string; text: string; expectedVersion: number; pinned?: boolean; context?: string }>(
+          'context_update',
+          '按 id 与 expectedVersion 更新上下文池条目。',
+          params(
+            writes,
+            {
+              id: { type: 'string', minLength: 1 },
+              text: { type: 'string', minLength: 1 },
+              expectedVersion: { type: 'integer', minimum: 1 },
+              pinned: { type: 'boolean' },
+            },
+            ['id', 'text', 'expectedVersion'],
+          ),
+          (input) => {
+            const grant = pick(writes, input.context);
+            if ('status' in grant) return grant;
+            try {
+              if (!input.text.trim()) return fail('INVALID_TEXT');
+              const state = this.contextPoolState(grant.pool, grant.scope);
+              const result = contextUpdateEntry(state.value, input.id, {
+                text: this.redact.text(input.text),
+                ...(input.pinned !== undefined ? { pinned: input.pinned } : {}),
+                expectedVersion: input.expectedVersion,
+              });
+              this.contextCommit(state.config, state, result.value);
+              const entry = clean(result.entry);
+              return ok({ entry }, JSON.stringify({ entry }));
+            } catch (error) {
+              return toolError(error);
+            }
+          },
+        ),
+        define<{ id: string; expectedVersion?: number; context?: string }>(
+          'context_delete',
+          '按 id 删除上下文池条目，可带 expectedVersion 校验。',
+          params(
+            writes,
+            {
+              id: { type: 'string', minLength: 1 },
+              expectedVersion: { type: 'integer', minimum: 1 },
+            },
+            ['id'],
+          ),
+          (input) => {
+            const grant = pick(writes, input.context);
+            if ('status' in grant) return grant;
+            try {
+              const state = this.contextPoolState(grant.pool, grant.scope);
+              const result = contextDeleteEntry(state.value, input.id, input.expectedVersion);
+              this.contextCommit(state.config, state, result.value);
+              const data = { removed: input.id };
+              return ok(data, JSON.stringify(data));
+            } catch (error) {
+              return toolError(error);
+            }
+          },
+        ),
+      );
+    }
+    return tools;
+  }
+  private ensureScope(ctx: Execution, scopeId: string, policy?: FramePolicy): TeamState {
+    const map = (this.job.teams ??= {});
+    if (map[scopeId]) return map[scopeId];
+    const hash = scopeId.lastIndexOf('#');
+    if (hash > 0) {
+      const parent = this.ensureScope(ctx, scopeId.slice(0, hash));
+      const member = parent.members.find((item) => item.id === scopeId.slice(hash + 1));
+      map[scopeId] = {
+        scope: scopeId,
+        frameId: ctx.frame.id,
+        owner: member?.instanceId ?? '',
+        limits: { ...parent.limits, depth: Math.max(0, parent.limits.depth - 1) },
+        serial: 0,
+        members: [],
+      };
+      return map[scopeId];
+    }
+    const base = policy ?? ctx.frame.policy ?? {};
+    map[scopeId] = {
+      scope: scopeId,
+      frameId: ctx.frame.id,
+      owner: '',
+      limits: {
+        members: base.members ?? 8,
+        depth: base.depth ?? 0,
+        ...(base.templates ? { templates: [...base.templates] } : {}),
+        ...(base.models ? { models: [...base.models] } : {}),
+      },
+      serial: 0,
+      members: [],
+    };
+    return map[scopeId];
+  }
+  private memberAt(state: TeamState, id: string): TeamMember | undefined {
+    return state.members.find((member) => member.id === id);
+  }
+  private rosterError(state: TeamState, id: string): Finished {
+    if (id === state.owner) return fail('MEMBER_FORBIDDEN', { reason: 'SELF', id });
+    const owner = Object.values(this.job.teams ?? {}).find((scope) =>
+      scope.members.some((member) => member.id === id),
+    );
+    if (owner && owner.scope !== state.scope)
+      return fail('MEMBER_FORBIDDEN', { reason: 'CROSS_SCOPE', id, scope: state.scope });
+    return fail('MEMBER_NOT_FOUND', { id, scope: state.scope });
+  }
+  private teamScope(ctx: Execution, agent: Instance, scopeId: string, policy?: FramePolicy): TeamScope {
+    const state = this.ensureScope(ctx, scopeId, policy);
+    return {
+      owner: state.owner,
+      list: () => this.teamView(state),
+      create: (input) => this.createMember(ctx, agent, state, input),
+      assign: (input, call) => this.assignMember(ctx, state, input, call),
+      collect: (input) => this.collectMember(state, input.id),
+      stop: async (input) => await this.stopMember(ctx, state, input.id),
+      remove: async (input) => await this.removeMember(ctx, state, input.id),
+    };
+  }
+  private createMember(
+    ctx: Execution,
+    manager: Instance,
+    state: TeamState,
+    input: { template?: string; role?: string },
+  ): Finished {
+    if (!!input.template === !!input.role) return fail('INVALID_ARGUMENTS');
+    const active = state.members.filter((member) => member.status !== 'released').length;
+    if (active >= state.limits.members)
+      return fail('MEMBER_LIMIT', { max: state.limits.members, active });
+    let definition: AgentDefinition;
+    let template: string | undefined;
+    if (input.template) {
+      template = input.template;
+      const allowed = state.limits.templates ?? this.roles();
+      if (!allowed.includes(template))
+        return fail('TEMPLATE_FORBIDDEN', { template, allowed: [...allowed] });
+      try {
+        definition = this.role(template);
+      } catch (error) {
+        return fail('TEMPLATE_UNAVAILABLE', {
+          template,
+          message: errorMessage(error),
+        });
+      }
+    } else {
+      const role = input.role?.trim() ?? '';
+      if (!role || role.length > 200) return fail('INVALID_ARGUMENTS');
+      const tools = READ_ONLY_TOOLS.filter((name) => this.policy(name) !== 'deny');
+      definition = {
+        name: role,
+        systemPrompt:
+          '你是管理员分派的临时成员，只完成分派给你的任务。直接给出可核对的结论；需要查看文件时使用获准的只读工具。角色职责：' +
+          role,
+        model: manager.model.id,
+        tools,
+      };
+    }
+    if (definition.agentManage === true || definition.graphEdit === true) {
+      if (state.limits.depth < 1)
+        return fail('NESTED_MANAGE_DISABLED', {
+          template: template ?? definition.name,
+          depth: state.limits.depth,
+        });
+      if (definition.graphEdit === true && manager.definition.graphEdit !== true)
+        return fail('CAPABILITY_ESCALATION', {
+          capability: 'graphEdit',
+          template: template ?? definition.name,
+        });
+    }
+    const grantable = this.grantable(manager);
+    for (const tool of [...(definition.tools ?? []), ...(definition.optionalTools ?? [])]) {
+      if (WRITE_SHELL_TOOLS.includes(tool) && !grantable.has(tool))
+        return fail('TOOL_FORBIDDEN', {
+          tool,
+          reason: 'BEYOND_MANAGER',
+          template: template ?? definition.name,
+        });
+      if (this.policy(tool) === 'deny')
+        return fail('TOOL_FORBIDDEN', {
+          tool,
+          reason: 'PROJECT_GRANT',
+          template: template ?? definition.name,
+        });
+    }
+    let model: Model;
+    try {
+      model = modelFor(this.job.catalog, definition);
+    } catch (error) {
+      return fail(errorCode(error), { message: errorMessage(error) });
+    }
+    const allowedModels = state.limits.models ?? [manager.model.id];
+    if (!allowedModels.includes(model.id))
+      return fail('MODEL_FORBIDDEN', {
+        model: model.id,
+        allowed: [...allowedModels],
+        template: template ?? definition.name,
+      });
+    try {
+      this.checkRole(definition);
+    } catch (error) {
+      return fail(errorCode(error), { message: errorMessage(error) });
+    }
+    let instanceId: string;
+    try {
+      instanceId = this.createRole(ctx.slot, definition, [
+        process.platform,
+        this.ws.path,
+        ...(definition.tools?.includes('shell') ? [interpreter()] : []),
+      ]);
+    } catch (error) {
+      return fail(errorCode(error), { message: errorMessage(error) });
+    }
+    const id = 'M' + (this.job.teamSerial = (this.job.teamSerial ?? 0) + 1);
+    state.members.push({
+      id,
+      role: definition.name,
+      ...(template ? { template } : {}),
+      definition: structuredClone(definition),
+      instanceId,
+      status: 'idle',
+      tools: [...(definition.tools ?? [])],
+      model: model.id,
+      assignments: [],
+      createdAt: new Date().toISOString(),
+    });
+    const data = { id, role: definition.name, tools: [...(definition.tools ?? [])], model: model.id };
+    this.log(ctx.slot, 'team.created', { scope: state.scope, ...data, ...(template ? { template } : {}) });
+    return ok(data);
+  }
+  private grantable(manager: Instance): Set<string> {
+    return new Set([
+      ...READ_ONLY_TOOLS,
+      'ask_user',
+      ...(manager.definition.tools ?? []),
+      ...(manager.definition.optionalTools ?? []),
+    ]);
+  }
+  private assignMember(
+    ctx: Execution,
+    state: TeamState,
+    input: { id: string; task: string },
+    call: { key: string },
+  ) {
+    const member = this.memberAt(state, input.id);
+    if (!member) return this.rosterError(state, input.id);
+    if (member.status === 'released') return fail('RELEASED', { id: member.id });
+    const busy = member.assignments.find((item) => item.status === 'pending' || item.status === 'running');
+    if (busy) return fail('MEMBER_BUSY', { id: member.id, assignment: busy.id, status: busy.status });
+    const task = input.task.trim();
+    if (!task) return fail('INVALID_ARGUMENTS');
+    const assignment: TeamAssignment = {
+      id: randomUUID(),
+      task,
+      status: 'pending',
+      waitId: call.key,
+      createdAt: new Date().toISOString(),
+    };
+    member.assignments.push(assignment);
+    this.log(ctx.slot, 'team.assigned', {
+      scope: state.scope,
+      member: member.id,
+      assignment: assignment.id,
+      role: member.role,
+      task,
+    });
+    return {
+      status: 'waiting' as const,
+      wait: { kind: 'childInvocation' as const, next: 'settle' as const, id: call.key },
+    };
+  }
+  private collectMember(state: TeamState, id: string): Finished {
+    const member = this.memberAt(state, id);
+    if (!member) return this.rosterError(state, id);
+    const latest = member.assignments.at(-1);
+    if (!latest) return fail('NO_ASSIGNMENT', { id: member.id });
+    const data = {
+      id: member.id,
+      role: member.role,
+      assignment: latest.id,
+      status: latest.status,
+      ...(latest.text !== undefined ? { text: latest.text } : {}),
+      ...(latest.data !== undefined ? { data: latest.data } : {}),
+      ...(latest.error !== undefined ? { error: latest.error } : {}),
+    };
+    return ok(data);
+  }
+  private stopAssignments(
+    state: TeamState,
+    member: TeamMember,
+    error: string,
+  ): string[] {
+    const stopped: string[] = [];
+    const waiting: string[] = [];
+    const instance = this.job.agents[member.instanceId];
+    const last = instance?.invocations.at(-1);
+    if (last)
+      for (const wait of waits(last))
+        if (wait.kind === 'interaction') waiting.push(wait.id);
+    for (const assignment of member.assignments) {
+      const status = statusOfAssignment(assignment);
+      if (status !== 'pending' && status !== 'running') continue;
+      assignment.status = 'stopped';
+      assignment.error = error;
+      assignment.endedAt = new Date().toISOString();
+      stopped.push(assignment.id);
+    }
+    for (const assignment of member.assignments) {
+      if (statusOfAssignment(assignment) !== 'stopped') continue;
+      const run = this.memberRuns.get(assignment.id);
+      if (run) run.controller.abort();
+    }
+    if (instance) cancel(instance);
+    for (const id of waiting) {
+      const item = this.job.interactions[id];
+      if (item) invalidate(item, true);
+      this.wake?.(id);
+    }
+    return stopped;
+  }
+  private stopMember(ctx: Execution, state: TeamState, id: string): Finished {
+    const member = this.memberAt(state, id);
+    if (!member) return this.rosterError(state, id);
+    if (statusOfMember(member) === 'released') return fail('RELEASED', { id: member.id });
+    const stopped = this.stopAssignments(state, member, 'MEMBER_STOPPED');
+    member.status = 'idle';
+    if (stopped.length) {
+      ctx.save('team.stopped');
+      this.log(ctx.slot, 'team.stopped', { scope: state.scope, member: member.id, assignments: stopped });
+    }
+    return ok({ id: member.id, stopped });
+  }
+  private async removeMember(ctx: Execution, state: TeamState, id: string): Promise<Finished> {
+    const member = this.memberAt(state, id);
+    if (!member) return this.rosterError(state, id);
+    if (statusOfMember(member) === 'released')
+      return ok({ id: member.id, released: true, stopped: [] });
+    const stopped = this.stopAssignments(state, member, 'MEMBER_REMOVED');
+    try {
+      const instance = this.job.agents[member.instanceId];
+      await this.releaseRole(member.instanceId, instance?.scope ?? ctx.slot.id);
+    } catch (error) {
+      if (statusOfMember(member) !== 'released') member.status = 'idle';
+      return fail(errorCode(error), { message: errorMessage(error) });
+    }
+    member.status = 'released';
+    ctx.save('team.removed');
+    this.log(ctx.slot, 'team.removed', {
+      scope: state.scope,
+      member: member.id,
+      role: member.role,
+      assignments: stopped,
+    });
+    return ok({ id: member.id, released: true, stopped });
+  }
+  private findAssignment(waitId: string) {
+    for (const state of Object.values(this.job.teams ?? {})) {
+      for (const member of state.members) {
+        const assignment = member.assignments.find((item) => item.waitId === waitId);
+        if (assignment) return { state, member, assignment };
+      }
+    }
+  }
+  private settleAssignment(wait: Wait): Finished | undefined {
+    if (wait.kind !== 'childInvocation') return;
+    const found = this.findAssignment(wait.id);
+    if (!found) return;
+    const { member, assignment } = found;
+    const status = statusOfAssignment(assignment);
+    if (status === 'pending' || status === 'running') return;
+    if (status === 'completed')
+      return ok({
+        id: member.id,
+        role: member.role,
+        assignment: assignment.id,
+        text: assignment.text ?? '',
+        data: assignment.data ?? {},
+      });
+    return fail(
+      assignment.error ?? (status === 'stopped' ? 'MEMBER_STOPPED' : 'MEMBER_FAILED'),
+      {
+        id: member.id,
+        role: member.role,
+        assignment: assignment.id,
+        status: assignment.status,
+        ...(assignment.error ? { error: assignment.error } : {}),
+      },
+    );
+  }
+  private async runAssignment(
+    ctx: Execution,
+    state: TeamState,
+    member: TeamMember,
+    assignment: TeamAssignment,
+  ): Promise<{ out?: Outcome }> {
+    const initial = statusOfAssignment(assignment);
+    if (initial !== 'pending' && initial !== 'running') return {};
+    if (statusOfMember(member) === 'released') {
+      assignment.status = 'failed';
+      assignment.error = 'MEMBER_REMOVED';
+      assignment.endedAt = new Date().toISOString();
+      ctx.save('team.released');
+      return {};
+    }
+    const controller = new AbortController();
+    this.memberRuns.set(assignment.id, { controller, scope: state.scope, memberId: member.id });
+    if (statusOfAssignment(assignment) === 'pending') {
+      assignment.status = 'running';
+      member.status = 'running';
+      ctx.save('team.running');
+    }
+    try {
+      const partner = await this.agent(ctx, {
+        key: 'member:' + assignment.id,
+        task: assignment.task,
+        definition: member.definition,
+        reuse: member.instanceId,
+        scope: state.scope + '#' + member.id,
+        signal: controller.signal,
+      });
+      const { outcome, inv } = partner;
+      if (outcome.status === 'completed') {
+        assignment.status = 'completed';
+        assignment.invocationId = inv.id;
+        assignment.text = String(outcome.output.text ?? '');
+        assignment.data = outcome.output.data ?? {};
+        assignment.endedAt = new Date().toISOString();
+        if (statusOfMember(member) !== 'released') member.status = 'idle';
+        ctx.save('team.completed');
+        this.log(ctx.slot, 'team.completed', {
+          scope: state.scope,
+          member: member.id,
+          assignment: assignment.id,
+          role: member.role,
+          text: assignment.text,
+        });
+        return {};
+      }
+      if (outcome.status === 'waiting') {
+        this.log(ctx.slot, 'team.waiting', {
+          scope: state.scope,
+          member: member.id,
+          assignment: assignment.id,
+          waits: outcome.waits,
+        });
+        return { out: outcome };
+      }
+      if (outcome.status === 'paused') return { out: outcome };
+      if (statusOfAssignment(assignment) === 'stopped' || controller.signal.aborted) {
+        assignment.error =
+          statusOfMember(member) === 'released' ? 'MEMBER_REMOVED' : (assignment.error ?? 'MEMBER_STOPPED');
+        if (statusOfAssignment(assignment) !== 'stopped') {
+          assignment.status = 'failed';
+          assignment.endedAt = new Date().toISOString();
+        }
+        if (statusOfMember(member) !== 'released') member.status = 'idle';
+        ctx.save('team.stopped');
+        return {};
+      }
+      assignment.status = 'failed';
+      assignment.error =
+        outcome.status === 'cancelled'
+          ? 'CANCELLED'
+          : 'reason' in outcome
+            ? outcome.reason
+            : outcome.status;
+      assignment.endedAt = new Date().toISOString();
+      if (statusOfMember(member) !== 'released') member.status = 'idle';
+      ctx.save('team.failed');
+      this.log(ctx.slot, 'team.failed', {
+        scope: state.scope,
+        member: member.id,
+        assignment: assignment.id,
+        reason: assignment.error,
+      });
+      return {};
+    } catch (error) {
+      if (statusOfAssignment(assignment) !== 'stopped') {
+        assignment.status = 'failed';
+        assignment.endedAt = new Date().toISOString();
+      }
+      assignment.error = errorCode(error);
+      if (statusOfMember(member) !== 'released') member.status = 'idle';
+      ctx.save('team.failed');
+      return {};
+    } finally {
+      this.memberRuns.delete(assignment.id);
+    }
+  }
+  private editFrameGraph(
+    ctx: Execution,
+    agent: Instance,
+    operations: GraphEditOperation,
+    reason?: string,
+  ): GraphEditRecord {
+    if (!this.graphEditor) throw Error('GRAPH_EDIT_UNAVAILABLE');
+    const editor = agent.definition;
+    const allowed = this.grantable(agent);
+    const prior = new Map(ctx.frame.graph.nodes.map((node) => [node.id, node]));
+    const checkNode = (node: Node, before: Node | undefined, configChanged: boolean) => {
+      if (ENDPOINT_NODE_TYPES.includes(node.type))
+        throw Error('ENDPOINT_NODE_FORBIDDEN ' + node.type);
+      if (node.type === 'module' || node.type === 'call' || node.type === 'subgraph') {
+        if (!before || configChanged) throw Error('NODE_EDIT_FORBIDDEN ' + node.type);
+        return;
+      }
+      if (node.type === 'tool' && (!before || configChanged)) {
+        const name = String((node.config as Values)?.name ?? '');
+        if (WRITE_SHELL_TOOLS.includes(name) && !allowed.has(name))
+          throw Error('CAPABILITY_ESCALATION ' + name);
+        return;
+      }
+      if (node.type === 'agent' && (!before || configChanged)) {
+        let after: AgentDefinition;
+        try {
+          after = definition(this.job.catalog, node.config);
+        } catch (error) {
+          throw Error(errorMessage(error));
+        }
+        let previous: AgentDefinition | undefined;
+        if (before) {
+          try {
+            previous = definition(this.job.catalog, before.config);
+          } catch {
+            previous = undefined;
+          }
+        }
+        for (const flag of MANAGEMENT_FLAGS)
+          if (after[flag] === true && previous?.[flag] !== true)
+            throw Error('CAPABILITY_ESCALATION ' + flag);
+        for (const tool of [...(after.tools ?? []), ...(after.optionalTools ?? [])])
+          if (WRITE_SHELL_TOOLS.includes(tool) && !allowed.has(tool))
+            throw Error('CAPABILITY_ESCALATION ' + tool);
+      }
+    };
+    for (const raw of operations.addNodes ?? []) {
+      if (!raw || typeof raw !== 'object') continue;
+      checkNode(raw as Node, undefined, true);
+    }
+    for (const raw of operations.updateNodes ?? []) {
+      if (!raw || typeof raw !== 'object' || typeof (raw as { id?: unknown }).id !== 'string') continue;
+      const patch = raw as { id: string; config?: unknown };
+      const before = prior.get(patch.id);
+      if (!before) continue;
+      if (ENDPOINT_NODE_TYPES.includes(before.type))
+        throw Error('ENDPOINT_NODE_FORBIDDEN ' + before.type);
+      if (patch.config === undefined) continue;
+      if (!patch.config || typeof patch.config !== 'object' || Array.isArray(patch.config)) continue;
+      const after = structuredClone(before);
+      after.config = structuredClone(patch.config as Values);
+      checkNode(after, before, true);
+    }
+    for (const id of operations.removeNodes ?? []) {
+      if (typeof id !== 'string') continue;
+      const before = prior.get(id);
+      if (before && ENDPOINT_NODE_TYPES.includes(before.type))
+        throw Error('ENDPOINT_NODE_FORBIDDEN ' + before.type);
+    }
+    const record = this.graphEditor(ctx.frame, operations, {
+      by: editor.name,
+      nodeInvocationId: ctx.slot.id,
+      ...(reason ? { reason } : {}),
+    });
+    this.log(ctx.slot, 'graph.edit', { frame: ctx.frame.id, edit: record });
+    return record;
   }
   shellPolicy() {
     const current = this.current().grants.shell ?? 'ask';
@@ -413,11 +1574,17 @@ export class Runtime {
       item.questions.map((q, i) => q.question + ' ' + (answers[i].join('、') || '已跳过')).join('\n'),
     );
   }
-  private host(ctx: Execution, cwd: string, invocationId: string, settle?: AgentOptions['settle']): Host {
+  private host(
+    ctx: Execution,
+    cwd: string,
+    invocationId: string,
+    settle?: AgentOptions['settle'],
+    signal?: AbortSignal,
+  ): Host {
     const filter = this.redact;
     return {
       cwd,
-      signal: ctx.signal,
+      signal: signal ?? ctx.signal,
       paused: ctx.paused,
       policy: (call) => this.policy(call.name),
       emit: (payload) =>
@@ -542,10 +1709,10 @@ export class Runtime {
     if (model.tools === false) throw Error('TOOLS_NOT_SUPPORTED');
     return d;
   }
-  createRole(slot: Slot, d: AgentDefinition) {
+  createRole(slot: Slot, d: AgentDefinition, env?: string[]) {
     const model = modelFor(this.job.catalog, d);
     this.checkModel(model);
-    const agent = createInstance(slot.id, d, model, [process.platform, this.ws.path]);
+    const agent = createInstance(slot.id, d, model, env ?? [process.platform, this.ws.path]);
     this.job.agents[agent.id] = agent;
     return agent.id;
   }
@@ -576,10 +1743,49 @@ export class Runtime {
     const agent = this.job.agents[ref.id];
     if (agent.scope !== ctx.slot.id) throw Error('FOREIGN_INSTANCE');
     const inv = agent.invocations.find((i) => i.id === ref.invocation)!;
-    if (!ended(inv)) {
-      const extra = o.extra?.(agent, inv) ?? [];
+    const grants = o.contexts ?? [];
+    const wasEnded = ended(inv);
+    let paused = false;
+    const memberWaits: string[] = [];
+    if (!wasEnded) {
+      const extra = [
+        ...(o.extra?.(agent, inv) ?? []),
+        ...this.contextTools(agent, inv, grants),
+      ];
+      if (agent.definition.agentManage === true)
+        extra.push(
+          ...agentTeam(
+            this.teamScope(ctx, agent, o.scope ?? ctx.frame.id, o.policy),
+          ),
+        );
+      if (agent.definition.graphEdit === true && o.graph !== false)
+        extra.push(
+          ...graphEditingTools({
+            view: () => ({
+              frame: ctx.frame.id,
+              graph: ctx.frame.graph,
+              editable: ctx.frame.graph.nodes
+                .filter((node) => {
+                  const slot = ctx.frame.slots[node.id];
+                  return !slot || slot.status === 'pending';
+                })
+                .map((node) => node.id),
+              active: Object.values(ctx.frame.slots)
+                .filter((slot) => !['pending', 'skipped'].includes(slot.status))
+                .map((slot) => ({ node: slot.node, status: slot.status })),
+            }),
+            edit: (operations, reason) => this.editFrameGraph(ctx, agent, operations, reason),
+          }),
+        );
       const tools = this.tools(ctx, cwd, agent, extra);
-      const host = this.host(ctx, cwd, inv.id, o.settle);
+      const signal = o.signal ? AbortSignal.any([ctx.signal, o.signal]) : ctx.signal;
+      const host = this.host(
+        ctx,
+        cwd,
+        inv.id,
+        (wait) => this.settleAssignment(wait) ?? o.settle?.(wait),
+        signal,
+      );
       const policy = host.policy!;
       host.policy = (call) =>
         (inv.commits.result || inv.commits.blocker || inv.commits.review) &&
@@ -604,14 +1810,15 @@ export class Runtime {
         const value = stream.write(text);
         if (value) publish(step.requestId, type, value);
       };
-      const advanceOnce = () =>
-        advance(agent, inv.id, {
+      const advanceOnce = async () => {
+        const result = await advance(agent, inv.id, {
           client: this.client(agent.model),
           tools,
           additionalTools: extra.map((t) => t.definition.name),
           host,
           save: ctx.save,
           blocked: o.blocked,
+          beforePrepare: () => this.contextBeforePrepare(agent, inv, grants),
           beforeRequest: () => {
             this.current();
             for (const name of agent.definition.tools ?? [])
@@ -636,9 +1843,41 @@ export class Runtime {
                     : 'end';
           },
         });
-      await advanceOnce();
-      if (waits(inv).some((w) => w.kind === 'reconciliation' && this.proof(this.job.operations[w.id], cwd)))
+        this.contextRecord(ctx, agent, inv, grants);
+        return result;
+      };
+      for (;;) {
         await advanceOnce();
+        if (
+          waits(inv).some(
+            (w) => w.kind === 'reconciliation' && this.proof(this.job.operations[w.id], cwd),
+          )
+        )
+          await advanceOnce();
+        if (ctx.signal.aborted || inv.status !== 'waiting') break;
+        if (ctx.paused()) {
+          paused = true;
+          break;
+        }
+        const pending = waits(inv).flatMap((w) => {
+          if (w.kind !== 'childInvocation') return [];
+          const found = this.findAssignment(w.id);
+          return found ? [found] : [];
+        });
+        if (!pending.length) break;
+        const results = await Promise.all(
+          pending.map((found) =>
+            this.runAssignment(ctx, found.state, found.member, found.assignment),
+          ),
+        );
+        for (const result of results) {
+          if (result.out?.status === 'waiting') memberWaits.push(...result.out.waits);
+          if (result.out?.status === 'paused') paused = true;
+        }
+        if (ctx.signal.aborted) break;
+        if (ctx.paused()) paused = true;
+        if (memberWaits.length || paused) break;
+      }
       for (const [key, s] of streams) {
         const text = s.end();
         if (text) {
@@ -646,9 +1885,14 @@ export class Runtime {
           publish(requestId, type, text);
         }
       }
+    } else if (grants.length) {
+      this.contextRecord(ctx, agent, inv, grants);
     }
     let outcome: Outcome;
-    if (inv.status === 'completed')
+    if (inv.status === 'waiting' && memberWaits.length)
+      outcome = { status: 'waiting', waits: memberWaits, reason: 'agent' };
+    else if (inv.status === 'waiting' && paused) outcome = { status: 'paused' };
+    else if (inv.status === 'completed')
       outcome = { status: 'completed', output: { text: inv.output!.text, data: inv.output!.data ?? {} } };
     else if (inv.status === 'waiting') outcome = this.waiting(ctx, waits(inv), agent.definition.name);
     else if (inv.status === 'paused') outcome = { status: 'paused' };

@@ -1,7 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import { commit, type AgentDefinition, type AgentSource, type Invocation } from '@weave/agent-node';
 import { define, schema, ok, fail, type Tool } from '@weave/tool';
-import type { Graph, Execution, Handler, Outcome, Values } from '@weave/workflow';
+import type { Graph, Execution, Handler, Outcome } from '@weave/workflow';
 import {
   strings,
   nonempty as text,

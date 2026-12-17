@@ -1,4 +1,4 @@
 import { createRoot } from 'react-dom/client';
-import { App } from '@weave/client';
+import { ProjectApp } from '@weave/client';
 
-createRoot(document.getElementById('root')!).render(<App />);
+createRoot(document.getElementById('root')!).render(<ProjectApp />);

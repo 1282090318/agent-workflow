@@ -22,6 +22,8 @@ export function graph(f: Frame): PublicFrame {
     slots: slots(f).map(project),
     history: f.history.map(project),
     reason: f.reason,
+    ...(f.policy ? { policy: structuredClone(f.policy) } : {}),
+    ...(f.edits?.length ? { edits: structuredClone(f.edits) } : {}),
   };
 }
 export function summary(j: Job): Summary {
@@ -33,9 +35,11 @@ export function summary(j: Job): Summary {
     title: j.title,
     workspaceId: j.workspaceId,
     workflowId: j.workflowId,
+    workflowVersion: j.workflowVersion,
     createdAt: j.createdAt,
     updatedAt: j.updatedAt,
     pending: Object.values(j.interactions).filter((i) => i.status === 'Pending').length,
+    ...(j.rerunOf ? { rerunOf: structuredClone(j.rerunOf) } : {}),
   };
 }
 export function canReconcile(j: Job, o: Operation) {
@@ -96,6 +100,36 @@ export function snapshot(j: Job): Snapshot {
       (latest, step) => !latest || step.startedAt >= latest.startedAt ? step : latest,
       undefined,
     )?.estimate;
+  const contexts = Object.values(j.contexts ?? {}).map((pool) => structuredClone(pool));
+  const contextInjections: {
+    invocationId: string;
+    agent: string;
+    requestId: string;
+    step: number;
+    at: string;
+    estimate?: number;
+    entries: { poolId: string; text: string }[];
+  }[] = [];
+  for (const agent of Object.values(j.agents))
+    for (const invocation of agent.invocations)
+      for (const step of invocation.requests) {
+        const entries = (step.injections ?? [])
+          .filter((injection) => !!injection.poolId)
+          .map((injection) => ({ poolId: injection.poolId!, text: injection.text }));
+        if (!entries.length) continue;
+        contextInjections.push({
+          invocationId: invocation.id,
+          agent: agent.definition.name,
+          requestId: step.requestId,
+          step: step.step ?? 0,
+          at: step.startedAt,
+          ...(step.estimate ? { estimate: step.estimate.value } : {}),
+          entries,
+        });
+      }
+  contextInjections.sort(
+    (a, b) => a.at.localeCompare(b.at) || a.requestId.localeCompare(b.requestId),
+  );
   return {
     ...summary(j),
     usage: { ...usage(requests.map((step) => ({ usage: step.reply?.usage }))), context },
@@ -124,6 +158,8 @@ export function snapshot(j: Job): Snapshot {
     output: j.run.root.output,
     reason: j.run.reason,
     artifacts: [],
+    ...(contexts.length ? { contexts } : {}),
+    ...(contextInjections.length ? { contextInjections } : {}),
   };
 }
 function* historicalSlots(f: Frame): Generator<Slot> {

@@ -19,6 +19,7 @@ const logger = diagnostics(resolve(root, 'logs'), { known: key ? [key] : [] });
 const service = new Service({
   templates: resolve(root, 'templates'),
   filename: env.WEAVE_DB || resolve(root, 'data/workflows.sqlite'),
+  stateDir: env.WEAVE_STATE_DIR || resolve(root, 'data'),
   defaults: {
     key,
     provider: {

@@ -51,9 +51,169 @@ function Changes({ plan, previous }: { plan: Plan; previous?: Plan }) {
     </>
   );
 }
+
+function previewText(value: unknown): string {
+  return typeof value === 'string' ? value.trim() : '';
+}
+
+function previewTextList(value: unknown): string[] {
+  return Array.isArray(value)
+    ? value
+        .filter((item): item is string => typeof item === 'string' && !!item.trim())
+        .map((item) => item.trim())
+    : [];
+}
+
+function previewRecords(value: unknown): Values[] {
+  return Array.isArray(value)
+    ? value.filter((item): item is Values => !!item && typeof item === 'object' && !Array.isArray(item))
+    : [];
+}
+
+/** Structured plan preview shown before an agent execution module is approved. */
+function ExecutionPreview({ data }: { data: Values }) {
+  const summary = previewText(data.summary);
+  const document =
+    data.taskDocument && typeof data.taskDocument === 'object' && !Array.isArray(data.taskDocument)
+      ? (data.taskDocument as Values)
+      : undefined;
+  const documentTitle = previewText(document?.title);
+  const documentMarkdown = typeof document?.markdown === 'string' ? document.markdown : '';
+  const agents = previewRecords(data.agents);
+  const members = previewRecords(data.members);
+  const tools = previewTextList(data.tools);
+  const dependencies = previewRecords(data.dependencies);
+  const confirmations = previewRecords(data.confirmations);
+  const recognized =
+    !!summary ||
+    !!document ||
+    agents.length > 0 ||
+    members.length > 0 ||
+    tools.length > 0 ||
+    dependencies.length > 0 ||
+    confirmations.length > 0;
+  if (!recognized) return <pre>{toText(data)}</pre>;
+  return (
+    <div className="stack execution-preview">
+      {summary && <p>{summary}</p>}
+      {document && (
+        <details>
+          <summary>任务文档{documentTitle ? '：' + documentTitle : ''}</summary>
+          <pre>{documentMarkdown || toText(document)}</pre>
+        </details>
+      )}
+      {agents.length > 0 && (
+        <section>
+          <strong>执行 Agent</strong>
+          <ul>
+            {agents.map((agent, index) => {
+              const node = previewText(agent.node);
+              const role = previewText(agent.role);
+              const model = previewText(agent.model);
+              const agentTools = previewTextList(agent.tools);
+              const detail = [
+                node && role ? '节点 ' + node : '',
+                model ? '模型 ' + model : '',
+                '工具 ' + (agentTools.join('、') || '无'),
+              ]
+                .filter(Boolean)
+                .join(' · ');
+              return (
+                <li key={node || index}>
+                  {role || node || '未命名 Agent'}
+                  <small>{detail}</small>
+                </li>
+              );
+            })}
+          </ul>
+        </section>
+      )}
+      {members.length > 0 && (
+        <section>
+          <strong>成员</strong>
+          <ul>
+            {members.map((member, index) => {
+              const id = previewText(member.id);
+              const role = previewText(member.role);
+              const template = previewText(member.template);
+              const status = previewText(member.status);
+              const model = previewText(member.model);
+              const memberTools = previewTextList(member.tools);
+              const detail = [
+                '角色 ' + (role || '未指定'),
+                template ? '模板 ' + template : '',
+                status ? '状态 ' + status : '',
+                model ? '模型 ' + model : '',
+              ]
+                .filter(Boolean)
+                .join(' · ');
+              return (
+                <li key={id || index}>
+                  <strong>{id || '成员 ' + (index + 1)}</strong>
+                  <small>{detail}</small>
+                  <small>工具：{memberTools.join('、') || '无'}</small>
+                </li>
+              );
+            })}
+          </ul>
+        </section>
+      )}
+      {tools.length > 0 && (
+        <section>
+          <strong>可用工具</strong>
+          <p>{tools.join('、')}</p>
+        </section>
+      )}
+      {dependencies.length > 0 && (
+        <section>
+          <strong>依赖</strong>
+          <ul>
+            {dependencies.map((dependency, index) => {
+              const node = previewText(dependency.node);
+              const label = previewText(dependency.label);
+              const requires = previewTextList(dependency.requires);
+              return (
+                <li key={node || index}>
+                  {label ? `${label}（${node}）` : node || '依赖 ' + (index + 1)}：
+                  {requires.length ? requires.join('、') : '无前置依赖'}
+                </li>
+              );
+            })}
+          </ul>
+        </section>
+      )}
+      {confirmations.length > 0 && (
+        <section>
+          <strong>所需确认</strong>
+          <ul>
+            {confirmations.map((confirmation, index) => {
+              const node = previewText(confirmation.node);
+              const kind = previewText(confirmation.kind);
+              const title = previewText(confirmation.title);
+              const detail = [node ? '节点 ' + node : '', kind ? '类型 ' + kind : '']
+                .filter(Boolean)
+                .join(' · ');
+              return (
+                <li key={node || index}>
+                  {title || node || '确认 ' + (index + 1)}
+                  {detail && <small>{detail}</small>}
+                </li>
+              );
+            })}
+          </ul>
+        </section>
+      )}
+    </div>
+  );
+}
+
 export default function PromptDetails({ item }: { item: Interaction }) {
   if (item.details == null) return null;
   const data = item.details as Values;
+  if (item.kind === 'execution_preview') {
+    if (data && typeof data === 'object' && !Array.isArray(data)) return <ExecutionPreview data={data} />;
+    return <pre>{toText(item.details)}</pre>;
+  }
   if (item.kind === 'model_interrupted') {
     const reasons: Record<string, string> = {
       TRUNCATED: '模型输出已截断',
