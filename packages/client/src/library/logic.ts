@@ -179,7 +179,8 @@ export function versionList(agent: { version: number; versions?: number[] }): nu
 export type RunFilter = 'all' | 'active' | 'completed' | 'failed' | 'cancelled';
 
 export function runStatusGroup(statusValue: string): Exclude<RunFilter, 'all'> {
-  if (['running', 'waiting', 'pending', 'pausing', 'cancelling'].includes(statusValue)) return 'active';
+  if (['running', 'waiting', 'pending', 'pausing', 'paused', 'cancelling'].includes(statusValue))
+    return 'active';
   if (statusValue === 'completed') return 'completed';
   if (statusValue === 'cancelled') return 'cancelled';
   return 'failed';
@@ -188,6 +189,10 @@ export function runStatusGroup(statusValue: string): Exclude<RunFilter, 'all'> {
 export function filterRuns<T extends { status: string }>(runs: T[], filter: RunFilter): T[] {
   if (filter === 'all') return runs;
   return runs.filter((run) => runStatusGroup(run.status) === filter);
+}
+
+export function filterRunsByWorkflow<T extends { workflowId: string }>(runs: T[], workflowId: string): T[] {
+  return workflowId ? runs.filter((run) => run.workflowId === workflowId) : runs;
 }
 
 export function pendingTotal<T extends { pending?: number }>(runs: T[]): number {

@@ -1,0 +1,297 @@
+import assert from 'node:assert/strict';
+import test from 'node:test';
+import type { Graph, ProjectInfo, PublicFrame, PublicSlot, Snapshot, Trace } from '@weave/core/public';
+import {
+  bottomPendingTotal,
+  deliveryOf,
+  discussionItems,
+  framesOf,
+  issuesFor,
+  nodeRefs,
+  pendingItems,
+  traceLevel,
+  traceSummary,
+} from '../src/projects/bottomLogic';
+import type { RunSnapshot } from '../src/run/types';
+
+const node = (id: string, label?: string) => ({
+  id,
+  type: 'agent' as const,
+  ...(label ? { label } : {}),
+  config: {},
+});
+const slot = (id: string, nodeId: string, status: PublicSlot['status']): PublicSlot => ({
+  id,
+  node: nodeId,
+  status,
+  round: 1,
+});
+const frame = (
+  id: string,
+  graph: Graph,
+  slots: PublicSlot[],
+  extra: Partial<PublicFrame> = {},
+): PublicFrame => ({ id, graph, status: 'completed', slots, history: [], ...extra });
+const minimal = frame('root', { nodes: [node('a', '起草'), node('b')], edges: [] }, [
+  slot('slot-a', 'a', 'completed'),
+  slot('slot-b', 'b', 'waiting'),
+]);
+const snapshot = (over: Partial<Snapshot> = {}): Snapshot => ({
+  id: 'run-1',
+  version: 3,
+  lastEventSeq: 10,
+  status: 'waiting',
+  title: '一次运行',
+  workspaceId: 'project-1',
+  workflowId: 'wf-1',
+  createdAt: '2026-12-18T00:00:00.000Z',
+  updatedAt: '2026-12-18T00:01:00.000Z',
+  pending: 1,
+  usage: {
+    input: 0,
+    output: 0,
+    cachedInput: 0,
+    incomplete: false,
+    cacheUnknown: false,
+  },
+  discussion: [],
+  specifications: [],
+  workflow: { name: '流程', graph: minimal.graph },
+  workflowVersion: 2,
+  workspace: { name: '工程', path: '/tmp/project-1', grants: {} },
+  graph: minimal,
+  interactions: [],
+  operations: [],
+  actions: [],
+  artifacts: [],
+  ...over,
+});
+
+test('framesOf 递归收集当前子帧、历史槽与 past 旧帧', () => {
+  const child = frame('child', { nodes: [node('inner')], edges: [] }, [
+    slot('slot-inner', 'inner', 'completed'),
+  ]);
+  const past = frame('past', { nodes: [node('old')], edges: [] }, [slot('slot-old', 'old', 'superseded')]);
+  const rich = frame(
+    'root',
+    { nodes: [node('mod', '模块')], edges: [] },
+    [{ ...slot('slot-mod', 'mod', 'completed'), child, past: [past] }],
+    { history: [{ ...slot('slot-history', 'mod', 'superseded'), child: past } as PublicSlot] },
+  );
+  const ids = framesOf(rich).map((item) => item.id);
+  assert.deepEqual(ids, ['root', 'child', 'past', 'past']);
+  const refs = nodeRefs({ ...snapshot(), graph: rich }, undefined);
+  assert.equal(refs.get('slot-mod')?.label, '模块');
+  assert.equal(refs.get('slot-inner')?.node, 'inner');
+  assert.equal(refs.get('slot-old')?.status, 'superseded');
+});
+
+test('pendingItems 解析来源节点与运行标题，nodeRefs 提供兜底标签', () => {
+  const run: RunSnapshot = {
+    ...snapshot(),
+    interactions: [
+      {
+        id: 'q-1',
+        source: 'slot-b',
+        kind: 'question',
+        title: '需要你的回答',
+        revision: 2,
+        status: 'Pending',
+        questions: [],
+      },
+      {
+        id: 'q-done',
+        source: 'slot-a',
+        kind: 'approval',
+        title: '已处理',
+        revision: 1,
+        status: 'Answered',
+        questions: [],
+      },
+    ],
+  };
+  const items = pendingItems(run);
+  assert.deepEqual(items, [
+    {
+      runId: 'run-1',
+      runTitle: '一次运行',
+      interactionId: 'q-1',
+      title: '需要你的回答',
+      kind: 'question',
+      revision: 2,
+      node: 'b',
+      nodeLabel: 'b',
+      slotId: 'slot-b',
+    },
+  ]);
+  assert.equal(nodeRefs(run).get('slot-a')?.label, '起草');
+});
+
+test('discussionItems 保留顺序并标出角色与节点', () => {
+  const entries: Trace[] = [
+    {
+      id: 't-1',
+      nodeInvocationId: 'slot-a',
+      time: '2026-12-18T00:00:01.000Z',
+      type: 'discussion.topic',
+      detail: { text: '标题保存' },
+    },
+    {
+      id: 't-2',
+      nodeInvocationId: 'slot-a',
+      time: '2026-12-18T00:00:02.000Z',
+      type: 'discussion.speech',
+      detail: { role: '产品', text: '先去掉空白' },
+    },
+    {
+      id: 't-3',
+      nodeInvocationId: 'slot-b',
+      time: '2026-12-18T00:00:03.000Z',
+      type: 'review.result',
+      detail: { summary: '通过' },
+    },
+  ];
+  const items = discussionItems(snapshot({ discussion: entries }));
+  assert.deepEqual(
+    items.map((item) => [item.kind, item.label, item.text, item.nodeLabel]),
+    [
+      ['discussion.topic', '主持人 · 议题', '标题保存', '起草'],
+      ['discussion.speech', '公开发言', '产品：先去掉空白', '起草'],
+      ['review.result', '独立审查', '通过', 'b'],
+    ],
+  );
+});
+
+test('deliveryOf 汇总输出、交付、导出文件、未知操作和清理', () => {
+  const delivery = deliveryOf(
+    snapshot({
+      output: { text: '完成' },
+      delivery: { branch: 'delivery/x', sha: 'abc' },
+      specifications: [{} as never],
+      artifacts: [
+        { id: 'a1', version: 1, value: { status: 'conflict', copy: 'docs/a.md', reason: '已修改' } },
+        { id: 'a2', version: 1, value: { status: 'written', path: 'docs/b.md' } },
+      ],
+      operations: [
+        { id: 'op1', kind: 'files', intent: {}, status: 'unknown', version: 1 },
+        { id: 'op2', kind: 'shell', intent: {}, status: 'confirmed', version: 1 },
+      ],
+      cleanup: ['CLEANUP_UNCONFIRMED'],
+    }),
+  );
+  assert.equal(delivery.has, true);
+  assert.deepEqual(delivery.output, { text: '完成' });
+  assert.equal(delivery.specifications, 1);
+  assert.deepEqual(
+    delivery.artifacts.map((item) => [item.id, item.status, item.path, item.reason]),
+    [
+      ['a1', 'conflict', 'docs/a.md', '已修改'],
+      ['a2', 'written', 'docs/b.md', undefined],
+    ],
+  );
+  assert.deepEqual(delivery.unknownOperations, [{ id: 'op1', kind: 'files', status: 'unknown' }]);
+  assert.deepEqual(delivery.cleanups, ['CLEANUP_UNCONFIRMED']);
+  assert.equal(deliveryOf(snapshot()).has, false);
+});
+
+test('issuesFor 汇总缺失依赖、失败/阻塞节点、未核对操作、导出冲突与清理', () => {
+  const graph: Graph = {
+    nodes: [node('ok', '正常'), node('bad', '坏节点'), node('blocked', '阻塞节点')],
+    edges: [],
+  };
+  const blockedGraph: Graph = { nodes: [node('nested', '子节点')], edges: [] };
+  const root: PublicFrame = {
+    id: 'root',
+    status: 'failed',
+    graph,
+    history: [],
+    slots: [
+      slot('s-ok', 'ok', 'completed'),
+      slot('s-bad', 'bad', 'failed'),
+      { ...slot('s-blocked', 'blocked', 'blocked'), reason: 'WAITING_REVIEW' },
+      {
+        ...slot('s-child', 'bad', 'failed'),
+        child: frame('child', blockedGraph, [slot('s-nested', 'nested', 'failed')]),
+      },
+    ],
+  };
+  const issues = issuesFor(
+    { missing: [{ kind: 'credential', id: 'p1', reason: '缺少凭据' }] },
+    snapshot({
+      status: 'failed',
+      reason: 'MISSING_REQUIRED_OUTPUT verdict',
+      graph: root,
+      operations: [{ id: 'op', kind: 'files', intent: {}, status: 'partial', version: 1 }],
+      artifacts: [{ id: 'a1', version: 1, value: { status: 'failed', path: 'docs/a.md' } }],
+      cleanup: ['EXIT_CHECKPOINT_FAILED'],
+    }),
+  );
+  assert.deepEqual(
+    issues.map((issue) => [issue.code, issue.severity, issue.action, issue.node]),
+    [
+      ['MISSING_DEPENDENCY', 'error', 'settings', undefined],
+      ['RUN_FAILED', 'error', undefined, undefined],
+      ['NODE_FAILED', 'error', 'node', 'bad'],
+      ['NODE_BLOCKED', 'warn', 'node', 'blocked'],
+      ['NODE_FAILED', 'error', 'node', 'bad'],
+      ['NODE_FAILED', 'error', 'node', 'nested'],
+      ['OPERATION_UNRESOLVED', 'error', 'delivery', undefined],
+      ['CLEANUP_PENDING', 'warn', 'delivery', undefined],
+      ['ARTIFACT_FAILED', 'error', 'delivery', undefined],
+    ],
+  );
+  assert.match(issues[0].detail ?? '', /缺少凭据/);
+  assert.match(issues[1].title, /运行失败：MISSING_REQUIRED_OUTPUT/);
+  assert.equal(issues[3].detail, 'WAITING_REVIEW');
+});
+
+test('traceLevel 区分错误、警告与信息，traceSummary 提取可读摘要', () => {
+  const entry = (type: string, detail: unknown = {}): Trace => ({
+    id: type,
+    nodeInvocationId: 's',
+    time: '',
+    type,
+    detail,
+  });
+  assert.equal(traceLevel(entry('node.failed')), 'error');
+  assert.equal(traceLevel(entry('run.blocked')), 'error');
+  assert.equal(traceLevel(entry('node.waiting')), 'warn');
+  assert.equal(traceLevel(entry('node.paused')), 'warn');
+  assert.equal(traceLevel(entry('operation.reconciled', { status: 'unknown' })), 'warn');
+  assert.equal(traceLevel(entry('node.completed')), 'info');
+  assert.equal(traceLevel(entry('business', { reply: { status: 'failed' } })), 'error');
+  assert.equal(traceLevel(entry('business', { reply: { status: 'incomplete' } })), 'warn');
+  assert.equal(traceLevel(entry('business', { reply: { status: 'completed' } })), 'info');
+  assert.equal(traceLevel(entry('invocation', { status: 'blocked' })), 'error');
+  assert.equal(
+    traceSummary(entry('business', { reply: { status: 'completed', text: '完成说明' } })),
+    '完成说明',
+  );
+  assert.equal(
+    traceSummary(entry('invocation', { agent: '审查者', status: 'completed', steps: 3 })),
+    '审查者 · completed · 3 步',
+  );
+  assert.equal(
+    traceSummary(entry('tool', { entries: [{ call: { name: 'read_file' } }, { call: { name: 'grep' } }] })),
+    'read_file、grep',
+  );
+});
+
+test('bottomPendingTotal 合并当前运行与其他运行的待处理数，不重复计算', () => {
+  const runs = [
+    { id: 'a', pending: 2 },
+    { id: 'b', pending: 1 },
+    { id: 'c', pending: 0 },
+  ];
+  assert.equal(bottomPendingTotal(runs), 3);
+  assert.equal(bottomPendingTotal(runs, { ...snapshot({ id: 'a', pending: 2 }) }), 3);
+  assert.equal(bottomPendingTotal(runs, { ...snapshot({ id: 'a', pending: 5 }) }), 6);
+});
+
+test('project 与无运行时的 issuesFor 只报告工程缺失依赖', () => {
+  const issues = issuesFor({ missing: [{ kind: 'model', id: 'default', reason: '模型缺失' }] });
+  assert.equal(issues.length, 1);
+  assert.equal(issues[0].code, 'MISSING_DEPENDENCY');
+});
+
+export type { ProjectInfo };

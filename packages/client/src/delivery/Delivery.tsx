@@ -50,12 +50,15 @@ export function Delivery({
   refresh,
   inspect,
   revision,
+  openRun,
 }: {
   revision: number;
   inspect: (ref: string) => void;
   v: Snapshot;
   online: boolean;
   refresh: () => void;
+  /** Project run views open another run in place; legacy workspace keeps hash links. */
+  openRun?: (runId: string) => void;
 } & Transfer) {
   const [busy, wait] = useState(false),
     [error, problem] = useState('');
@@ -150,11 +153,16 @@ export function Delivery({
           )}
         </article>
       ))}
-      {v.handoff?.runId && (
-        <a className="notice" href={'#run/' + v.handoff.runId}>
-          打开自动交接的执行任务
-        </a>
-      )}
+      {v.handoff?.runId &&
+        (openRun ? (
+          <button type="button" className="notice" onClick={() => openRun(v.handoff!.runId!)}>
+            打开自动交接的执行任务
+          </button>
+        ) : (
+          <a className="notice" href={'#run/' + v.handoff.runId}>
+            打开自动交接的执行任务
+          </a>
+        ))}
       {v.handoff?.error && <p role="alert">自动交接失败 · {v.handoff.error}</p>}
       {v.output?.text != null && <MarkdownText text={String(v.output.text)} />}
       {!v.output && <p>{v.reason ?? '尚未产生正式交付，已发布的文件可单独核对。'}</p>}

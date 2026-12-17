@@ -22,13 +22,16 @@ import type {
   ProjectTemplateSummary,
   ProjectUpdate,
   RecentProject,
+  RerunOptions,
+  RerunPreview,
+  RerunRequest,
   Resource,
   Snapshot,
   Summary,
   Workflow,
 } from '@weave/core/public';
 import { request } from './index';
-import type { RunInputField } from '../run/types';
+import type { RunInputField, TracePage, TraceQuery } from '../run/types';
 import type { AgentDefinition, AgentTestRequest, AgentTestResult } from './library';
 
 const base = 'projects';
@@ -280,6 +283,39 @@ export const projects = {
       project(projectId) + '/runs/' + encodeURIComponent(runId),
       undefined,
       'GET',
+      signal,
+    ),
+  trace: (projectId: string, runId: string, params: TraceQuery = {}, signal?: AbortSignal) => {
+    const query = new URLSearchParams();
+    if (params.after != null) query.set('after', String(params.after));
+    if (params.limit != null) query.set('limit', String(params.limit));
+    if (params.node) query.set('node', params.node);
+    if (params.invocation) query.set('invocation', params.invocation);
+    if (params.evidence) query.set('evidence', params.evidence);
+    const suffix = query.toString();
+    return request<TracePage>(
+      project(projectId) +
+        '/runs/' +
+        encodeURIComponent(runId) +
+        '/trace' +
+        (suffix ? '?' + suffix : ''),
+      undefined,
+      'GET',
+      signal,
+    );
+  },
+  rerunPreview: (projectId: string, runId: string, body: RerunOptions, signal?: AbortSignal) =>
+    request<RerunPreview>(
+      project(projectId) + '/runs/' + encodeURIComponent(runId) + '/rerun-preview',
+      body,
+      'POST',
+      signal,
+    ),
+  rerunFrom: (projectId: string, runId: string, body: RerunRequest, signal?: AbortSignal) =>
+    request<RunStartResult>(
+      project(projectId) + '/runs/' + encodeURIComponent(runId) + '/rerun',
+      body,
+      'POST',
       signal,
     ),
   saveRunModule: (projectId: string, runId: string, body: RunModuleSave, signal?: AbortSignal) =>

@@ -1,10 +1,10 @@
 import { useCallback, useEffect, useState } from 'react';
-import type { ProjectRun } from '@weave/core/public';
+import type { ProjectRun, Resource, Workflow } from '@weave/core/public';
 import { status } from '../api/index';
 import { projects } from '../api/projects';
 import Icon from '../primitives/Icon';
 import { formatDateTime, formatOpenedAt, simpleError } from '../projects/logic';
-import { filterRuns, pendingTotal, runStatusGroup, type RunFilter } from './logic';
+import { filterRuns, filterRunsByWorkflow, pendingTotal, runStatusGroup, type RunFilter } from './logic';
 
 const filters: { id: RunFilter; label: string }[] = [
   { id: 'all', label: '全部' },
@@ -16,16 +16,19 @@ const filters: { id: RunFilter; label: string }[] = [
 
 export default function RunHistory({
   projectId,
+  workflows,
   onOpenRun,
   onOpenWorkflow,
 }: {
   projectId: string;
+  workflows?: Resource<Workflow>[];
   onOpenRun: (runId: string) => void;
   onOpenWorkflow?: () => void;
 }) {
   const [runs, setRuns] = useState<ProjectRun[]>();
   const [error, setError] = useState('');
   const [filter, setFilter] = useState<RunFilter>('all');
+  const [workflow, setWorkflow] = useState('');
   const [loading, setLoading] = useState(true);
 
   const load = useCallback(async () => {
@@ -51,12 +54,12 @@ export default function RunHistory({
     return () => window.clearInterval(timer);
   }, [hasActive, load]);
 
-  const visible = filterRuns(runs ?? [], filter);
-  const pending = pendingTotal(runs ?? []);
+  const scoped = filterRunsByWorkflow(runs ?? [], workflow);
+  const visible = filterRuns(scoped, filter);
+  const pending = pendingTotal(scoped);
   const count = (id: RunFilter) =>
-    id === 'all'
-      ? (runs?.length ?? 0)
-      : (runs ?? []).filter((run) => runStatusGroup(run.status) === id).length;
+    id === 'all' ? scoped.length : scoped.filter((run) => runStatusGroup(run.status) === id).length;
+  const workflowName = (id: string) => workflows?.find((row) => row.id === id)?.value.name ?? id;
 
   return (
     <div className="lib-page">
@@ -66,8 +69,7 @@ export default function RunHistory({
           <h1>运行历史</h1>
           <p>
             工程目录 .weave/runs/
-            与本机实时运行合并展示。打开运行可查看本次输入、输出、节点状态与待处理事项；详细调试视图将在任务
-            11 接入。
+            与本机实时运行合并展示。打开运行可查看执行画布、节点与边详情、日志轨迹、交付与待处理事项；可按工作流和状态筛选。
           </p>
         </div>
         <div className="lib-head-actions">
@@ -97,6 +99,19 @@ export default function RunHistory({
         </div>
       )}
       <div className="lib-toolbar">
+        {!!workflows?.length && (
+          <label className="lib-workflow-filter">
+            <span>工作流</span>
+            <select value={workflow} onChange={(event) => setWorkflow(event.target.value)}>
+              <option value="">全部工作流</option>
+              {workflows.map((row) => (
+                <option key={row.id} value={row.id}>
+                  {row.value.name}
+                </option>
+              ))}
+            </select>
+          </label>
+        )}
         <div className="lib-filters" role="group" aria-label="按状态过滤运行">
           {filters.map((item) => (
             <button
@@ -144,11 +159,16 @@ export default function RunHistory({
                       {status(run.status)}
                     </span>
                     {run.live && <span className="proj-badge">实时</span>}
+                    {run.rerunOf && (
+                      <span className="proj-badge" title={'原运行 ' + run.rerunOf.runId}>
+                        {run.rerunOf.only ? '试跑' : '局部重跑'}
+                      </span>
+                    )}
                     {run.pending > 0 && <span className="proj-badge warn">{run.pending} 待处理</span>}
                   </span>
                   <small>
                     创建 {formatDateTime(run.createdAt)} · 更新 {formatOpenedAt(run.updatedAt)} · 工作流{' '}
-                    {run.workflowId} · v{run.version}
+                    {workflowName(run.workflowId)} · v{run.version}
                   </small>
                 </span>
                 <Icon name="chevron-right" size={14} />

@@ -225,7 +225,8 @@ function View(props: Props) {
     candidates: { typeIndex: number; title: string; port?: string }[];
   }>();
   const [runtimeEdge, setEdge] = useState<number>();
-  const edge = frame ? runtimeEdge : props.edge;
+  // Run frames accept a controlled edge selection from the run inspector; editing uses local state.
+  const edge = frame ? (props.edge !== undefined ? props.edge : runtimeEdge) : props.edge;
   const active = frame?.slots.find((s) => s.status === 'running' || s.status === 'waiting');
   const panel = useRef<HTMLElement>(null);
   const board = useRef<HTMLDivElement>(null);

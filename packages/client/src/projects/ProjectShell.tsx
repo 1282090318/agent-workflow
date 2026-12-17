@@ -11,7 +11,6 @@ import type { Catalog, ProjectInfo, Resource, Workflow } from '@weave/core/publi
 import { api, type NodeCatalog } from '../api/index';
 import { projects, type ContextResource } from '../api/projects';
 import AgentLibrary from '../library/AgentLibrary';
-import { pendingTotal } from '../library/logic';
 import BottomPanel, { bottomTabs, type BottomTab } from './BottomPanel';
 import GlobalSettings from '../library/GlobalSettings';
 import ModelLibrary from '../library/ModelLibrary';
@@ -21,6 +20,7 @@ import ProjectSettings from '../library/ProjectSettings';
 import RunHistory from '../library/RunHistory';
 import RunDialog from '../run/RunDialog';
 import RunView from '../run/RunView';
+import type { RunFocus, RunSnapshot } from '../run/types';
 import Editor, {
   blank,
   type EditorActions,
@@ -49,6 +49,7 @@ import {
   type ProjectPageView,
   type ProjectView,
 } from './logic';
+import { bottomPendingTotal } from './bottomLogic';
 
 type Props = {
   projectId: string;
@@ -107,6 +108,8 @@ export default function ProjectShell({ projectId, workflowId, view, runId, onNav
   const [newWorkflowOpen, setNewWorkflowOpen] = useState(false);
   const [newWorkflowDefault, setNewWorkflowDefault] = useState('新工作流');
   const [runOpen, setRunOpen] = useState(false);
+  const [runSnapshot, setRunSnapshot] = useState<{ runId: string; snapshot: RunSnapshot }>();
+  const [runFocus, setRunFocus] = useState<RunFocus | null>(null);
   const [menuOpen, setMenuOpen] = useState(false);
   const [narrow, setNarrow] = useState(isNarrow);
   const [drawer, setDrawer] = useState(false);
@@ -143,6 +146,7 @@ export default function ProjectShell({ projectId, workflowId, view, runId, onNav
   const actionBinders = useRef(new Map<string, (actions: EditorActions | undefined) => void>());
   const lastSelected = useRef<string | undefined>(undefined);
   const lastActive = useRef<string | undefined>(undefined);
+  const runFocusAt = useRef(0);
 
   const loadProject = useCallback(
     async (signal?: AbortSignal) => {
@@ -168,6 +172,26 @@ export default function ProjectShell({ projectId, workflowId, view, runId, onNav
       throw error;
     }
   }, [loadProject]);
+
+  // Run summaries change while a workflow is being edited in another tab; keep the
+  // sidebar/bottom pending counts and run-view origin fresh without reloading project files.
+  const refreshRuns = useCallback(async () => {
+    try {
+      const runs = await projects.runs(projectId);
+      setProject((current) => (current ? { ...current, runs } : current));
+    } catch {
+      // Polling is best-effort; the run view and run history report their own errors.
+    }
+  }, [projectId]);
+
+  const handleRunSnapshot = useCallback((snapshot: RunSnapshot) => {
+    setRunSnapshot({ runId: snapshot.id, snapshot });
+    if (!snapshot.workflowId) return;
+    setOpenTabs((previous) =>
+      previous.includes(snapshot.workflowId) ? previous : [...previous, snapshot.workflowId],
+    );
+    lastActive.current = snapshot.workflowId;
+  }, []);
 
   const fetchResources = useCallback(async (signal?: AbortSignal) => {
     try {
@@ -213,6 +237,20 @@ export default function ProjectShell({ projectId, workflowId, view, runId, onNav
       return next.length === previous.length ? previous : next;
     });
   }, [project]);
+
+  const watchingRuns = !!project?.runs.some(
+    (run) =>
+      run.pending > 0 ||
+      ['running', 'waiting', 'pausing', 'paused', 'cancelling'].includes(run.status),
+  );
+  useEffect(() => {
+    if (!watchingRuns) return;
+    const timer = window.setInterval(() => void refreshRuns(), 2000);
+    return () => window.clearInterval(timer);
+  }, [watchingRuns, refreshRuns]);
+  useEffect(() => {
+    if (view === 'run' || view === 'runs') void refreshRuns();
+  }, [view, runId, refreshRuns]);
 
   useEffect(() => {
     if (workflowId && openTabs.includes(workflowId)) lastActive.current = workflowId;
@@ -297,7 +335,13 @@ export default function ProjectShell({ projectId, workflowId, view, runId, onNav
     !!activeState &&
     !activeState.busy &&
     canEncapsulateSelection(activeState.graph, activeState.selection);
-  const pending = pendingTotal(project?.runs ?? []);
+  const currentRunSnapshot =
+    view === 'run' && runId && runSnapshot?.runId === runId ? runSnapshot.snapshot : undefined;
+  const pending = project
+    ? bottomPendingTotal(project.runs, currentRunSnapshot)
+    : 0;
+  const workspaceView = view === 'workflow' || view === 'run';
+  const latestRunForActive = project?.runs.find((run) => run.workflowId === activeId);
 
   useEffect(() => {
     const selected = activeState?.selected;
@@ -539,8 +583,19 @@ export default function ProjectShell({ projectId, workflowId, view, runId, onNav
     setRunOpen(true);
   }
 
-  function openRun(id: string) {
+  function openRun(id: string, focus?: RunFocus) {
+    if (narrow) setDrawer(false);
+    setMenuOpen(false);
+    setRunFocus(focus ? { ...focus, at: ++runFocusAt.current } : null);
     onNavigate(projectRunHash(projectId, id));
+  }
+  function focusRun(id: string, focus?: RunFocus) {
+    openRun(id, focus);
+  }
+  function editRunWorkflow() {
+    const target = currentRunSnapshot?.workflowId ?? activeId;
+    if (target && workflowsById.has(target)) openWorkflow(target);
+    else goWorkflow();
   }
 
   function onTabKeys(event: ReactKeyboardEvent<HTMLDivElement>) {
@@ -570,8 +625,8 @@ export default function ProjectShell({ projectId, workflowId, view, runId, onNav
         : '当前工作流';
 
   const navActive = (item: (typeof navItems)[number]['view']) => {
-    if (item === 'workflow') return view === 'workflow';
-    if (item === 'runs') return view === 'runs' || view === 'run';
+    if (item === 'workflow') return view === 'workflow' || view === 'run';
+    if (item === 'runs') return view === 'runs';
     return view === item;
   };
 
@@ -634,7 +689,8 @@ export default function ProjectShell({ projectId, workflowId, view, runId, onNav
               {item.view === 'workflow' && !iconsOnly && project && (
                 <div className="studio-workflow-list">
                   {project.workflows.map((workflow) => {
-                    const active = workflow.id === activeId && view === 'workflow';
+                    const active =
+                      workflow.id === activeId && (view === 'workflow' || view === 'run');
                     const open = openTabs.includes(workflow.id);
                     const name = editorStates[workflow.id]?.draft.name ?? workflow.value.name;
                     return (
@@ -732,7 +788,7 @@ export default function ProjectShell({ projectId, workflowId, view, runId, onNav
             </button>
           </div>
         </header>
-        {view === 'workflow' && project && (
+        {workspaceView && project && (
           <div className="studio-actionbar">
             <div className="studio-tabbar">
               <div className="studio-tabs" role="tablist" aria-label="打开的工作流" onKeyDown={onTabKeys}>
@@ -754,7 +810,7 @@ export default function ProjectShell({ projectId, workflowId, view, runId, onNav
                         className="studio-tab-main"
                         title={`${name} · v${workflow.version}` + (dirtyTab ? ' · 有未保存的更改' : '')}
                         onClick={() => {
-                          if (id !== activeId) openWorkflow(id);
+                          if (view === 'run' || id !== activeId) openWorkflow(id);
                         }}
                       >
                         <Icon name="diagram-3" size={13} />
@@ -786,6 +842,25 @@ export default function ProjectShell({ projectId, workflowId, view, runId, onNav
                 <Icon name="plus-lg" size={15} />
               </button>
             </div>
+            {view === 'run' ? (
+              <div className="studio-actions studio-run-actions">
+                <span className="proj-badge studio-run-mode">
+                  <Icon name="play-fill" size={11} /> 运行视图
+                </span>
+                <button
+                  type="button"
+                  className="proj-btn"
+                  disabled={!activeId}
+                  title="回到该工作流的编辑草稿；在途运行不会被停止"
+                  onClick={() => activeId && openWorkflow(activeId)}
+                >
+                  <Icon name="pencil-square" size={13} /> 编辑当前工作流
+                </button>
+                <button type="button" className="proj-btn" onClick={() => goPage('runs')}>
+                  <Icon name="clock-history" size={13} /> 运行历史
+                </button>
+              </div>
+            ) : (
             <div className="studio-actions">
               <div className="studio-menu-wrap" ref={menuWrap}>
                 <button
@@ -937,6 +1012,16 @@ export default function ProjectShell({ projectId, workflowId, view, runId, onNav
                 <Icon name="check-lg" size={13} /> {activeState?.dirty ? '保存*' : '保存'}
               </button>
               <button
+                type="button"
+                className="proj-btn"
+                disabled={!latestRunForActive}
+                hidden={!latestRunForActive}
+                title="在同一标签查看当前工作流最近一次运行"
+                onClick={() => latestRunForActive && openRun(latestRunForActive.id)}
+              >
+                <Icon name="clock-history" size={13} /> 最近运行
+              </button>
+              <button
                 ref={runTrigger}
                 type="button"
                 className="proj-btn studio-run-btn"
@@ -952,6 +1037,7 @@ export default function ProjectShell({ projectId, workflowId, view, runId, onNav
                 </span>
               )}
             </div>
+            )}
           </div>
         )}
         <div className="studio-content">
@@ -992,10 +1078,11 @@ export default function ProjectShell({ projectId, workflowId, view, runId, onNav
                 id="studio-editor-panel"
                 role="tabpanel"
                 aria-labelledby={activeId ? 'studio-tab-' + activeId : undefined}
-                hidden={view !== 'workflow'}
+                hidden={!workspaceView}
               >
                 <div className="studio-workarea">
                   <div className="studio-canvas-area">
+                    <div className="studio-editor-pane" hidden={view === 'run'}>
                     {!resources && !resourcesError ? (
                       <p className="studio-state" role="status">
                         正在读取节点目录与本机资源…
@@ -1105,6 +1192,23 @@ export default function ProjectShell({ projectId, workflowId, view, runId, onNav
                         <Icon name="chevron-left" size={14} /> 卡片
                       </button>
                     )}
+                    </div>
+                    {view === 'run' && runId && (
+                      <div className="studio-run-pane">
+                        <RunView
+                          projectId={projectId}
+                          runId={runId}
+                          nodes={nodeTypes}
+                          focus={runFocus}
+                          onEdit={editRunWorkflow}
+                          onOpenHistory={() => goPage('runs')}
+                          onOpenRun={(id) => openRun(id)}
+                          onSavedModule={reloadProject}
+                          onSnapshot={handleRunSnapshot}
+                          onRunChanged={refreshRuns}
+                        />
+                      </div>
+                    )}
                   </div>
                 </div>
                 {bottomCollapsed ? (
@@ -1115,18 +1219,29 @@ export default function ProjectShell({ projectId, workflowId, view, runId, onNav
                     <span className="studio-bottom-strip-tab">
                       {bottomTabs.find((item) => item.id === bottomTab)?.label ?? '运行日志'}
                     </span>
-                    <span className="studio-bottom-strip-pending">
+                    <button
+                      type="button"
+                      className="studio-bottom-strip-pending"
+                      title="展开底部面板并查看待处理事项"
+                      onClick={() => {
+                        updateBottomCollapsed(false);
+                        updateBottomTab('pending');
+                      }}
+                    >
                       {pending > 0 ? `待处理 ${pending}` : '无待处理'}
-                    </span>
+                    </button>
                   </div>
                 ) : (
                   <BottomPanel
                     project={project}
+                    projectId={projectId}
+                    nodes={nodeTypes}
                     tab={bottomTab}
                     onTab={updateBottomTab}
                     onCollapse={() => updateBottomCollapsed(true)}
-                    onOpenRun={openRun}
                     onOpenPage={goPage}
+                    run={currentRunSnapshot}
+                    onFocusRun={focusRun}
                   />
                 )}
               </section>
@@ -1152,7 +1267,12 @@ export default function ProjectShell({ projectId, workflowId, view, runId, onNav
                 />
               )}
               {view === 'runs' && (
-                <RunHistory projectId={projectId} onOpenRun={openRun} onOpenWorkflow={goWorkflow} />
+                <RunHistory
+                  projectId={projectId}
+                  workflows={project.workflows}
+                  onOpenRun={openRun}
+                  onOpenWorkflow={goWorkflow}
+                />
               )}
               {view === 'settings' && (
                 <ProjectSettings
@@ -1167,18 +1287,6 @@ export default function ProjectShell({ projectId, workflowId, view, runId, onNav
                 />
               )}
               {view === 'global' && <GlobalSettings />}
-              {view === 'run' && runId && (
-                <div className="studio-page studio-run-page">
-                  <RunView
-                    projectId={projectId}
-                    runId={runId}
-                    nodes={nodeTypes}
-                    onBack={() => goPage('runs')}
-                    onOpenHistory={() => goPage('runs')}
-                    onSavedModule={reloadProject}
-                  />
-                </div>
-              )}
             </>
           )}
         </div>
@@ -1242,6 +1350,7 @@ export default function ProjectShell({ projectId, workflowId, view, runId, onNav
           onClose={() => setRunOpen(false)}
           onStarted={(started) => {
             setRunOpen(false);
+            setRunFocus(null);
             void reloadProject().catch(() => undefined);
             onNavigate(projectRunHash(projectId, started));
           }}

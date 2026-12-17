@@ -336,3 +336,122 @@ test('运行另存模块 API 使用约定路径与请求体', async () => {
     else (globalThis as { sessionStorage?: Storage }).sessionStorage = originalStorage;
   }
 });
+
+test('项目 trace 与局部重跑 API 使用约定路径、查询参数与请求体', async () => {
+  const storage = new Map<string, string>();
+  const fakeStorage = {
+    getItem: (key: string) => storage.get(key) ?? null,
+    setItem: (key: string, value: string) => {
+      storage.set(key, value);
+    },
+    removeItem: (key: string) => {
+      storage.delete(key);
+    },
+    clear: () => storage.clear(),
+    key: () => null,
+    length: 0,
+  } as Storage;
+  const originalStorage = (globalThis as { sessionStorage?: Storage }).sessionStorage;
+  const originalFetch = globalThis.fetch;
+  let calls: { url: string; init?: RequestInit }[] = [];
+  let reply: { status: number; body: unknown } = { status: 200, body: {} };
+  const fakeFetch = async (input: string | URL | Request, init?: RequestInit) => {
+    const url = typeof input === 'string' ? input : input instanceof URL ? input.href : input.url;
+    calls.push({ url, init });
+    if (url.endsWith('/session')) return { ok: true, status: 200, json: async () => ({ csrf: 'csrf' }) };
+    return {
+      ok: reply.status < 400,
+      status: reply.status,
+      json: async () => structuredClone(reply.body),
+    };
+  };
+  (globalThis as { sessionStorage?: Storage }).sessionStorage = fakeStorage;
+  globalThis.fetch = fakeFetch as typeof fetch;
+  try {
+    const last = () => calls.filter((call) => !call.url.endsWith('/session')).at(-1)!;
+    const call = async (invoke: () => Promise<unknown>) => {
+      calls = [];
+      reply = { status: 200, body: {} };
+      await invoke();
+      return last();
+    };
+
+    reply = { status: 200, body: { entries: [], more: false, next: 0 } };
+    let hit = await call(() =>
+      projects.trace('p 1', 'r/2', {
+        limit: 50,
+        node: 'slot 1',
+        invocation: 'inv-1',
+        evidence: 'ev/1',
+      }),
+    );
+    assert.equal(
+      hit.url,
+      '/api/v1/projects/p%201/runs/r%2F2/trace?limit=50&node=slot+1&invocation=inv-1&evidence=ev%2F1',
+    );
+    assert.equal(hit.init?.method, 'GET');
+    assert.equal(hit.init?.body, undefined);
+
+    hit = await call(() => projects.trace('p1', 'r1'));
+    assert.equal(hit.url, '/api/v1/projects/p1/runs/r1/trace');
+    assert.equal(hit.init?.method, 'GET');
+
+    reply = {
+      status: 200,
+      body: {
+        projectId: 'p1',
+        runId: 'r1',
+        slotId: 'slot-1',
+        node: 'n1',
+        only: true,
+        reusable: [],
+        reset: [],
+        skipped: [],
+        upstream: [],
+        inputs: [],
+        input: {},
+        issues: [],
+        changes: {},
+        operations: { unresolved: [], repeated: [] },
+        executable: true,
+      },
+    };
+    hit = await call(() =>
+      projects.rerunPreview('p1', 'r1', { slotId: 'slot-1', only: true, inputs: { task: '检查' } }),
+    );
+    assert.equal(hit.url, '/api/v1/projects/p1/runs/r1/rerun-preview');
+    assert.equal(hit.init?.method, 'POST');
+    assert.deepEqual(JSON.parse(String(hit.init?.body)), {
+      slotId: 'slot-1',
+      only: true,
+      inputs: { task: '检查' },
+    });
+
+    reply = { status: 200, body: { id: 'r2', runId: 'r2', version: 1 } };
+    hit = await call(() =>
+      projects.rerunFrom('p1', 'r1', {
+        slotId: 'slot-1',
+        inputs: { task: '检查' },
+        expectedVersion: 3,
+      }),
+    );
+    assert.equal(hit.url, '/api/v1/projects/p1/runs/r1/rerun');
+    assert.equal(hit.init?.method, 'POST');
+    assert.deepEqual(JSON.parse(String(hit.init?.body)), {
+      slotId: 'slot-1',
+      inputs: { task: '检查' },
+      expectedVersion: 3,
+    });
+
+    reply = { status: 409, body: { code: 'VERSION_CONFLICT', currentVersion: 4, message: '版本冲突' } };
+    await assert.rejects(
+      () => projects.rerunFrom('p1', 'r1', { slotId: 'slot-1', expectedVersion: 3 }),
+      (error: Error & { code?: string; currentVersion?: number }) =>
+        error.code === 'VERSION_CONFLICT' && error.currentVersion === 4,
+    );
+  } finally {
+    globalThis.fetch = originalFetch;
+    if (originalStorage === undefined) delete (globalThis as { sessionStorage?: Storage }).sessionStorage;
+    else (globalThis as { sessionStorage?: Storage }).sessionStorage = originalStorage;
+  }
+});
