@@ -27,6 +27,21 @@ export const blank = (): Graph => ({
   ],
   edges: [{ kind: 'data', from: ['in', 'task'], to: ['out', 'task'] }],
 });
+export type EditorProject = {
+  validate: (graph: Graph) => Promise<void>;
+  save: (value: Workflow, expectedVersion: number) => Promise<Resource<Workflow>>;
+  copy: (value: Workflow) => Promise<Resource<Workflow>>;
+  reload: () => Promise<void>;
+  saved: (resource: Resource<Workflow>, kind: 'save' | 'copy') => void;
+};
+// Project workflow files only store name, graph and layout; builtIn belongs to the legacy library.
+function projectWorkflow(value: Workflow): Workflow {
+  return {
+    name: value.name,
+    graph: value.graph,
+    ...(value.layout != null ? { layout: value.layout } : {}),
+  };
+}
 function newNode(t: NodeType, c: Catalog): Node {
   const type = t.type;
   const config: Values =
@@ -54,11 +69,17 @@ export default function Editor({
   catalog,
   types,
   done,
+  project,
+  onDirty,
+  bindSave,
 }: {
   initial: Resource<Workflow>;
   catalog: Catalog;
   types: NodeCatalog;
-  done: () => void;
+  done?: () => void;
+  project?: EditorProject;
+  onDirty?: (dirty: boolean) => void;
+  bindSave?: (save: () => Promise<boolean>) => void;
 }) {
   const { draft, commit, path, navigate, selection, select, travel, canUndo, canRedo } = useEditorHistory(
     initial.value,
@@ -72,10 +93,23 @@ export default function Editor({
   const [edge, setEdge] = useState<number>();
   const [error, problem] = useState(''),
     [notice, info] = useState(''),
+    [conflict, setConflict] = useState(''),
     [query, filter] = useState(''),
     [panel, show] = useState<'add' | 'link' | 'edit'>('add');
   const [busy, pending] = useState(false);
   const dirty = JSON.stringify(draft) !== JSON.stringify(initial.value);
+  const saveRef = useRef<() => Promise<boolean>>(async () => false);
+  saveRef.current = () => save('save');
+  useEffect(() => {
+    onDirty?.(dirty);
+  }, [dirty, onDirty]);
+  useEffect(() => {
+    if (!bindSave) return;
+    bindSave(() => saveRef.current());
+    return () => {
+      bindSave(async () => false);
+    };
+  }, [bindSave]);
   useEffect(() => {
     const guard = (e: BeforeUnloadEvent) => {
       if (dirty) e.preventDefault();
@@ -213,25 +247,65 @@ export default function Editor({
       problem((err as Error).message);
     }
   }
-  async function save(action: 'check' | 'copy' | 'save') {
+  async function save(action: 'check' | 'copy' | 'save'): Promise<boolean> {
     pending(true);
     problem('');
     info('');
+    setConflict('');
     try {
       if (document.querySelector('.code-field + [role=alert]')) throw Error('请先修正配置格式。');
-      await request('workflows/validate', { graph: draft.graph });
+      if (project) await project.validate(draft.graph);
+      else await request('workflows/validate', { graph: draft.graph });
       if (action === 'check') {
         info('定义校验通过');
-        return;
+        return true;
+      }
+      if (project) {
+        if (action === 'save') {
+          const saved = await project.save(projectWorkflow(draft), initial.version);
+          project.saved(saved, 'save');
+          info('已保存版本 v' + saved.version);
+          return true;
+        }
+        const name = prompt('副本名称', draft.name + ' 副本');
+        if (!name) return false;
+        const saved = await project.copy(projectWorkflow({ ...draft, name }));
+        project.saved(saved, 'copy');
+        return true;
       }
       const copy = action === 'copy' || initial.value.builtIn || !initial.id;
       const name = action === 'copy' ? prompt('副本名称', draft.name + ' 副本') : draft.name;
-      if (!name) return;
+      if (!name) return false;
       await request('workflows', {
         value: { ...draft, name, builtIn: false },
         ...(copy ? {} : { id: initial.id, expectedVersion: initial.version }),
       });
-      done();
+      done?.();
+      return true;
+    } catch (e) {
+      const failure = e as Error & { code?: string; currentVersion?: number };
+      if (project && failure.code === 'VERSION_CONFLICT') {
+        setConflict(
+          '版本已发生变化，另一处保存了更新的内容。' +
+            (failure.currentVersion != null ? `最新版本为 v${failure.currentVersion}。` : '') +
+            '请重新载入或另存为副本。',
+        );
+        return false;
+      }
+      problem(failure.message);
+      return false;
+    } finally {
+      pending(false);
+    }
+  }
+  async function reload() {
+    if (!project) return;
+    if (!confirm('重新载入会放弃本地未保存的更改，继续？')) return;
+    pending(true);
+    problem('');
+    info('');
+    try {
+      await project.reload();
     } catch (e) {
       problem((e as Error).message);
     } finally {
@@ -248,13 +322,15 @@ export default function Editor({
   return (
     <>
       <div className="toolbar">
-        <button
-          onClick={() => {
-            if (!dirty || confirm('放弃未保存的更改并离开？')) done();
-          }}
-        >
-          返回
-        </button>
+        {done && (
+          <button
+            onClick={() => {
+              if (!dirty || confirm('放弃未保存的更改并离开？')) done();
+            }}
+          >
+            返回
+          </button>
+        )}
         <input
           aria-label="工作流名称"
           value={draft.name}
@@ -279,14 +355,14 @@ export default function Editor({
         <button onClick={() => addMenu()}>添加节点</button>
         <button onClick={() => show('link')}>连线</button>
         <button onClick={exportJson}>导出 JSON</button>
-        <button onClick={() => save('check')}>校验</button>
-        {initial.id && !initial.value.builtIn && (
-          <button disabled={busy} onClick={() => save('copy')}>
+        <button onClick={() => void save('check')}>校验</button>
+        {(project || (initial.id && !initial.value.builtIn)) && (
+          <button disabled={busy} onClick={() => void save('copy')}>
             另存副本
           </button>
         )}
-        <button className="primary" disabled={busy} onClick={() => save('save')}>
-          {initial.value.builtIn ? '保存副本' : '保存版本'}
+        <button className="primary" disabled={busy} onClick={() => void save('save')}>
+          {!project && initial.value.builtIn ? '保存副本' : '保存版本'}
         </button>
       </div>
       {!!path.length && (
@@ -313,6 +389,22 @@ export default function Editor({
         <p className="notice" role="alert">
           {error} {/^root[ /]/.test(error) && <button onClick={locate}>定位问题</button>}
         </p>
+      )}
+      {conflict && (
+        <div className="notice editor-conflict" role="alert">
+          <span>{conflict}</span>
+          <span className="row">
+            <button disabled={busy} onClick={() => void reload()}>
+              重新载入
+            </button>
+            <button disabled={busy} onClick={() => void save('copy')}>
+              另存为副本
+            </button>
+            <button disabled={busy} onClick={() => setConflict('')}>
+              关闭
+            </button>
+          </span>
+        </div>
       )}
       {notice && <p className="notice">{notice}</p>}
       <Canvas

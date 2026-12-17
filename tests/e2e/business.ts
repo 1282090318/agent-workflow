@@ -136,7 +136,7 @@ const button = (name: string) => p.getByRole('button', { name, exact: true });
 const tab = (name: string) => p.getByRole('tab', { name, exact: true });
 try {
   await p.clock.setFixedTime(new Date('2026-12-16T10:00:00Z'));
-  await p.goto(url);
+  await p.goto(url + '/#legacy');
   assert.equal(await p.locator('.sidebar').evaluate((e) => e.getBoundingClientRect().width), 280);
   await button('折叠侧栏').click();
   await p.getByLabel('外观主题').selectOption('dark');
@@ -411,6 +411,7 @@ try {
   assert.equal(git('status', '--porcelain'), '');
   const application = await browser.newPage({ locale: 'zh-CN' });
   application.setDefaultTimeout(10000);
+  await application.goto(url + '/#legacy');
   await application.goto(url + '/#run/' + executionId);
   const apply = application.getByRole('button', { name: '应用到当前分支' });
   application.once('dialog', (d) => d.dismiss());

@@ -23,7 +23,10 @@ import '../layout/responsive.css';
 import '../theme/views.css';
 import './home.css';
 
-const current = () => location.hash.slice(1) || 'home';
+const current = () => {
+  const hash = location.hash.slice(1);
+  return (hash.startsWith('legacy') ? hash.slice(6).replace(/^\/+/, '') : hash) || 'home';
+};
 export function App() {
   const [catalog, update] = useState<Catalog>(),
     [types, define] = useState<NodeCatalog>(),

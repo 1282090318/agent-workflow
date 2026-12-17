@@ -13,6 +13,11 @@ export type DirectoryListing = {
   parentPath: string | null;
   directories: { name: string; path: string }[];
 };
+export type RequestError = Error & {
+  code?: string;
+  currentVersion?: number;
+  details?: Record<string, unknown>;
+};
 export const prefix = '/api/v1/';
 let session: Promise<string> | undefined;
 const getSession = () =>
@@ -72,12 +77,18 @@ export async function request<T>(
       session = undefined;
       continue;
     }
-    if (!response.ok)
-      throw Error(
-        response.status === 409
-          ? '版本发生变化，请重新载入或另存副本。' + result.message
-          : (result.message ?? result.code),
-      );
+    if (!response.ok) {
+      const conflict = response.status === 409 && result.code !== 'PROJECT_COPY_DETECTED';
+      const message = conflict
+        ? '版本发生变化，请重新载入或另存副本。' + (result.message ?? '')
+        : (result.message ?? result.code ?? '请求失败');
+      // Keep machine-readable fields so callers can branch on copy or version conflicts.
+      throw Object.assign(new Error(message), {
+        code: result.code,
+        currentVersion: result.currentVersion,
+        details: result,
+      }) satisfies RequestError;
+    }
     return result;
   }
 }

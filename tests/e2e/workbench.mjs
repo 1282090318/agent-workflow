@@ -43,7 +43,7 @@ try {
   const errors = [];
   p.on('pageerror', (e) => errors.push(e.message));
   p.setDefaultTimeout(7000);
-  await p.goto(url);
+  await p.goto(url + '/#legacy');
   await p.getByText('今天想完成什么？').waitFor();
   const button = (name) => p.getByRole('button', { name, exact: true });
   await button('工作流库').click();
