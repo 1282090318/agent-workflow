@@ -173,23 +173,221 @@ export function types(ext: Extensions): NodeType[] {
     loop: '循环',
     question: '提问',
     confirm: '人工确认',
+    note: '注释',
   };
   const implemented: Kind[] = ['start', 'end', 'condition', 'agent', 'subgraph'];
   const base: NodeType[] = [
-    { type: 'input', name: 'input', title: '用户输入', version: 1, inputs: {}, outputs: { value: 'String' } },
-    { type: 'file', name: 'file', title: '文件', version: 1, inputs: {}, outputs: { value: 'File' } },
-    { type: 'directory', name: 'directory', title: '目录', version: 1, inputs: {}, outputs: { value: 'Directory' } },
-    { type: 'text', name: 'text', title: '文本', version: 1, inputs: {}, outputs: { text: 'String' } },
-    { type: 'template', name: 'template', title: '文本模板', version: 1, inputs: {}, outputs: { text: 'String' } },
-    { type: 'result', name: 'result', title: '结果展示', version: 1, inputs: { text: 'String?', data: 'JSON?' }, outputs: {} },
-    { type: 'concat', name: 'concat', title: '文本拼接', version: 1, inputs: { a: 'String', b: 'String' }, outputs: { text: 'String' } },
-    { type: 'extract', name: 'extract', title: 'JSON 提取', version: 1, inputs: { value: 'JSON' }, outputs: { value: 'JSON', text: 'String' } },
-    { type: 'branch', name: 'branch', title: '分支', version: 1, inputs: { value: 'JSON' }, outputs: { value: 'JSON', result: 'String' } },
-    { type: 'merge', name: 'merge', title: '合并', version: 1, inputs: { a: 'String?', b: 'String?' }, outputs: { a: 'String?', b: 'String?' } },
-    { type: 'wait', name: 'wait', title: '等待', version: 1, inputs: { a: 'String?', b: 'String?' }, outputs: { a: 'String?', b: 'String?' } },
-    { type: 'loop', name: 'loop', title: '循环', version: 1, inputs: { a: 'String?', b: 'String?' }, outputs: { a: 'String?', b: 'String?' } },
-    { type: 'question', name: 'question', title: '提问', version: 1, inputs: {}, outputs: { answer: 'String' } },
-    { type: 'confirm', name: 'confirm', title: '人工确认', version: 1, inputs: {}, outputs: { confirmed: 'Boolean', answer: 'String' } },
+    {
+      type: 'input',
+      name: 'input',
+      title: '用户输入',
+      version: 1,
+      inputs: {},
+      outputs: { value: 'String' },
+      defaults: {
+        name: '输入',
+        description: '',
+        defaultValue: '',
+        required: true,
+        order: 0,
+        inputType: 'String',
+      },
+      portInfo: { outputs: { value: { description: '本次运行填写的值' } } },
+    },
+    {
+      type: 'file',
+      name: 'file',
+      title: '文件',
+      version: 1,
+      inputs: {},
+      outputs: { value: 'File' },
+      defaults: { name: '文件', description: '', required: true, order: 0 },
+      portInfo: { outputs: { value: { description: '经授权核对的真实文件路径' } } },
+    },
+    {
+      type: 'directory',
+      name: 'directory',
+      title: '目录',
+      version: 1,
+      inputs: {},
+      outputs: { value: 'Directory' },
+      defaults: { name: '目录', description: '', required: true, order: 0 },
+      portInfo: { outputs: { value: { description: '经授权核对的真实目录路径' } } },
+    },
+    {
+      type: 'text',
+      name: 'text',
+      title: '文本',
+      version: 1,
+      inputs: {},
+      outputs: { text: 'String' },
+      defaults: { value: '' },
+      portInfo: { outputs: { text: { description: '固定文本值' } } },
+    },
+    {
+      type: 'template',
+      name: 'template',
+      title: '文本模板',
+      version: 1,
+      inputs: {},
+      outputs: { text: 'String' },
+      defaults: { template: '{{value}}' },
+      portInfo: { outputs: { text: { description: '替换占位符后的文本' } } },
+    },
+    {
+      type: 'result',
+      name: 'result',
+      title: '结果展示',
+      version: 1,
+      inputs: { text: 'String?', data: 'JSON?' },
+      outputs: {},
+      defaults: { inputs: { text: 'String?', data: 'JSON?' } },
+      portInfo: {
+        inputs: {
+          text: { description: '要显示的文本' },
+          data: { description: '要显示的 JSON 值' },
+        },
+      },
+    },
+    {
+      type: 'concat',
+      name: 'concat',
+      title: '文本拼接',
+      version: 1,
+      inputs: { a: 'String', b: 'String' },
+      outputs: { text: 'String' },
+      defaults: { inputs: { a: 'String', b: 'String' }, separator: '' },
+      portInfo: {
+        inputs: { a: { description: '第一段文本' }, b: { description: '第二段文本' } },
+        outputs: { text: { description: '按分隔符拼接后的文本' } },
+      },
+    },
+    {
+      type: 'extract',
+      name: 'extract',
+      title: 'JSON 提取',
+      version: 1,
+      inputs: { value: 'JSON' },
+      outputs: { value: 'JSON', text: 'String' },
+      defaults: { path: '' },
+      portInfo: {
+        inputs: { value: { description: '待提取的 JSON 值' } },
+        outputs: {
+          value: { description: '路径命中的 JSON 值' },
+          text: { description: '命中值的文本形式' },
+        },
+      },
+    },
+    {
+      type: 'branch',
+      name: 'branch',
+      title: '分支',
+      version: 1,
+      inputs: { value: 'String' },
+      outputs: { value: 'String', result: 'String' },
+      defaults: {
+        inputs: { value: 'String' },
+        cases: [{ name: 'yes', predicate: { op: 'eq', input: 'value', value: 'yes' } }],
+        fallback: 'no',
+      },
+      portInfo: {
+        inputs: { value: { description: '参与判断的值' } },
+        outputs: {
+          value: { description: '原样传递的判断值' },
+          result: { description: '命中的分支名称，供连线选择出口' },
+        },
+      },
+    },
+    {
+      type: 'merge',
+      name: 'merge',
+      title: '合并',
+      version: 1,
+      inputs: { a: 'String?', b: 'String?' },
+      outputs: { a: 'String?', b: 'String?' },
+      defaults: { inputs: { a: 'String?', b: 'String?' } },
+      portInfo: {
+        inputs: {
+          a: { description: '第一个分支的结果' },
+          b: { description: '第二个分支的结果' },
+        },
+      },
+    },
+    {
+      type: 'wait',
+      name: 'wait',
+      title: '等待',
+      version: 1,
+      inputs: { a: 'String?', b: 'String?' },
+      outputs: { a: 'String?', b: 'String?' },
+      defaults: { inputs: { a: 'String?', b: 'String?' } },
+      portInfo: {
+        inputs: {
+          a: { description: '第一个前置结果' },
+          b: { description: '第二个前置结果' },
+        },
+      },
+    },
+    {
+      type: 'loop',
+      name: 'loop',
+      title: '循环',
+      version: 1,
+      inputs: { a: 'String?', b: 'String?' },
+      outputs: { a: 'String?', b: 'String?' },
+      defaults: { inputs: { a: 'String?', b: 'String?' } },
+      portInfo: {
+        inputs: {
+          a: { description: '循环入口传递的值' },
+          b: { description: '循环入口传递的第二个值' },
+        },
+      },
+    },
+    {
+      type: 'question',
+      name: 'question',
+      title: '提问',
+      version: 1,
+      inputs: {},
+      outputs: { answer: 'String' },
+      defaults: {
+        question: '请输入回答',
+        type: 'text',
+        required: true,
+        title: '需要你的回答',
+      },
+      portInfo: { outputs: { answer: { description: '用户提交的回答文本' } } },
+    },
+    {
+      type: 'note',
+      name: 'note',
+      title: '注释',
+      version: 1,
+      inputs: {},
+      outputs: {},
+      defaults: { text: '' },
+      portInfo: {},
+    },
+    {
+      type: 'confirm',
+      name: 'confirm',
+      title: '人工确认',
+      version: 1,
+      inputs: {},
+      outputs: { confirmed: 'Boolean', answer: 'String' },
+      defaults: {
+        question: '是否继续？',
+        confirmLabel: '确认',
+        cancelLabel: '取消',
+        title: '请确认',
+      },
+      portInfo: {
+        outputs: {
+          confirmed: { description: '用户是否选择确认' },
+          answer: { description: '用户选择的按钮文字' },
+        },
+      },
+    },
   ];
   const result: NodeType[] = kinds
     .filter((type) => implemented.includes(type))
@@ -201,9 +399,7 @@ export function types(ext: Extensions): NodeType[] {
       inputs: type === 'agent' ? ({ task: 'String' } as Ports) : {},
       outputs: type === 'agent' ? ({ text: 'String', data: 'JSON' } as Ports) : {},
     }));
-  // The base-node handlers and engine support exist, but the editor still has to grow the
-  // node-specific forms, constant/edge switching and run form UI before exposing them here.
-  void base;
+  result.push(...base);
   for (const d of toolRegistry.definitions())
     if (d.name !== 'shell_stop')
       result.push({

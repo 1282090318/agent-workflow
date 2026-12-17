@@ -22,7 +22,8 @@ export type Kind =
   | 'wait'
   | 'loop'
   | 'question'
-  | 'confirm';
+  | 'confirm'
+  | 'note';
 export type Node = { id: string; type: Kind; config: Values; label?: string };
 export type Edge =
   | { kind: 'data'; from: [string, string]; to: [string, string]; when?: boolean; case?: string }
@@ -74,6 +75,7 @@ export const kinds: Kind[] = [
   'loop',
   'question',
   'confirm',
+  'note',
 ];
 export const publicInputs: Kind[] = ['input', 'file', 'directory'];
 export const builtinTypes = [
@@ -382,7 +384,7 @@ export function validate(
   }
   if (mode === 'run')
     for (const [id, s] of shapes)
-      for (const [k, type] of Object.entries(s.inputs))
+      for (const [k, type] of Object.entries(nodes.get(id)!.config.disabled === true ? {} : s.inputs))
         if (
           !type.endsWith('?') &&
           !connected.has(JSON.stringify([id, k])) &&

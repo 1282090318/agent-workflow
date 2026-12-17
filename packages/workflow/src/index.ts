@@ -358,6 +358,12 @@ export function createWorkflow(opts: Options) {
             s.status = 'pending';
           }
           if (s.status !== 'pending' || active.has(s.id)) continue;
+          if (n.config.disabled === true) {
+            s.status = 'skipped';
+            changed = true;
+            checkpoint(run, 'node.skipped', s);
+            continue;
+          }
           if (
             active.size >= concurrency ||
             (f.limit && slots(f).filter((x) => active.has(x.id)).length >= f.limit)

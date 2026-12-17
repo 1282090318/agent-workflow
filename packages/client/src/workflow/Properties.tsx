@@ -1,6 +1,7 @@
-import type { Catalog, Node, Values } from '@weave/core/public';
+import type { Catalog, Edge, Node, Values } from '@weave/core/public';
 import type { NodeCatalog } from '../api/index';
 import { JsonField } from '../primitives/JsonField';
+import { from, ports, to } from './graph';
 
 export function Properties({
   node: n,
@@ -8,16 +9,34 @@ export function Properties({
   types,
   change,
   enter,
+  connected = {},
+  edges = [],
 }: {
   node: Node;
   catalog: Catalog;
   types: NodeCatalog;
   change: (node: Node) => void;
   enter: () => void;
+  connected?: Record<string, boolean>;
+  edges?: Edge[];
 }) {
   const c = n.config;
   const patch = (v: Values) => change({ ...n, config: { ...c, ...v } });
   const meta = types.nodes.find((t) => t.name === c.name && t.type === n.type);
+  const typeInfo = types.nodes.find((t) => t.type === n.type)?.portInfo;
+  const shape = ports(n, types);
+  const constants = (c.constants && typeof c.constants === 'object' && !Array.isArray(c.constants)
+    ? c.constants
+    : {}) as Values;
+  const base = (type: string) => type.replace(/\?$/, '');
+  const setConstant = (key: string, value: unknown) => {
+    const next = { ...constants };
+    if (value === undefined) delete next[key];
+    else next[key] = value;
+    patch({ constants: Object.keys(next).length ? next : undefined });
+  };
+  const defaultValue = <T,>(key: string): T | undefined =>
+    Object.hasOwn(c, key) ? (c[key] as T) : undefined;
   return (
     <>
       <label>
@@ -221,10 +240,328 @@ export function Properties({
           <JsonField label="比较条件" value={c.predicate} change={(v) => patch({ predicate: v })} />
         </>
       )}
+      {(n.type === 'input' || n.type === 'file' || n.type === 'directory') && (
+        <>
+          <label>
+            输入名称
+            <input
+              value={String(c.name ?? '')}
+              onChange={(e) => patch({ name: e.target.value })}
+            />
+          </label>
+          <label>
+            说明
+            <input
+              value={String(c.description ?? '')}
+              onChange={(e) => patch({ description: e.target.value })}
+            />
+          </label>
+          {n.type === 'input' && (
+            <label>
+              输入类型
+              <select
+                value={String(c.inputType ?? 'String')}
+                onChange={(e) => patch({ inputType: e.target.value })}
+              >
+                <option value="String">文本</option>
+                <option value="Number">数字</option>
+                <option value="Boolean">布尔</option>
+                <option value="JSON">JSON</option>
+              </select>
+            </label>
+          )}
+          <label>
+            默认值
+            {base(String(c.inputType ?? (n.type === 'file' ? 'File' : n.type === 'directory' ? 'Directory' : 'String'))) === 'Boolean' ? (
+              <input
+                type="checkbox"
+                checked={c.defaultValue === true}
+                onChange={(e) => patch({ defaultValue: e.target.checked })}
+              />
+            ) : ['Number'].includes(base(String(c.inputType ?? ''))) ? (
+              <input
+                type="number"
+                value={c.defaultValue === undefined ? '' : String(c.defaultValue)}
+                onChange={(e) =>
+                  patch({ defaultValue: e.target.value === '' ? undefined : Number(e.target.value) })
+                }
+              />
+            ) : ['JSON'].includes(base(String(c.inputType ?? ''))) ? (
+              <JsonField
+                label=""
+                value={c.defaultValue ?? null}
+                change={(value) => patch({ defaultValue: value })}
+              />
+            ) : (
+              <input
+                value={String(c.defaultValue ?? '')}
+                onChange={(e) => patch({ defaultValue: e.target.value })}
+              />
+            )}
+          </label>
+          <label className="choice">
+            <input
+              type="checkbox"
+              checked={c.required !== false}
+              onChange={(e) => patch({ required: e.target.checked })}
+            />
+            运行表单必填
+          </label>
+          <label>
+            排序
+            <input
+              type="number"
+              value={c.order === undefined ? '' : String(c.order)}
+              onChange={(e) => patch({ order: e.target.value === '' ? undefined : Number(e.target.value) })}
+            />
+          </label>
+          <small>顶层输入节点会汇总进一次运行的入口表单；同名字段用节点标识区分。</small>
+        </>
+      )}
+      {n.type === 'text' && (
+        <label>
+          文本内容
+          <textarea value={String(c.value ?? '')} onChange={(e) => patch({ value: e.target.value })} />
+        </label>
+      )}
+      {n.type === 'template' && (
+        <>
+          <label>
+            模板文本
+            <textarea
+              value={String(c.template ?? '')}
+              onChange={(e) => patch({ template: e.target.value })}
+            />
+          </label>
+          <small>
+            占位符 {'{{name}}'} 自动成为输入端口；{'{{name?}}'} 表示可选。当前输入：
+            {Object.keys(shape.inputs).length
+              ? Object.entries(shape.inputs)
+                  .map(([k, t]) => k + ' · ' + t)
+                  .join('，')
+              : '无'}
+          </small>
+        </>
+      )}
+      {n.type === 'result' && (
+        <small>运行时显示连入的文本或 JSON 值；未连线的可选输入被忽略。</small>
+      )}
+      {n.type === 'concat' && (
+        <label>
+          分隔符
+          <input
+            value={String(c.separator ?? '')}
+            onChange={(e) => patch({ separator: e.target.value })}
+          />
+        </label>
+      )}
+      {n.type === 'extract' && (
+        <label>
+          JSON 路径
+          <input
+            value={String(c.path ?? '')}
+            placeholder="例如 data.items[0].name"
+            onChange={(e) => patch({ path: e.target.value })}
+          />
+        </label>
+      )}
+      {n.type === 'branch' && (
+        <>
+          <JsonField
+            label="分支条件（名称与 predicate 数组）"
+            value={c.cases ?? []}
+            change={(value) => patch({ cases: value })}
+          />
+          <label>
+            未匹配出口
+            <input
+              value={String(c.fallback ?? 'none')}
+              onChange={(e) => patch({ fallback: e.target.value })}
+            />
+          </label>
+          <small>从分支输出连线时，在连线表单选择对应分支出口；未设置出口时连线始终激活。</small>
+        </>
+      )}
+      {(n.type === 'merge' || n.type === 'wait' || n.type === 'loop') && (
+        <small>
+          {n.type === 'merge'
+            ? '等待所有未被跳过、已连接的入线，再向下游传递收到的值。'
+            : n.type === 'wait'
+              ? '等待已连接的上游全部完成或跳过后继续。'
+              : '循环体标记；反馈连线从条件节点返回循环入口。'}
+        </small>
+      )}
+      {n.type === 'question' && (
+        <>
+          <label>
+            问题
+            <textarea
+              value={String(c.question ?? '')}
+              onChange={(e) => patch({ question: e.target.value })}
+            />
+          </label>
+          <label>
+            回答类型
+            <select
+              value={String(c.type ?? 'text')}
+              onChange={(e) => patch({ type: e.target.value })}
+            >
+              <option value="text">文本</option>
+              <option value="single_select">单选</option>
+              <option value="multi_select">多选</option>
+            </select>
+          </label>
+          {String(c.type ?? 'text') !== 'text' && (
+            <JsonField
+              label="选项（[{label, recommended?}]）"
+              value={c.options ?? []}
+              change={(value) => patch({ options: value })}
+            />
+          )}
+          <label>
+            标题
+            <input value={String(c.title ?? '')} onChange={(e) => patch({ title: e.target.value })} />
+          </label>
+          <label className="choice">
+            <input
+              type="checkbox"
+              checked={c.required !== false}
+              onChange={(e) => patch({ required: e.target.checked })}
+            />
+            必答
+          </label>
+          {String(c.type ?? 'text') !== 'text' && (
+            <label className="choice">
+              <input
+                type="checkbox"
+                checked={c.allowCustom === true}
+                onChange={(e) => patch({ allowCustom: e.target.checked })}
+              />
+              允许自定义回答
+            </label>
+          )}
+        </>
+      )}
+      {n.type === 'note' && (
+        <label>
+          注释内容
+          <textarea
+            value={String(c.text ?? '')}
+            placeholder="仅用于画布说明，不参与执行。"
+            onChange={(e) => patch({ text: e.target.value })}
+          />
+        </label>
+      )}
+      {n.type === 'confirm' && (
+        <>
+          <label>
+            确认问题
+            <textarea
+              value={String(c.question ?? '')}
+              onChange={(e) => patch({ question: e.target.value })}
+            />
+          </label>
+          <label>
+            确认按钮
+            <input
+              value={String(c.confirmLabel ?? '确认')}
+              onChange={(e) => patch({ confirmLabel: e.target.value })}
+            />
+          </label>
+          <label>
+            取消按钮
+            <input
+              value={String(c.cancelLabel ?? '取消')}
+              onChange={(e) => patch({ cancelLabel: e.target.value })}
+            />
+          </label>
+          <label>
+            标题
+            <input value={String(c.title ?? '')} onChange={(e) => patch({ title: e.target.value })} />
+          </label>
+        </>
+      )}
+      {!['start', 'end', 'agent', 'tool', 'module', 'condition', 'subgraph'].includes(n.type) &&
+        Object.keys(shape.inputs).length > 0 && (
+          <fieldset>
+            <legend>输入常量</legend>
+            <small>连线优先于常量；未连接的必填输入可以在这里提供固定值。</small>
+            {Object.entries(shape.inputs).map(([key, type]) => {
+              const isConnected = connected[key] === true;
+              if (isConnected)
+                return (
+                  <small key={key}>
+                    {key} · {type}：由连线提供
+                  </small>
+                );
+              const value = constants[key];
+              const baseType = base(type);
+              return (
+                <div className="constant-row" key={key}>
+                  <label>
+                    {key} · {type}
+                    {['String', 'File', 'Directory'].includes(baseType) ? (
+                      <input
+                        value={value === undefined ? '' : String(value)}
+                        onChange={(e) =>
+                          setConstant(key, e.target.value === '' ? undefined : e.target.value)
+                        }
+                      />
+                    ) : baseType === 'Number' ? (
+                      <input
+                        type="number"
+                        value={value === undefined ? '' : String(value)}
+                        onChange={(e) =>
+                          setConstant(key, e.target.value === '' ? undefined : Number(e.target.value))
+                        }
+                      />
+                    ) : baseType === 'Boolean' ? (
+                      <input
+                        type="checkbox"
+                        checked={value === true}
+                        onChange={(e) => setConstant(key, e.target.checked)}
+                      />
+                    ) : (
+                      <JsonField
+                        label=""
+                        value={value === undefined ? null : value}
+                        change={(next) => setConstant(key, next)}
+                      />
+                    )}
+                  </label>
+                  {Object.hasOwn(constants, key) && (
+                    <button type="button" onClick={() => setConstant(key, undefined)}>
+                      清除常量
+                    </button>
+                  )}
+                </div>
+              );
+            })}
+          </fieldset>
+        )}
       {n.type === 'subgraph' ? (
         <button onClick={enter}>进入子图</button>
       ) : (
-        <details className="advanced">
+        <>
+          {!['start', 'end', 'module', 'subgraph'].includes(n.type) && (
+            <small className="port-summary">
+              输入：
+              {Object.entries(shape.inputs)
+                .map(([k, t]) => {
+                  const description = typeInfo?.inputs?.[k]?.description;
+                  return k + ' · ' + t + (description ? '（' + description + '）' : '');
+                })
+                .join('，') || '无'}
+              ；输出：
+              {Object.entries(shape.outputs)
+                .map(([k, t]) => {
+                  const description = typeInfo?.outputs?.[k]?.description;
+                  return k + ' · ' + t + (description ? '（' + description + '）' : '');
+                })
+                .join('，') || '无'}
+            </small>
+          )}
+          <details className="advanced">
           <summary>高级设置</summary>
           <JsonField
             label="节点配置 JSON"
@@ -241,10 +578,30 @@ export function Properties({
                 )
                   throw Error();
               if (v.tools !== undefined && !Array.isArray(v.tools)) throw Error();
+              const nextShape = ports({ ...n, config: v }, types);
+              const affected = edges.filter((edge) => {
+                if (from(edge) === n.id) {
+                  const port = edge.kind === 'data' ? edge.from[1] : undefined;
+                  return port !== undefined && !Object.hasOwn(nextShape.outputs, port);
+                }
+                if (to(edge) === n.id) {
+                  const port = edge.kind === 'data' ? edge.to[1] : undefined;
+                  return port !== undefined && !Object.hasOwn(nextShape.inputs, port);
+                }
+                return false;
+              });
+              if (affected.length)
+                throw Error(
+                  '修改端口会影响以下连线，请先移除后再改：' +
+                    affected
+                      .map((edge) => from(edge) + ' → ' + to(edge))
+                      .join('、'),
+                );
               change({ ...n, config: v });
             }}
           />
-        </details>
+          </details>
+        </>
       )}
     </>
   );

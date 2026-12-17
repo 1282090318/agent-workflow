@@ -1,6 +1,6 @@
 import type { AgentDefinition } from '@weave/agent-node';
 import type { Graph, Values } from '@weave/workflow';
-import type { Workflow, Summary, Resource } from './public';
+import type { Workflow, Summary, Resource, ModelResource } from './public';
 
 export const PROJECT_FORMAT = 'weave.project/1';
 export const RESOURCE_FORMAT = 'weave.resource/1';
@@ -102,4 +102,71 @@ export type ProjectRunStart = {
   version?: number;
   inputs: Values;
   title?: string;
+};
+
+export type LibraryReference = {
+  workflowId: string;
+  workflowName: string;
+  nodeId: string;
+  label?: string;
+  version?: number;
+};
+
+export type LibraryAgent = {
+  id: string;
+  name: string;
+  scope: 'builtin' | 'global' | 'project';
+  version: number;
+  versions: number[];
+  builtIn?: boolean;
+  modelId?: string;
+  references: LibraryReference[];
+};
+
+export type LibraryModule = {
+  id: string;
+  name: string;
+  scope: 'builtin' | 'project';
+  version: number;
+  references: LibraryReference[];
+};
+
+export type LibraryAgentImport = {
+  id: string;
+  scope: 'builtin' | 'global';
+  version?: number;
+  targetId?: string;
+  name?: string;
+};
+
+export type LibraryAgentPublish = {
+  agentId: string;
+  version?: number;
+  globalId?: string;
+  name?: string;
+  expectedVersion?: number;
+};
+
+export type LibraryAgentRemove = {
+  expectedVersion?: number;
+  replacementId?: string;
+};
+
+export type LibraryAgentRemoveResult = {
+  id: string;
+  deleted: true;
+  workflows: { id: string; version: number }[];
+};
+
+export type ProviderTest = {
+  modelId?: string;
+  model?: ModelResource;
+};
+
+export type ProviderTestResult = {
+  ok: boolean;
+  code?: string;
+  message: string;
+  requestSent: boolean;
+  durationMs?: number;
 };

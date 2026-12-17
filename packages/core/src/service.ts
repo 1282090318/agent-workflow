@@ -17,7 +17,8 @@ import {
 import { invalidate, submit, choose, consume, type Answer } from '@weave/tool';
 import { WriteCoordinator } from '@weave/tool-file';
 import { redactor } from '@weave/log';
-import { Library, item } from './catalog';
+import { createClient, message, validateModel, type Model } from '@weave/llm-api';
+import { Library, item, resolveModel } from './catalog';
 import { Runtime, Limiter, allSlots, evidence, type Config, type Job } from './runtime';
 import { handlers, checkGraphMode, type Extensions } from './handlers';
 import { canReconcile, summary, trace, snapshot } from './projection';
@@ -26,9 +27,13 @@ import { Repositories } from './repositories';
 import { install, business } from './templates';
 import { LocalState } from './local-state';
 import { Projects } from './projects';
+import { applyAttachments } from './attachments';
 import type {
   Catalog,
+  ModelResource,
   ProjectRunStart,
+  ProviderTest,
+  ProviderTestResult,
   Summary,
   Handoff,
   Workspace,
@@ -61,6 +66,53 @@ type Start = {
   title?: string;
 };
 const format = 'weave/1;engine/1;agent/1;tool/1;presenters/lines-v1,search-v1,shell-v1';
+const providerMessages: Record<string, string> = {
+  MISSING_CREDENTIAL: '缺少凭据',
+  AUTH_FAILED: '认证失败',
+  MODEL_OR_ADDRESS_NOT_FOUND: '模型或地址不存在',
+  ADDRESS_UNREACHABLE: '无法连接供应商地址',
+  CAPABILITY_MISMATCH: '模型能力不匹配',
+  PROVIDER_ERROR: '供应商返回错误',
+};
+function providerError(code: string, status = 400) {
+  return Object.assign(Error(code), { status });
+}
+function classifyProviderCode(code: string | undefined): string {
+  if (code === 'HTTP_401' || code === 'HTTP_403') return 'AUTH_FAILED';
+  if (code === 'HTTP_404') return 'MODEL_OR_ADDRESS_NOT_FOUND';
+  if (
+    code === 'REQUEST_FAILED' ||
+    code === 'TIMEOUT' ||
+    code === 'DISCONNECTED' ||
+    (typeof code === 'string' &&
+      (/^(E[A-Z0-9_]+|UND_ERR_[A-Z_]+)$/.test(code) ||
+        /CONNECT|UNREACHABLE|NETWORK|DNS|SOCKET/i.test(code)))
+  )
+    return 'ADDRESS_UNREACHABLE';
+  if (code === 'CONTEXT_LENGTH_EXCEEDED' || code === 'TOOLS_NOT_SUPPORTED') return 'CAPABILITY_MISMATCH';
+  return 'PROVIDER_ERROR';
+}
+function classifyProviderFailure(error: unknown): string {
+  if (!error || typeof error !== 'object') return 'PROVIDER_ERROR';
+  const failure = error as { status?: unknown; code?: unknown; name?: unknown; message?: unknown };
+  if (typeof failure.status === 'number') return classifyProviderCode('HTTP_' + failure.status);
+  if (typeof failure.code === 'string') {
+    const mapped = classifyProviderCode(failure.code);
+    if (mapped !== 'PROVIDER_ERROR') return mapped;
+  }
+  const text = typeof failure.message === 'string' ? failure.message : '';
+  const http = /^HTTP_(\d{3})/.exec(text);
+  if (http) return classifyProviderCode('HTTP_' + http[1]);
+  const token =
+    /\b(REQUEST_FAILED|TIMEOUT|DISCONNECTED|CONTEXT_LENGTH_EXCEEDED|TOOLS_NOT_SUPPORTED|HTTP_\d{3})\b/.exec(
+      text,
+    )?.[1];
+  if (token) return classifyProviderCode(token);
+  if (failure.name === 'TimeoutError' || /timeout|timed out/i.test(text)) return 'ADDRESS_UNREACHABLE';
+  if (/fetch failed|disconnect|ECONN|ENOTFOUND|EAI_AGAIN|network|socket/i.test(text))
+    return 'ADDRESS_UNREACHABLE';
+  return 'PROVIDER_ERROR';
+}
 export class Service {
   readonly db: Database;
   readonly repositories: Repositories;
@@ -356,17 +408,20 @@ export class Service {
     return { ...summary(job), runId: job.run.id };
   }
   startProject(projectId: string, input: ProjectRunStart) {
-    this.projects.ensureWorkspace(projectId);
+    const workspace = this.projects.ensureWorkspace(projectId).value;
     const { catalog, protectedRoles } = this.projectCatalog(projectId);
     const workflow = item(catalog, 'workflows', input.workflowId);
     if (input.version != null && input.version !== workflow.version)
       throw new Conflict('VERSION_CONFLICT', workflow.version);
     const manifest = this.projects.manifest(projectId);
-    const prepared = prepareRun(
-      workflow.value.graph,
-      handlers(catalog, this.ext),
-      this.permissiveRecords(),
-      input.inputs ?? {},
+    const prepared = applyAttachments(
+      prepareRun(
+        workflow.value.graph,
+        handlers(catalog, this.ext),
+        this.permissiveRecords(),
+        input.inputs ?? {},
+      ),
+      workspace,
     );
     const handoffRow = manifest.handoffs.find((handoff) => handoff.from === input.workflowId);
     let handoff: Handoff | undefined;
@@ -434,6 +489,72 @@ export class Service {
     this.library.pinRoles(catalog, graph, this.projects.roleIds(projectId));
     checkGraphMode(catalog, graph, this.ext, undefined, mode);
     return { valid: true };
+  }
+  async testProvider(id: string, input: ProviderTest = {}): Promise<ProviderTestResult> {
+    const started = Date.now();
+    const provider = this.library.current('providers', id).value;
+    let model: ModelResource;
+    if (input?.modelId !== undefined) {
+      const modelId = input.modelId;
+      if (typeof modelId !== 'string' || !modelId.trim()) throw providerError('MODEL_NOT_FOUND');
+      const row = this.db.resource<ModelResource>('models', modelId);
+      if (!row || row.deleted) throw providerError('MODEL_NOT_FOUND ' + modelId);
+      if (row.value.providerId !== id) throw providerError('INVALID_MODEL');
+      model = row.value;
+    } else if (input?.model !== undefined) {
+      const candidate = input.model;
+      if (!candidate || typeof candidate !== 'object' || Array.isArray(candidate))
+        throw providerError('INVALID_MODEL');
+      if (candidate.providerId !== id) throw providerError('INVALID_MODEL');
+      model = candidate;
+    } else {
+      throw providerError('INVALID_MODEL');
+    }
+    let resolved: Model;
+    try {
+      resolved = resolveModel(model, provider);
+      validateModel(resolved);
+    } catch {
+      throw providerError('INVALID_MODEL');
+    }
+    const fixture = this.options.client;
+    const key = this.library.credential(id, provider);
+    if (!key) {
+      return {
+        ok: false,
+        code: 'MISSING_CREDENTIAL',
+        message: providerMessages.MISSING_CREDENTIAL,
+        requestSent: false,
+      };
+    }
+    let requestSent = false;
+    try {
+      const client = fixture ? fixture(resolved) : createClient(resolved, { apiKey: key });
+      requestSent = true;
+      const reply = await client.complete({
+        messages: [message('ping')],
+        maxOutput: 16,
+      });
+      const durationMs = Date.now() - started;
+      if (reply.status === 'completed') return { ok: true, message: '连接成功', requestSent, durationMs };
+      const code = classifyProviderCode(reply.code);
+      return {
+        ok: false,
+        code,
+        message: providerMessages[code] ?? providerMessages.PROVIDER_ERROR,
+        requestSent,
+        durationMs,
+      };
+    } catch (error) {
+      const code = classifyProviderFailure(error);
+      return {
+        ok: false,
+        code,
+        message: providerMessages[code] ?? providerMessages.PROVIDER_ERROR,
+        requestSent,
+        durationMs: Date.now() - started,
+      };
+    }
   }
   private schedule(id: string) {
     if (this.stopping) return;

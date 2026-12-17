@@ -1,4 +1,12 @@
-import { Handle, Position, useUpdateNodeInternals, type NodeProps } from '@xyflow/react';
+import {
+  Handle,
+  NodeToolbar,
+  Position,
+  useInternalNode,
+  useStore,
+  useUpdateNodeInternals,
+  type NodeProps,
+} from '@xyflow/react';
 import { useEffect, useRef } from 'react';
 import Icon from '../primitives/Icon';
 import type { Shape, Ports, Kind } from '@weave/core/public';
@@ -17,6 +25,14 @@ export type Card = {
   compatible?: string[];
   activeInput?: string;
   activeOutput?: string;
+  disabled?: boolean;
+  multi?: boolean;
+  actions?: {
+    edit?: () => void;
+    duplicate?: () => void;
+    remove?: () => void;
+    toggleDisabled?: () => void;
+  };
 };
 
 const categories: Record<Kind, string> = {
@@ -41,6 +57,7 @@ const categories: Record<Kind, string> = {
   loop: '循环',
   question: '提问',
   confirm: '确认',
+  note: '注释',
 };
 const icons = {
   start: 'play-fill',
@@ -64,6 +81,7 @@ const icons = {
   loop: 'arrow-clockwise',
   question: 'chat-square-text',
   confirm: 'check-lg',
+  note: 'chat-square-text',
 } as const;
 export function portColor(type: string) {
   switch (String(type).replace(/\?$/, '')) {
@@ -75,6 +93,17 @@ export function portColor(type: string) {
       return 'var(--amber)';
     case 'JSON':
       return 'var(--port-json)';
+    case 'File':
+      return 'var(--port-file)';
+    case 'Directory':
+      return 'var(--port-directory)';
+    case 'Model':
+    case 'Tool':
+    case 'Agent':
+    case 'Context':
+    case 'Subgraph':
+    case 'GitWorktree':
+      return 'var(--port-resource)';
     default:
       return 'var(--port-record)';
   }
@@ -94,8 +123,24 @@ export function PortCard({ data }: NodeProps) {
     compatible,
     activeInput,
     activeOutput,
+    disabled,
+    multi,
+    actions,
   } = data as Card;
   const update = useUpdateNodeInternals();
+  const internal = useInternalNode(id);
+  const transform = useStore((s) => s.transform);
+  const width = useStore((s) => s.width);
+  const height = useStore((s) => s.height);
+  const nodeX = (internal?.internals.positionAbsolute.x ?? 0) * transform[2] + transform[0];
+  const nodeY = (internal?.internals.positionAbsolute.y ?? 0) * transform[2] + transform[1];
+  const nodeW = internal?.measured.width ?? 252;
+  const nodeH = internal?.measured.height ?? 130;
+  const toolbarPosition =
+    nodeY < 56 && nodeY + nodeH < height - 56 ? Position.Bottom : Position.Top;
+  const centerX = nodeX + nodeW / 2;
+  const toolbarAlign: 'start' | 'center' | 'end' =
+    centerX < 110 ? 'start' : centerX > width - 110 ? 'end' : 'center';
   const portNames = JSON.stringify([Object.keys(shape.inputs ?? {}), Object.keys(shape.outputs ?? {})]);
   const previous = useRef(portNames);
   useEffect(() => {
@@ -153,6 +198,58 @@ export function PortCard({ data }: NodeProps) {
   }
   return (
     <div className={'node-card ' + (selected ? 'selected' : '')}>
+      {selected && !multi && actions && (
+        <NodeToolbar
+          nodeId={id}
+          isVisible
+          position={toolbarPosition}
+          align={toolbarAlign}
+          offset={8}
+          className="node-toolbar"
+        >
+          <button
+            type="button"
+            title="编辑节点属性"
+            onClick={(event) => {
+              event.stopPropagation();
+              actions.edit?.();
+            }}
+          >
+            编辑
+          </button>
+          <button
+            type="button"
+            title="复制节点"
+            onClick={(event) => {
+              event.stopPropagation();
+              actions.duplicate?.();
+            }}
+          >
+            复制
+          </button>
+          <button
+            type="button"
+            title={disabled ? '启用节点' : '禁用后跳过执行'}
+            onClick={(event) => {
+              event.stopPropagation();
+              actions.toggleDisabled?.();
+            }}
+          >
+            {disabled ? '启用' : '禁用'}
+          </button>
+          <button
+            type="button"
+            className="danger"
+            title="删除节点"
+            onClick={(event) => {
+              event.stopPropagation();
+              actions.remove?.();
+            }}
+          >
+            删除
+          </button>
+        </NodeToolbar>
+      )}
       {kind !== 'start' && (
         <Handle
           type="target"
@@ -167,6 +264,7 @@ export function PortCard({ data }: NodeProps) {
         <small>{kind === 'subgraph' ? '双击进入' : '■ 控制'}</small>
       </header>
       <strong title={name}>{name}</strong>
+      {disabled && <small className="node-disabled">已禁用</small>}
       <div className="port-grid">
         {handles(shape.inputs, true)}
         {handles(shape.outputs, false)}

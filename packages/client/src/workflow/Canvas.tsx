@@ -4,24 +4,126 @@ import {
   ReactFlowProvider,
   Background,
   BaseEdge,
+  EdgeLabelRenderer,
+  EdgeToolbar,
   type EdgeProps,
+  type FinalConnectionState,
   Controls,
   MiniMap,
   SelectionMode,
   MarkerType,
+  getBezierPath,
   useReactFlow,
+  useStore,
   type XYPosition,
   type Connection,
 } from '@xyflow/react';
-import type { Graph, Edge, Workflow, PublicFrame } from '@weave/core/public';
+import type { Graph, Edge, Workflow, PublicFrame, NodeType } from '@weave/core/public';
 import { status, type NodeCatalog } from '../api/index';
 import PanelResize from '../layout/PanelResize';
-import { from, to, checkEdge, ports, place, nodeKind, nodeTitle } from './graph';
+import { from, to, checkEdge, ports, place, nodeKind, nodeTitle, titleFor } from './graph';
 export { layerLayout } from './graph';
 import { PortCard, portColor, type Card } from './PortCard';
 import { useCanvasMemory, type CanvasMemory } from './viewport';
 export type { CanvasMemory } from './viewport';
 const nodeTypes = { card: PortCard };
+type EdgeInfo = {
+  index: number;
+  label?: string;
+  selected?: boolean;
+  onAction?: (action: 'edit' | 'reconnect' | 'insert' | 'remove', index: number) => void;
+};
+function ToolbarEdge({
+  id,
+  data,
+  sourceX,
+  sourceY,
+  targetX,
+  targetY,
+  sourcePosition,
+  targetPosition,
+  style,
+  markerEnd,
+}: EdgeProps) {
+  const [path, centerX, centerY] = getBezierPath({
+    sourceX,
+    sourceY,
+    targetX,
+    targetY,
+    sourcePosition,
+    targetPosition,
+  });
+  const transform = useStore((s) => s.transform);
+  const width = useStore((s) => s.width);
+  const height = useStore((s) => s.height);
+  const screenX = centerX * transform[2] + transform[0];
+  const screenY = centerY * transform[2] + transform[1];
+  const alignX = screenX < 130 ? 'left' : screenX > width - 130 ? 'right' : 'center';
+  const alignY = screenY < 52 ? 'top' : screenY > height - 52 ? 'bottom' : 'center';
+  const info = data as EdgeInfo | undefined;
+  if (!info) return <BaseEdge id={id} path={path} style={style} markerEnd={markerEnd} />;
+  return (
+    <>
+      <BaseEdge id={id} path={path} style={style} markerEnd={markerEnd} />
+      {info.label && (
+        <EdgeLabelRenderer>
+          <div
+            className="flow-edge-label"
+            style={{ transform: `translate(-50%, -50%) translate(${centerX}px, ${centerY}px)` }}
+          >
+            {info.label}
+          </div>
+        </EdgeLabelRenderer>
+      )}
+      <EdgeToolbar
+        edgeId={id}
+        x={centerX}
+        y={centerY}
+        isVisible={!!info.selected}
+        alignX={alignX}
+        alignY={alignY}
+      >
+        <button
+          type="button"
+          onClick={(event) => {
+            event.stopPropagation();
+            info.onAction?.('edit', info.index);
+          }}
+        >
+          编辑
+        </button>
+        <button
+          type="button"
+          onClick={(event) => {
+            event.stopPropagation();
+            info.onAction?.('reconnect', info.index);
+          }}
+        >
+          改接
+        </button>
+        <button
+          type="button"
+          onClick={(event) => {
+            event.stopPropagation();
+            info.onAction?.('insert', info.index);
+          }}
+        >
+          插入节点
+        </button>
+        <button
+          type="button"
+          className="danger"
+          onClick={(event) => {
+            event.stopPropagation();
+            info.onAction?.('remove', info.index);
+          }}
+        >
+          断开
+        </button>
+      </EdgeToolbar>
+    </>
+  );
+}
 function Bypass({
   sourceX: x,
   sourceY: y,
@@ -42,7 +144,7 @@ function Bypass({
     />
   );
 }
-const edgeTypes = { bypass: Bypass };
+const edgeTypes = { bypass: Bypass, toolbar: ToolbarEdge };
 type Props = {
   graph: Graph;
   types: NodeCatalog;
@@ -63,6 +165,18 @@ type Props = {
   onLink?: (e: Edge) => void;
   onAdd?: (i: number, pos: { x: number; y: number }) => void;
   onError?: (message: string) => void;
+  onNodeAction?: (
+    action: 'edit' | 'duplicate' | 'remove' | 'toggleDisabled',
+    id: string,
+  ) => void;
+  onEdgeAction?: (action: 'edit' | 'reconnect' | 'insert' | 'remove', index: number) => void;
+  onConnectCreate?: (
+    typeIndex: number,
+    position: { x: number; y: number },
+    source: { node: string; port: string; control: boolean },
+    targetPort?: string,
+  ) => void;
+  visible?: boolean;
   children?: ReactNode;
 };
 function View(props: Props) {
@@ -102,6 +216,13 @@ function View(props: Props) {
     return () => media.removeEventListener('change', change);
   }, []);
   const [source, connecting] = useState<[string, string]>();
+  const [menu, setMenu] = useState<{
+    x: number;
+    y: number;
+    position: { x: number; y: number };
+    source: { node: string; port: string; control: boolean };
+    candidates: { typeIndex: number; title: string; port?: string }[];
+  }>();
   const [runtimeEdge, setEdge] = useState<number>();
   const edge = frame ? runtimeEdge : props.edge;
   const active = frame?.slots.find((s) => s.status === 'running' || s.status === 'waiting');
@@ -118,6 +239,8 @@ function View(props: Props) {
   const flow = useReactFlow();
   const surface = useRef<HTMLDivElement>(null);
   const manual = useRef(!!memory.viewport);
+  const visible = props.visible !== false;
+  const shown = useRef(visible);
   const fit = () => {
     manual.current = false;
     remember({ viewport: undefined });
@@ -143,7 +266,48 @@ function View(props: Props) {
       observer.disconnect();
     };
   }, [flow, list]);
+  useEffect(() => {
+    if (!visible) {
+      shown.current = false;
+      return;
+    }
+    if (shown.current) return;
+    shown.current = true;
+    let second = 0;
+    const first = requestAnimationFrame(() => {
+      second = requestAnimationFrame(() => {
+        if (manual.current && memory.viewport) void flow.setViewport(memory.viewport);
+        else void flow.fitView({ maxZoom: 1, padding: 0.08 });
+      });
+    });
+    return () => {
+      cancelAnimationFrame(first);
+      cancelAnimationFrame(second);
+    };
+  }, [visible, flow, memory]);
+  useEffect(() => {
+    if (!menu) return;
+    const close = (event: KeyboardEvent) => {
+      if (event.key === 'Escape') setMenu(undefined);
+    };
+    window.addEventListener('keydown', close);
+    return () => window.removeEventListener('keydown', close);
+  }, [menu]);
   const positions = useMemo(() => place(g, types, !!frame), [g, types, !!frame]);
+  const nodeSet = useMemo(() => g.nodes.map((n) => n.id).join('\u0000'), [g]);
+  useEffect(() => {
+    if (frame || list || manual.current) return;
+    let second = 0;
+    const first = requestAnimationFrame(() => {
+      second = requestAnimationFrame(() => {
+        if (!manual.current) void flow.fitView({ maxZoom: 1, padding: 0.08 });
+      });
+    });
+    return () => {
+      cancelAnimationFrame(first);
+      cancelAnimationFrame(second);
+    };
+  }, [nodeSet, frame, list, flow]);
   const picked = (id: string) => props.selection?.includes(id) ?? selected === id;
   const chosen = edge !== undefined ? g.edges[edge] : undefined;
   const nodes = g.nodes.map((n) => {
@@ -171,6 +335,16 @@ function View(props: Props) {
           })
         : undefined,
       selected: picked(n.id) || (!!chosen && [from(chosen), to(chosen)].includes(n.id)),
+      disabled: n.config.disabled === true,
+      multi: (props.selection?.length ?? 0) > 1,
+      actions: props.onNodeAction
+        ? {
+            edit: () => props.onNodeAction!('edit', n.id),
+            duplicate: () => props.onNodeAction!('duplicate', n.id),
+            remove: () => props.onNodeAction!('remove', n.id),
+            toggleDisabled: () => props.onNodeAction!('toggleDisabled', n.id),
+          }
+        : undefined,
     };
     return {
       id: n.id,
@@ -188,7 +362,8 @@ function View(props: Props) {
   const paths = new Set<string>();
   let lane = 0;
   const edges = g.edges.flatMap((e, i) => {
-    const key = JSON.stringify([e.kind, from(e), to(e), e.when]);
+    const selectedCase = 'case' in e ? e.case : undefined;
+    const key = JSON.stringify([e.kind, from(e), to(e), e.when, selectedCase]);
     if (frame && paths.has(key)) return [];
     paths.add(key);
     const origin = byId.get(from(e))!;
@@ -202,24 +377,40 @@ function View(props: Props) {
             ? portColor(origin.shape.outputs[e.from[1]])
             : 'var(--muted-2)';
     const bypass = frame && Math.abs(positionsById.get(from(e))!.y - positionsById.get(to(e))!.y) > 200;
+    const label =
+      e.kind === 'data' && e.when === undefined && selectedCase === undefined
+        ? ''
+        : (e.kind === 'data'
+            ? e.from[1]
+            : e.kind === 'feedback'
+              ? '反馈'
+              : '控制') +
+          (e.when === undefined ? '' : e.when ? ' · 是' : ' · 否') +
+          (selectedCase === undefined ? '' : ' · ' + selectedCase) +
+          (e.kind === 'feedback' && e.limit !== undefined ? ' · 上限 ' + e.limit : '');
     return [
       {
         id: String(i),
         source: from(e),
         target: to(e),
-        type: bypass ? 'bypass' : frame ? 'smoothstep' : 'default',
+        type: bypass ? 'bypass' : frame ? 'smoothstep' : 'toolbar',
         animated: running && e.kind === 'control',
-        data: bypass ? { lane: right + 12 * lane++ } : undefined,
+        data: bypass
+          ? { lane: right + 12 * lane++ }
+          : frame
+            ? undefined
+            : {
+                index: i,
+                label,
+                selected: edge === i,
+                onAction: props.onEdgeAction,
+              },
         sourceHandle: frame ? 'out' : e.kind === 'data' ? e.from[1] : '$control',
         targetHandle: frame ? 'in' : e.kind === 'data' ? e.to[1] : '$control',
         markerEnd: { type: MarkerType.ArrowClosed, color: stroke },
         labelStyle: { fill: 'var(--ink-2)' },
         labelBgStyle: { fill: 'var(--surface)' },
-        label:
-          e.kind === 'data' && e.when === undefined
-            ? ''
-            : (e.kind === 'data' ? e.from[1] : e.kind === 'feedback' ? '反馈' : '控制') +
-              (e.when === undefined ? '' : e.when ? ' · 是' : ' · 否'),
+        label,
         style: {
           strokeWidth: edge === i || running ? 3 : 1.7,
           stroke,
@@ -238,6 +429,65 @@ function View(props: Props) {
         : { kind: 'data', from: [c.source, c.sourceHandle], to: [c.target, c.targetHandle] },
     );
   };
+  function candidateConfig(type: NodeType): Record<string, unknown> | undefined {
+    if (type.defaults) return structuredClone(type.defaults);
+    if (type.type === 'agent')
+      return {
+        definition: { name: '分析员', systemPrompt: '根据输入给出分析结论。' },
+        tools: [],
+      };
+    if (type.type === 'condition')
+      return {
+        inputs: { value: 'Boolean' },
+        predicate: { op: 'exists', input: 'value' },
+      };
+    return undefined;
+  }
+  function connectEnd(event: MouseEvent | TouchEvent, state: FinalConnectionState) {
+    connecting(undefined);
+    if (frame || !props.onConnectCreate || !state.fromNode || !state.fromHandle || state.toNode)
+      return;
+    const sourceId = state.fromNode.id;
+    const sourceNode = g.nodes.find((n) => n.id === sourceId);
+    if (!sourceNode) return;
+    const handle = state.fromHandle.id ?? '';
+    const control = handle === '$control';
+    const sourceType = control
+      ? undefined
+      : ports(sourceNode, types).outputs[handle]?.replace(/\?$/, '');
+    if (!control && !sourceType) return;
+    const candidates: { typeIndex: number; title: string; port?: string }[] = [];
+    types.nodes.forEach((type, typeIndex) => {
+      const config = candidateConfig(type);
+      if (!config) return;
+      let port: string | undefined;
+      if (!control) {
+        let inputs: Record<string, string> = {};
+        try {
+          inputs = ports({ id: '__candidate__', type: type.type, config }, types).inputs ?? {};
+        } catch {
+          return;
+        }
+        port = Object.keys(inputs).find((key) => inputs[key].replace(/\?$/, '') === sourceType);
+        if (!port) return;
+      }
+      candidates.push({ typeIndex, title: titleFor(type), ...(port ? { port } : {}) });
+    });
+    if (!candidates.length) return;
+    const point =
+      'changedTouches' in event
+        ? (event.changedTouches[0] ?? { clientX: 0, clientY: 0 })
+        : event;
+    const rect = surface.current?.getBoundingClientRect();
+    const flowPosition = flow.screenToFlowPosition({ x: point.clientX, y: point.clientY });
+    setMenu({
+      x: point.clientX - (rect?.left ?? 0),
+      y: point.clientY - (rect?.top ?? 0),
+      position: { x: flowPosition.x - 126, y: flowPosition.y + 18 },
+      source: { node: sourceId, port: handle, control },
+      candidates,
+    });
+  }
   async function relayout() {
     const token = ++request.current;
     arrange(true);
@@ -398,10 +648,11 @@ function View(props: Props) {
               maxZoom={2}
               nodesConnectable={!!onLink}
               onConnectStart={(_, p) => {
+                setMenu(undefined);
                 if (p.nodeId && p.handleType === 'source' && p.handleId && p.handleId !== '$control')
                   connecting([p.nodeId, p.handleId]);
               }}
-              onConnectEnd={() => connecting(undefined)}
+              onConnectEnd={connectEnd}
               onConnect={connect}
               deleteKeyCode={null}
               onNodeClick={(event, n) => {
@@ -442,6 +693,7 @@ function View(props: Props) {
               }}
               onPaneClick={() => {
                 setEdge(undefined);
+                setMenu(undefined);
                 onSelect();
               }}
             >
@@ -472,6 +724,35 @@ function View(props: Props) {
                 showInteractive={false}
               />
             </ReactFlow>
+            {menu && (
+              <div
+                className="connect-menu"
+                role="menu"
+                aria-label="连接到空白处"
+                style={{ left: menu.x, top: menu.y }}
+              >
+                <small>连接到空白处 · 选择兼容节点</small>
+                {menu.candidates.map((candidate) => (
+                  <button
+                    key={candidate.typeIndex}
+                    type="button"
+                    role="menuitem"
+                    onClick={() => {
+                      props.onConnectCreate?.(
+                        candidate.typeIndex,
+                        menu.position,
+                        menu.source,
+                        candidate.port,
+                      );
+                      setMenu(undefined);
+                    }}
+                  >
+                    {candidate.title}
+                    {candidate.port ? <small>{candidate.port}</small> : null}
+                  </button>
+                ))}
+              </div>
+            )}
           </div>
         )}
       </section>

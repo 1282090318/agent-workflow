@@ -11,6 +11,7 @@ import {
   pasteNodes,
   removeNodes,
   place,
+  ports,
   subgraph,
   titleFor,
   type Selection,
@@ -18,6 +19,7 @@ import {
 import { useEditorHistory } from './useEditorHistory';
 import { LinkForm } from './LinkForm';
 import { Properties } from './Properties';
+import EdgeEditor from './EdgeEditor';
 import Icon from '../primitives/Icon';
 
 export const blank = (): Graph => ({
@@ -34,6 +36,31 @@ export type EditorProject = {
   reload: () => Promise<void>;
   saved: (resource: Resource<Workflow>, kind: 'save' | 'copy') => void;
 };
+export type EditorActions = {
+  save: (action: 'check' | 'copy' | 'save') => Promise<boolean>;
+  undo: () => void;
+  redo: () => void;
+  addNode: (index: number, position?: { x: number; y: number }) => void;
+  updateNode: (node: Node) => void;
+  removeSelected: () => void;
+  duplicateSelected: () => void;
+  addEdge: (edge: Edge) => void;
+  removeEdge: (index: number) => void;
+  rename: (name: string) => void;
+  enter: (id: string) => void;
+};
+export type EditorState = {
+  draft: Workflow;
+  graph: Graph;
+  selected?: string;
+  node?: Node;
+  selection: string[];
+  path: string[];
+  canUndo: boolean;
+  canRedo: boolean;
+  dirty: boolean;
+  busy: boolean;
+};
 // Project workflow files only store name, graph and layout; builtIn belongs to the legacy library.
 function projectWorkflow(value: Workflow): Workflow {
   return {
@@ -44,8 +71,26 @@ function projectWorkflow(value: Workflow): Workflow {
 }
 function newNode(t: NodeType, c: Catalog): Node {
   const type = t.type;
-  const config: Values =
-    type === 'agent'
+  const builtinBase = [
+    'input',
+    'file',
+    'directory',
+    'text',
+    'template',
+    'result',
+    'concat',
+    'extract',
+    'branch',
+    'merge',
+    'wait',
+    'loop',
+    'question',
+    'confirm',
+    'note',
+  ].includes(type);
+  const config: Values = builtinBase && t.defaults
+    ? structuredClone(t.defaults)
+    : type === 'agent'
       ? {
           definition: { name: '分析员', systemPrompt: '根据输入给出分析结论。' },
           model: c.models[0]?.id,
@@ -72,6 +117,12 @@ export default function Editor({
   project,
   onDirty,
   bindSave,
+  embedded,
+  visible = true,
+  active = true,
+  pane,
+  onState,
+  bindActions,
 }: {
   initial: Resource<Workflow>;
   catalog: Catalog;
@@ -80,6 +131,12 @@ export default function Editor({
   project?: EditorProject;
   onDirty?: (dirty: boolean) => void;
   bindSave?: (save: () => Promise<boolean>) => void;
+  embedded?: boolean;
+  visible?: boolean;
+  active?: boolean;
+  pane?: string;
+  onState?: (state: EditorState) => void;
+  bindActions?: (actions: EditorActions | undefined) => void;
 }) {
   const { draft, commit, path, navigate, selection, select, travel, canUndo, canRedo } = useEditorHistory(
     initial.value,
@@ -91,6 +148,7 @@ export default function Editor({
   const search = useRef<HTMLInputElement>(null);
   const insertion = useRef<{ x: number; y: number }>(undefined);
   const [edge, setEdge] = useState<number>();
+  const [edgeEdit, setEdgeEdit] = useState<{ index: number; mode: 'edit' | 'reconnect' }>();
   const [error, problem] = useState(''),
     [notice, info] = useState(''),
     [conflict, setConflict] = useState(''),
@@ -110,6 +168,62 @@ export default function Editor({
       bindSave(async () => false);
     };
   }, [bindSave]);
+  const stateRef = useRef(onState);
+  stateRef.current = onState;
+  useEffect(() => {
+    const graph = subgraph(draft, path);
+    stateRef.current?.({
+      draft,
+      graph,
+      selected,
+      node: graph.nodes.find((n) => n.id === selected),
+      selection,
+      path,
+      canUndo,
+      canRedo,
+      dirty,
+      busy,
+    });
+  }, [draft, path, selected, selection, canUndo, canRedo, dirty, busy]);
+  const actionsRef = useRef<EditorActions | undefined>(undefined);
+  actionsRef.current = {
+    save: (action) => save(action),
+    undo: () => restore(false),
+    redo: () => restore(true),
+    addNode: (index, position) => add(index, position),
+    updateNode: (value) =>
+      update((v) => {
+        const index = v.nodes.findIndex((n) => n.id === value.id);
+        if (index >= 0) v.nodes[index] = value;
+      }),
+    removeSelected: () => remove(),
+    duplicateSelected: () => {
+      copy();
+      paste();
+    },
+    addEdge: (value) => link(value),
+    removeEdge: (index) => update((v) => v.edges.splice(index, 1)),
+    rename: (name) => set({ ...draft, name }),
+    enter: (id) => enter(id),
+  };
+  useEffect(() => {
+    if (!bindActions) return;
+    const stable: EditorActions = {
+      save: (action) => actionsRef.current!.save(action),
+      undo: () => actionsRef.current!.undo(),
+      redo: () => actionsRef.current!.redo(),
+      addNode: (index, position) => actionsRef.current!.addNode(index, position),
+      updateNode: (value) => actionsRef.current!.updateNode(value),
+      removeSelected: () => actionsRef.current!.removeSelected(),
+      duplicateSelected: () => actionsRef.current!.duplicateSelected(),
+      addEdge: (value) => actionsRef.current!.addEdge(value),
+      removeEdge: (index) => actionsRef.current!.removeEdge(index),
+      rename: (name) => actionsRef.current!.rename(name),
+      enter: (id) => actionsRef.current!.enter(id),
+    };
+    bindActions(stable);
+    return () => bindActions(undefined);
+  }, [bindActions]);
   useEffect(() => {
     const guard = (e: BeforeUnloadEvent) => {
       if (dirty) e.preventDefault();
@@ -205,9 +319,129 @@ export default function Editor({
     set(next);
     choose();
   }
+  function duplicateNodeById(id: string) {
+    const picked = copyNodes(draft, path, [id], place(g, types, false));
+    const next = structuredClone(draft);
+    pasteOffset.current += 40;
+    const ids = pasteNodes(next, path, picked, pasteOffset.current);
+    set(next);
+    chooseMany(ids);
+  }
+  function removeNodeById(id: string) {
+    const affected = g.edges.filter((e) => from(e) === id || to(e) === id);
+    if (
+      affected.length &&
+      !confirm('以下连线会被移除\n' + affected.map((e) => from(e) + ' → ' + to(e)).join('\n'))
+    )
+      return;
+    const next = structuredClone(draft);
+    removeNodes(next, path, [id]);
+    set(next);
+    if (selected === id) choose();
+  }
+  function toggleDisabled(id: string) {
+    update((v) => {
+      const target = v.nodes.find((n) => n.id === id);
+      if (target)
+        target.config = { ...target.config, disabled: target.config.disabled !== true };
+    });
+  }
+  function insertNodeOnEdge(index: number) {
+    const current = g.edges[index];
+    if (!current) return;
+    if (current.kind === 'feedback') {
+      problem('反馈连线暂不支持插入节点，请先断开后重新连接。');
+      return;
+    }
+    const next = structuredClone(draft);
+    const graph = nested(next);
+    const targetEdge = graph.edges[index];
+    const a = from(targetEdge),
+      b = to(targetEdge);
+    const first = graph.nodes.find((n) => n.id === a);
+    const type = targetEdge.kind === 'data' ? ports(first!, types).outputs[targetEdge.from[1]] : undefined;
+    const nodeId = 'wait-' + crypto.randomUUID().slice(0, 8);
+    graph.nodes.push({
+      id: nodeId,
+      type: 'wait',
+      label: '中转',
+      config: type ? { inputs: { value: type } } : {},
+    });
+    const fallback = place(g, types, false);
+    const sourcePos = draft.layout?.[layoutKey(a)] ?? fallback[a] ?? { x: 0, y: 0 };
+    const targetPos = draft.layout?.[layoutKey(b)] ?? fallback[b] ?? sourcePos;
+    next.layout = {
+      ...next.layout,
+      [layoutKey(nodeId)]: {
+        x: (sourcePos.x + targetPos.x) / 2,
+        y: (sourcePos.y + targetPos.y) / 2 + 40,
+      },
+    };
+    const condition =
+      targetEdge.when !== undefined
+        ? { when: targetEdge.when }
+        : 'case' in targetEdge && targetEdge.case !== undefined
+          ? { case: targetEdge.case }
+          : {};
+    if (targetEdge.kind === 'data') {
+      graph.edges.splice(
+        index,
+        1,
+        { kind: 'data', from: targetEdge.from, to: [nodeId, 'value'], ...condition },
+        { kind: 'data', from: [nodeId, 'value'], to: targetEdge.to },
+      );
+    } else {
+      graph.edges.splice(
+        index,
+        1,
+        { kind: 'control', from: targetEdge.from, to: nodeId, ...condition },
+        { kind: 'control', from: nodeId, to: targetEdge.to },
+      );
+    }
+    set(next);
+    setEdge(undefined);
+    choose(nodeId);
+  }
+  function replaceEdge(index: number, value: Edge) {
+    const candidate = { nodes: g.nodes, edges: g.edges.filter((_, i) => i !== index) };
+    checkEdge(candidate, value, types);
+    update((v) => {
+      v.edges[index] = value;
+    });
+    setEdgeEdit(undefined);
+    setEdge(undefined);
+  }
+  function removeEdgeAt(index: number) {
+    update((v) => v.edges.splice(index, 1));
+    setEdgeEdit(undefined);
+    setEdge(undefined);
+  }
+  function edgeAction(action: 'edit' | 'reconnect' | 'insert' | 'remove', index: number) {
+    if (action === 'insert') {
+      insertNodeOnEdge(index);
+      return;
+    }
+    if (action === 'remove') {
+      removeEdgeAt(index);
+      return;
+    }
+    choose();
+    setEdge(index);
+    setEdgeEdit({ index, mode: action });
+  }
+  function nodeAction(
+    action: 'edit' | 'duplicate' | 'remove' | 'toggleDisabled',
+    id: string,
+  ) {
+    if (action === 'edit') choose(id);
+    else if (action === 'duplicate') duplicateNodeById(id);
+    else if (action === 'remove') removeNodeById(id);
+    else toggleDisabled(id);
+  }
   useEffect(() => {
     function shortcut(event: KeyboardEvent) {
       if (
+        active === false ||
         busy ||
         event.defaultPrevented ||
         event.isComposing ||
@@ -239,10 +473,54 @@ export default function Editor({
     set(next);
     choose(n.id);
   }
+  function addConnected(
+    index: number,
+    position: { x: number; y: number },
+    source: { node: string; port: string; control: boolean },
+    targetPort?: string,
+  ) {
+    const type = types.nodes[index];
+    if (!type) return;
+    if (!source.control && !targetPort) return;
+    const n = newNode(type, catalog);
+    const edge: Edge = source.control
+      ? { kind: 'control', from: source.node, to: n.id }
+      : { kind: 'data', from: [source.node, source.port], to: [n.id, targetPort!] };
+    try {
+      checkEdge({ nodes: [...g.nodes, n], edges: g.edges }, edge, types);
+    } catch (error) {
+      problem((error as Error).message);
+      return;
+    }
+    const next = structuredClone(draft);
+    const graph = nested(next);
+    graph.nodes.push(n);
+    graph.edges.push(edge);
+    next.layout = { ...next.layout, [layoutKey(n.id)]: position };
+    set(next);
+    choose(n.id);
+  }
   function link(e: Edge) {
     try {
-      checkEdge(g, e, types);
-      update((v) => v.edges.push(e));
+      // 改接到已占用的数据输入时先移除旧边再整体校验；失败不修改当前图。
+      const occupied =
+        e.kind === 'data'
+          ? g.edges.findIndex(
+              (old) =>
+                old.kind === 'data' && old.to[0] === e.to[0] && old.to[1] === e.to[1],
+            )
+          : -1;
+      if (occupied >= 0) {
+        const candidate = { nodes: g.nodes, edges: g.edges.filter((_, i) => i !== occupied) };
+        checkEdge(candidate, e, types);
+        update((v) => {
+          v.edges.splice(occupied, 1);
+          v.edges.push(e);
+        });
+      } else {
+        checkEdge(g, e, types);
+        update((v) => v.edges.push(e));
+      }
     } catch (err) {
       problem((err as Error).message);
     }
@@ -253,13 +531,20 @@ export default function Editor({
     info('');
     setConflict('');
     try {
-      if (document.querySelector('.code-field + [role=alert]')) throw Error('请先修正配置格式。');
-      if (project) await project.validate(draft.graph);
-      else await request('workflows/validate', { graph: draft.graph });
+      const fieldError = pane
+        ? document.querySelector(
+            '[data-editor-pane="' + CSS.escape(pane) + '"] .code-field + [role=alert]',
+          )
+        : document.querySelector('.code-field + [role=alert]');
+      if (fieldError) throw Error('请先修正配置格式。');
       if (action === 'check') {
+        if (project) await project.validate(draft.graph);
+        else await request('workflows/validate', { graph: draft.graph });
         info('定义校验通过');
         return true;
       }
+      // 工程保存使用 draft 校验，允许暂缺必填输入和未完成连线；运行前再严格校验。
+      if (!project) await request('workflows/validate', { graph: draft.graph });
       if (project) {
         if (action === 'save') {
           const saved = await project.save(projectWorkflow(draft), initial.version);
@@ -321,6 +606,7 @@ export default function Editor({
   };
   return (
     <>
+      {!embedded && (
       <div className="toolbar">
         {done && (
           <button
@@ -365,6 +651,7 @@ export default function Editor({
           {!project && initial.value.builtIn ? '保存副本' : '保存版本'}
         </button>
       </div>
+      )}
       {!!path.length && (
         <div className="toolbar">
           {[
@@ -438,7 +725,13 @@ export default function Editor({
         onAdd={add}
         onError={problem}
         onLink={link}
+        onNodeAction={nodeAction}
+        onEdgeAction={edgeAction}
+        onConnectCreate={addConnected}
+        visible={visible}
       >
+        {!embedded && (
+        <>
         {panel === 'add' ? (
           <div className="stack">
             <h3>添加节点</h3>
@@ -484,6 +777,11 @@ export default function Editor({
                     node={node}
                     types={types}
                     catalog={catalog}
+                    connected={Object.fromEntries(
+                      g.edges
+                        .filter((e) => e.kind === 'data' && e.to[0] === node.id)
+                        .map((e) => [e.to[1], true]),
+                    )}
                     enter={() => enter(node.id)}
                     change={(value) =>
                       update((v) => (v.nodes[v.nodes.findIndex((n) => n.id === node.id)] = value))
@@ -520,7 +818,21 @@ export default function Editor({
             </button>
           </div>
         ))}
+        </>
+        )}
       </Canvas>
+      {edgeEdit && g.edges[edgeEdit.index] && (
+        <EdgeEditor
+          key={edgeEdit.index + ':' + edgeEdit.mode}
+          graph={g}
+          types={types}
+          edge={g.edges[edgeEdit.index]}
+          mode={edgeEdit.mode}
+          onClose={() => setEdgeEdit(undefined)}
+          onDelete={() => removeEdgeAt(edgeEdit.index)}
+          onSave={(value) => replaceEdge(edgeEdit.index, value)}
+        />
+      )}
     </>
   );
 }

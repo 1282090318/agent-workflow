@@ -1,5 +1,28 @@
 import type { Graph, Node, Edge, Workflow, Shape, Ports } from '@weave/core/public';
 import type { NodeCatalog } from '../api/index';
+const placeholder = /\{\{\s*([\p{L}\p{N}_:.-]+)(\?)?\s*\}\}/gu;
+function configuredInputs(n: Node, fallback: Ports): Ports {
+  const value = n.config.inputs;
+  if (value === undefined) return fallback;
+  if (!value || typeof value !== 'object' || Array.isArray(value)) return fallback;
+  const result: Ports = {};
+  for (const [k, v] of Object.entries(value)) if (typeof v === 'string') result[k] = v;
+  return result;
+}
+function optionalInput(n: Node) {
+  return n.config.required === false && n.config.defaultValue === undefined;
+}
+export function templatePorts(n: Node): Ports {
+  if (n.config.inputs !== undefined) return configuredInputs(n, {});
+  const derived: Ports = {};
+  for (const match of String(n.config.template ?? '').matchAll(placeholder)) {
+    const key = match[1],
+      opt = match[2] === '?';
+    if (!Object.hasOwn(derived, key)) derived[key] = opt ? 'String?' : 'String';
+    else if (derived[key] === 'String?' && !opt) derived[key] = 'String';
+  }
+  return derived;
+}
 export function layerLayout(layout: Workflow['layout'], path: string[]) {
   const prefix = path.length ? path.join('/') + '/' : '';
   return Object.fromEntries(
@@ -31,6 +54,34 @@ export function ports(n: Node, types: NodeCatalog): Shape {
       inputs: (config.inputs as Ports) ?? {},
       outputs: { ...(config.inputs as Ports), result: 'Boolean' },
     };
+  if (n.type === 'input' || n.type === 'file' || n.type === 'directory') {
+    const type =
+      n.type === 'file' ? 'File' : n.type === 'directory' ? 'Directory' : String(config.inputType ?? 'String');
+    return { inputs: {}, outputs: { value: type + (optionalInput(n) ? '?' : '') } };
+  }
+  if (n.type === 'text') return { inputs: {}, outputs: { text: 'String' } };
+  if (n.type === 'template')
+    return { inputs: templatePorts(n), outputs: { text: 'String' } };
+  if (n.type === 'result')
+    return { inputs: configuredInputs(n, { text: 'String?', data: 'JSON?' }), outputs: {} };
+  if (n.type === 'concat')
+    return {
+      inputs: configuredInputs(n, { a: 'String', b: 'String' }),
+      outputs: { text: 'String' },
+    };
+  if (n.type === 'extract')
+    return { inputs: { value: 'JSON' }, outputs: { value: 'JSON', text: 'String' } };
+  if (n.type === 'branch') {
+    const inputs = configuredInputs(n, { value: 'String' });
+    return { inputs, outputs: { ...inputs, result: 'String' } };
+  }
+  if (n.type === 'merge' || n.type === 'wait' || n.type === 'loop') {
+    const inputs = configuredInputs(n, { a: 'String?', b: 'String?' });
+    return { inputs, outputs: inputs };
+  }
+  if (n.type === 'question') return { inputs: {}, outputs: { answer: 'String' } };
+  if (n.type === 'confirm')
+    return { inputs: {}, outputs: { confirmed: 'Boolean', answer: 'String' } };
   if (n.type === 'subgraph') {
     const g = config.graph as Graph;
     return {
@@ -51,6 +102,18 @@ export function checkEdge(g: Graph, e: Edge, types: NodeCatalog) {
     b = g.nodes.find((n) => n.id === to(e));
   if (!a || !b || a === b || a.type === 'end' || b.type === 'start')
     throw Error('请选择有效的起点和终点。');
+  const choice = 'case' in e ? e.case : undefined;
+  if (choice !== undefined) {
+    if (e.kind === 'feedback' || a.type !== 'branch') throw Error('仅分支节点可以按分支出口连接。');
+    if (e.when !== undefined) throw Error('分支出口不能同时设置条件分支。');
+    const cases = Array.isArray(a.config.cases)
+      ? (a.config.cases as { name?: unknown }[]).map((c) => c?.name).filter((n): n is string => typeof n === 'string')
+      : [];
+    if (!cases.includes(choice) && choice !== String(a.config.fallback ?? 'none'))
+      throw Error('分支出口“' + choice + '”不存在。');
+  }
+  if (e.kind !== 'feedback' && e.when !== undefined && a.type !== 'condition')
+    throw Error('仅条件节点可以按是/否分支连接。');
   if (e.kind === 'data') {
     const output = ports(a, types).outputs[e.from[1]],
       input = ports(b, types).inputs[e.to[1]];

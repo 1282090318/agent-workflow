@@ -135,7 +135,7 @@ export function baseHandler(node: Node, runtime?: Runtime): Handler | undefined 
         version: 1,
         ports() {
           const type = fixed ?? String(node.config.inputType ?? 'String');
-          if (!textTypes.includes(type)) throw Error('INVALID_INPUT_TYPE');
+          if (!fixed && !textTypes.includes(type)) throw Error('INVALID_INPUT_TYPE');
           return inputOutput(node, type);
         },
         validate(config) {
@@ -371,6 +371,16 @@ export function baseHandler(node: Node, runtime?: Runtime): Handler | undefined 
         },
       };
     }
+    case 'note':
+      return {
+        version: 1,
+        ports: () => ({ inputs: {}, outputs: {} }),
+        validate(config) {
+          allowed(node, ['text']);
+          if (config.text !== undefined && typeof config.text !== 'string') throw Error('INVALID_NOTE');
+        },
+        execute: () => ({ status: 'completed', output: {} }),
+      };
     case 'confirm':
       return {
         version: 1,

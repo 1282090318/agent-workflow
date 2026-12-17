@@ -237,3 +237,25 @@ test('新端口类型用于常量与端口声明', () => {
   };
   assert.throws(() => validate(wrong, handlers), /PORT_TYPE path File/);
 });
+
+test('禁用节点跳过执行且不要求补齐必填输入', async () => {
+  const graph: Graph = {
+    nodes: [
+      node('say', 'text', { value: 'hello' }),
+      node('show', 'result', { disabled: true }),
+    ],
+    edges: [{ kind: 'data', from: ['say', 'text'], to: ['show', 'text'] }],
+  };
+  validate(graph, describe);
+  const run = await createWorkflow({ handlers: describe }).start(graph, {});
+  assert.equal(run.status, 'completed');
+  assert.equal(run.root.slots.show.status, 'skipped');
+  const missing: Graph = {
+    nodes: [node('c', 'concat', { constants: { a: 'A' }, disabled: true })],
+    edges: [],
+  };
+  validate(missing, describe);
+  const disabled = await createWorkflow({ handlers: describe }).start(missing, {});
+  assert.equal(disabled.status, 'completed');
+  assert.equal(disabled.root.slots.c.status, 'skipped');
+});

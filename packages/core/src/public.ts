@@ -57,6 +57,10 @@ export type NodeType = {
   outputs: Ports;
   form?: Values;
   defaults?: Values;
+  portInfo?: {
+    inputs?: Record<string, { description?: string; maxConnections?: number }>;
+    outputs?: Record<string, { description?: string; maxConnections?: number }>;
+  };
 };
 export type Summary = {
   id: string;
