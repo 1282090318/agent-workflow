@@ -1,0 +1,1115 @@
+import { randomUUID } from 'node:crypto';
+import { mkdirSync, readdirSync, realpathSync, renameSync, rmSync } from 'node:fs';
+import { join, sep } from 'node:path';
+import { fileURLToPath } from 'node:url';
+import type { AgentDefinition } from '@weave/agent-node';
+import { Conflict, type Database, type Versioned } from '@weave/dao';
+import { json, runInputs, terminal, type Graph } from '@weave/workflow';
+import { builtins, defaultGrants, type Library } from './catalog';
+import { handlers, type Extensions } from './handlers';
+import type {
+  Catalog,
+  MissingDependency,
+  MovePreview,
+  ProjectContext,
+  ProjectCreate,
+  ProjectInfo,
+  ProjectModule,
+  ProjectOpen,
+  ProjectRun,
+  ProjectUpdate,
+  RecentProject,
+  Resource,
+  Summary,
+  Workflow,
+  Workspace,
+} from './public';
+import { PROJECT_FORMAT, RESOURCE_FORMAT, RUN_FORMAT } from './project-types';
+import type { Job } from './runtime';
+import { trace as projectTrace } from './projection';
+import { LocalState } from './local-state';
+import { ProjectTemplates, type ProjectTemplate } from './project-templates';
+import {
+  atomicWrite,
+  copyWeaveDirectory,
+  deleteRunFile as removeRunFileAt,
+  ensureWritable,
+  existingDirectory,
+  existsPath,
+  latestVersion,
+  listResourceFiles,
+  listRunFiles as listRunFilesAt,
+  readManifestFrom,
+  readResourceFile,
+  readRunFile as readRunFileAt,
+  removeResourceFile,
+  resourceCollection,
+  resourceFile,
+  safeId,
+  tryManifestAt,
+  weaveDir,
+  writeError,
+  writeManifestFile,
+  writeResourceFile,
+  writeRunFile as writeRunFileAt,
+  type ProjectManifest,
+  type ProjectResourceFile,
+  type ProjectRunFile,
+  type ResourceKind,
+} from './project-files';
+
+export type ProjectDeps = {
+  library: Library;
+  db: Database;
+  local: LocalState;
+  templates?: string;
+  extensions?: Extensions;
+  log?: (event: string, fields: Record<string, string | number>) => void;
+  hasClientFixture: () => boolean;
+  validate: (projectId: string, graph: Graph, mode?: 'run' | 'draft') => void;
+  workspacePolicyChanged: (id: string) => void;
+};
+
+export type WorkflowCreate = { value: Workflow; id?: string; note?: string };
+export type WorkflowUpdate = { value: Workflow; expectedVersion: number; note?: string };
+export type AgentCreate = { value: AgentDefinition; id?: string; note?: string };
+export type AgentUpdate = { value: AgentDefinition; expectedVersion: number; note?: string };
+
+type Role = { id: string; version: number; value: AgentDefinition; project: boolean };
+
+const bundledTemplates = fileURLToPath(new URL('../../../templates', import.meta.url));
+
+/**
+ * Owns project directories: `.weave/` manifests, versioned resources, run mirrors, template
+ * copies, directory moves and the merged per-project catalog handed to a run.
+ */
+export class Projects {
+  private readonly templates: ProjectTemplates;
+
+  constructor(private readonly deps: ProjectDeps) {
+    this.templates = new ProjectTemplates(deps.templates ?? bundledTemplates);
+  }
+
+  templatesSummary() {
+    return this.templates.list();
+  }
+
+  recent(): RecentProject[] {
+    return this.deps.local.recent();
+  }
+
+  forget(projectId: string) {
+    this.deps.local.forget(projectId);
+    return { projectId, forgotten: true as const };
+  }
+
+  // ---------------------------------------------------------------------------
+  // Locating and reading projects
+  // ---------------------------------------------------------------------------
+
+  locate(projectId: string): { path: string; manifest: ProjectManifest } {
+    const candidates: string[] = [];
+    try {
+      candidates.push(this.deps.library.current('workspaces', projectId).value.path);
+    } catch {
+      // A moved or copied project may only be discoverable through the recent list.
+    }
+    const recent = this.deps.local.entry(projectId);
+    if (recent) candidates.push(recent.path);
+    for (const candidate of candidates) {
+      let path: string;
+      try {
+        path = realpathSync(candidate);
+      } catch {
+        continue;
+      }
+      const manifest = tryManifestAt(path);
+      if (manifest && manifest.id === projectId) return { path, manifest };
+    }
+    throw Error('PROJECT_NOT_FOUND');
+  }
+
+  manifest(projectId: string): ProjectManifest {
+    return this.locate(projectId).manifest;
+  }
+
+  isProjectWorkspace(projectId: string) {
+    try {
+      this.locate(projectId);
+      return true;
+    } catch {
+      return false;
+    }
+  }
+
+  ensureWorkspace(projectId: string): Versioned<Workspace> {
+    const { path, manifest } = this.locate(projectId);
+    return this.ensureWorkspaceAt(projectId, path, manifest);
+  }
+
+  private ensureWorkspaceAt(
+    projectId: string,
+    path: string,
+    manifest: ProjectManifest,
+  ): Versioned<Workspace> {
+    const existing = this.deps.db.resource<Workspace>('workspaces', projectId);
+    if (existing && !existing.deleted) return existing;
+    const value: Workspace = { name: manifest.name, path, grants: { ...defaultGrants } };
+    // A previously deleted workspace row must be revived with its recorded version.
+    return this.deps.library.publish(
+      'workspaces',
+      value,
+      projectId,
+      existing?.version ?? 0,
+    ) as Versioned<Workspace>;
+  }
+
+  private resources<T>(path: string, kind: ResourceKind): Resource<T>[] {
+    return listResourceFiles<T>(path, kind).map((file) => {
+      const latest = latestVersion(file);
+      return { id: file.id, version: latest.version, value: latest.value };
+    });
+  }
+
+  info(projectId: string): ProjectInfo {
+    const { path, manifest } = this.locate(projectId);
+    const workspace = this.ensureWorkspaceAt(projectId, path, manifest);
+    return {
+      id: manifest.id,
+      name: manifest.name,
+      path,
+      createdAt: manifest.createdAt,
+      updatedAt: manifest.updatedAt,
+      ...(manifest.defaultModelId ? { defaultModelId: manifest.defaultModelId } : {}),
+      ...(manifest.template ? { template: manifest.template } : {}),
+      handoffs: manifest.handoffs,
+      workflows: this.resources<Workflow>(path, 'workflow'),
+      agents: this.resources<AgentDefinition>(path, 'agent'),
+      modules: this.resources<ProjectModule>(path, 'module'),
+      contexts: this.resources<ProjectContext>(path, 'context'),
+      runs: this.runsAt(projectId, path),
+      missing: this.missing(manifest, path),
+      workspaceVersion: workspace.version,
+    };
+  }
+
+  // ---------------------------------------------------------------------------
+  // Create, open, update, close
+  // ---------------------------------------------------------------------------
+
+  create(input: ProjectCreate): ProjectInfo {
+    if (!input || typeof input !== 'object') throw Error('INVALID_PROJECT');
+    const name = typeof input.name === 'string' ? input.name.trim() : '';
+    if (!name) throw Error('INVALID_NAME');
+    const path = existingDirectory(input.path, true);
+    let templateId: string | undefined;
+    if (input.templateId !== undefined) {
+      if (typeof input.templateId !== 'string') throw Error('INVALID_TEMPLATE');
+      templateId = input.templateId.trim() || undefined;
+    }
+    const template: ProjectTemplate | undefined = templateId
+      ? this.templates.get(templateId)
+      : this.templates.get('blank');
+    if (templateId && !template) throw Error('TEMPLATE_NOT_FOUND');
+    let defaultModelId: string | undefined;
+    if (input.defaultModelId !== undefined && input.defaultModelId !== null) {
+      if (typeof input.defaultModelId !== 'string') throw Error('MODEL_NOT_FOUND');
+      const model = this.checkModel(input.defaultModelId);
+      defaultModelId = model.id;
+    }
+    const weave = weaveDir(path);
+    if (existsPath(weave)) {
+      if (tryManifestAt(path)) throw new Conflict('PROJECT_EXISTS');
+      throw Error('PROJECT_FORMAT_UNKNOWN');
+    }
+    ensureWritable(path);
+    const id = randomUUID();
+    const now = new Date().toISOString();
+    const manifest: ProjectManifest = {
+      format: PROJECT_FORMAT,
+      id,
+      name,
+      createdAt: now,
+      updatedAt: now,
+      ...(defaultModelId ? { defaultModelId } : {}),
+      ...(template
+        ? { template: { id: template.id, name: template.name, version: template.version } }
+        : {}),
+      handoffs: template ? structuredClone(template.handoffs) : [],
+    };
+    const temp = join(path, '.weave.tmp-' + randomUUID());
+    try {
+      for (const kind of ['workflows', 'agents', 'runs'] as const) {
+        mkdirSync(join(temp, kind), { recursive: true });
+      }
+      for (const workflow of template?.workflows ?? [])
+        this.writeTemplateResource(temp, 'workflow', workflow.id, workflow.value, now, template!.name);
+      for (const agent of template?.agents ?? [])
+        this.writeTemplateResource(temp, 'agent', agent.id, agent.value, now, template!.name);
+      atomicWrite(join(temp, 'project.json'), JSON.stringify(manifest, null, 2) + '\n');
+      renameSync(temp, weave);
+    } catch (error) {
+      try {
+        rmSync(temp, { recursive: true, force: true });
+      } catch {
+        // Ignore cleanup failures; the project was never renamed into place.
+      }
+      throw writeError(error);
+    }
+    let workspaceCreated = false;
+    try {
+      this.deps.library.publish('workspaces', { name, path, grants: { ...defaultGrants } }, id, 0);
+      workspaceCreated = true;
+      this.deps.local.touchRecent({
+        projectId: id,
+        path,
+        name,
+        lastOpenedAt: now,
+        templateId: template?.id,
+      });
+    } catch (error) {
+      try {
+        if (workspaceCreated) {
+          const row = this.deps.db.resource<Workspace>('workspaces', id);
+          if (row && !row.deleted) this.deps.db.publish('workspaces', id, row.version, row.value, true);
+        }
+      } catch {
+        // Best effort rollback of the machine-local workspace row.
+      }
+      try {
+        this.deps.local.forget(id);
+      } catch {
+        // Recent state is written atomically; a failed write leaves the previous list.
+      }
+      try {
+        rmSync(weave, { recursive: true, force: true });
+      } catch {
+        // Ignore cleanup failures; the project was never recorded.
+      }
+      throw error;
+    }
+    return this.info(id);
+  }
+
+  private writeTemplateResource(
+    weave: string,
+    kind: 'workflow' | 'agent',
+    id: string,
+    value: unknown,
+    now: string,
+    templateName: string,
+  ) {
+    const resourceId = safeId(id);
+    const raw = value as { name?: unknown } | null;
+    const name = typeof raw?.name === 'string' && raw.name.trim() ? raw.name : resourceId;
+    const file: ProjectResourceFile<unknown> = {
+      format: RESOURCE_FORMAT,
+      kind,
+      id: resourceId,
+      name,
+      versions: [
+        {
+          version: 1,
+          createdAt: now,
+          note: '来自模板 ' + templateName,
+          value: structuredClone(value),
+        },
+      ],
+    };
+    atomicWrite(
+      join(weave, resourceCollection(kind), resourceId + '.json'),
+      JSON.stringify(file, null, 2) + '\n',
+    );
+  }
+
+  open(input: ProjectOpen): ProjectInfo {
+    if (!input || typeof input !== 'object') throw Error('INVALID_DIRECTORY');
+    const path = existingDirectory(input.path);
+    const manifest = tryManifestAt(path);
+    if (!manifest) throw Error('PROJECT_FORMAT_UNKNOWN');
+    const saveAs = input.saveAs === true;
+    const old = this.existingCopy(manifest.id, path);
+    if (old && !saveAs) throw new Conflict('PROJECT_COPY_DETECTED ' + old.path);
+    if (old && saveAs) return this.saveAsCopy(manifest, path);
+    return this.adopt(manifest, path);
+  }
+
+  private existingCopy(projectId: string, path: string): { path: string } | undefined {
+    const candidates = new Set<string>();
+    const recent = this.deps.local.entry(projectId);
+    if (recent) candidates.add(recent.path);
+    try {
+      candidates.add(this.deps.library.current('workspaces', projectId).value.path);
+    } catch {
+      // The workspace row may already have been moved to this path.
+    }
+    for (const candidate of candidates) {
+      let real: string;
+      try {
+        real = realpathSync(candidate);
+      } catch {
+        continue;
+      }
+      if (real === path) continue;
+      const manifest = tryManifestAt(real);
+      if (manifest && manifest.id === projectId) return { path: real };
+    }
+    return undefined;
+  }
+
+  private saveAsCopy(manifest: ProjectManifest, path: string): ProjectInfo {
+    const weave = weaveDir(path);
+    ensureWritable(weave);
+    const now = new Date().toISOString();
+    const id = randomUUID();
+    const next: ProjectManifest = { ...manifest, id, createdAt: now, updatedAt: now };
+    let workspaceCreated = false;
+    try {
+      writeManifestFile(path, next);
+      this.deps.library.publish(
+        'workspaces',
+        { name: next.name, path, grants: { ...defaultGrants } },
+        id,
+        0,
+      );
+      workspaceCreated = true;
+      this.deps.local.touchRecent({
+        projectId: id,
+        path,
+        name: next.name,
+        lastOpenedAt: now,
+        templateId: next.template?.id,
+      });
+      return this.info(id);
+    } catch (error) {
+      try {
+        writeManifestFile(path, manifest);
+      } catch {
+        // The original manifest remains the source of truth if restoring it fails.
+      }
+      try {
+        if (workspaceCreated) {
+          const row = this.deps.db.resource<Workspace>('workspaces', id);
+          if (row && !row.deleted) this.deps.db.publish('workspaces', id, row.version, row.value, true);
+        }
+      } catch {
+        // Best effort.
+      }
+      try {
+        this.deps.local.forget(id);
+      } catch {
+        // Best effort.
+      }
+      throw writeError(error);
+    }
+  }
+
+  private adopt(manifest: ProjectManifest, path: string): ProjectInfo {
+    const existing = this.deps.db.resource<Workspace>('workspaces', manifest.id);
+    let moved = false;
+    if (!existing || existing.deleted) {
+      this.ensureWorkspaceAt(manifest.id, path, manifest);
+    } else {
+      let samePath = existing.value.path === path;
+      if (!samePath) {
+        try {
+          samePath = realpathSync(existing.value.path) === path;
+        } catch {
+          samePath = false;
+        }
+      }
+      if (!samePath) {
+        // The old directory is gone (or no longer holds this project): the old authorization
+        // cannot be reused for the new location.
+        const { roots: _roots, ...rest } = existing.value;
+        const value: Workspace = {
+          ...rest,
+          name: manifest.name,
+          path,
+          grants: { ...defaultGrants },
+        };
+        this.deps.library.publish('workspaces', value, manifest.id, existing.version);
+        moved = true;
+      } else if (existing.value.path !== path || existing.value.name !== manifest.name) {
+        this.deps.library.publish(
+          'workspaces',
+          { ...existing.value, name: manifest.name, path },
+          manifest.id,
+          existing.version,
+        );
+      }
+    }
+    this.deps.local.touchRecent({
+      projectId: manifest.id,
+      path,
+      name: manifest.name,
+      templateId: manifest.template?.id,
+    });
+    if (moved) this.deps.workspacePolicyChanged(manifest.id);
+    return this.info(manifest.id);
+  }
+
+  update(projectId: string, input: ProjectUpdate): ProjectInfo {
+    if (!input || typeof input !== 'object') throw Error('INVALID_PROJECT');
+    const { path, manifest } = this.locate(projectId);
+    const next: ProjectManifest = { ...manifest, handoffs: [...manifest.handoffs] };
+    if (input.name !== undefined) {
+      const name = typeof input.name === 'string' ? input.name.trim() : '';
+      if (!name) throw Error('INVALID_NAME');
+      next.name = name;
+    }
+    const rawModel = (input as { defaultModelId?: unknown }).defaultModelId;
+    if (rawModel !== undefined) {
+      if (rawModel === null) delete next.defaultModelId;
+      else {
+        if (typeof rawModel !== 'string') throw Error('MODEL_NOT_FOUND');
+        next.defaultModelId = this.checkModel(rawModel).id;
+      }
+    }
+    next.updatedAt = new Date().toISOString();
+    ensureWritable(weaveDir(path));
+    try {
+      writeManifestFile(path, next);
+    } catch (error) {
+      throw writeError(error);
+    }
+    const workspace = this.deps.db.resource<Workspace>('workspaces', projectId);
+    if (workspace && !workspace.deleted && workspace.value.name !== next.name) {
+      try {
+        this.deps.library.publish(
+          'workspaces',
+          { ...workspace.value, name: next.name },
+          projectId,
+          workspace.version,
+        );
+      } catch (error) {
+        try {
+          writeManifestFile(path, manifest);
+        } catch {
+          // Keep the updated manifest if restoring the old one fails.
+        }
+        throw error;
+      }
+    }
+    const recent = this.deps.local.entry(projectId);
+    if (recent) {
+      this.deps.local.touchRecent({
+        projectId,
+        path,
+        name: next.name,
+        lastOpenedAt: recent.lastOpenedAt,
+        templateId: next.template?.id,
+      });
+    }
+    return this.info(projectId);
+  }
+
+  close(projectId: string) {
+    return { id: projectId, closed: true as const };
+  }
+
+  // ---------------------------------------------------------------------------
+  // Directory moves
+  // ---------------------------------------------------------------------------
+
+  private activeRuns(projectId: string) {
+    return this.deps.db
+      .runs<Summary>()
+      .filter((row) => row.workspaceId === projectId && !terminal(row.status)).length;
+  }
+
+  movePreview(projectId: string, targetInput: unknown): MovePreview {
+    const { path: from } = this.locate(projectId);
+    const to = existingDirectory(targetInput);
+    const contents = readdirSync(weaveDir(from)).sort();
+    const target = tryManifestAt(to);
+    return {
+      projectId,
+      from,
+      to,
+      contents,
+      kept: ['.weave.bak', '源目录 .weave 重命名为 .weave.bak（保留可恢复副本）', '源目录业务文件保持不变'],
+      requiresReauth: ['目录授权', '附加目录授权', '工具授权'],
+      activeRuns: this.activeRuns(projectId),
+      ...(target ? { target: { projectId: target.id, name: target.name, path: to } } : {}),
+    };
+  }
+
+  move(projectId: string, targetInput: unknown, expectedVersion: number): ProjectInfo {
+    const { path: from, manifest } = this.locate(projectId);
+    const to = existingDirectory(targetInput);
+    if (to === from || to.startsWith(weaveDir(from) + sep)) throw Error('INVALID_DIRECTORY');
+    const ws = this.ensureWorkspaceAt(projectId, from, manifest);
+    if (expectedVersion !== ws.version) throw new Conflict('VERSION_CONFLICT', ws.version);
+    const targetWeave = weaveDir(to);
+    if (existsPath(targetWeave)) {
+      const target = tryManifestAt(to);
+      if (target) throw new Conflict('PROJECT_EXISTS ' + target.id);
+      throw new Conflict('PROJECT_PATH_OCCUPIED');
+    }
+    if (this.activeRuns(projectId) > 0) throw new Conflict('RUN_ACTIVE');
+    ensureWritable(to);
+    const temp = join(to, '.weave.tmp-' + randomUUID());
+    const previousRecent = this.deps.local.entry(projectId);
+    let targetCreated = false;
+    let backupName: string | undefined;
+    let workspaceUpdated = false;
+    const restoreWorkspace = () => {
+      if (!workspaceUpdated) return;
+      try {
+        const current = this.deps.db.resource<Workspace>('workspaces', projectId);
+        if (current && !current.deleted)
+          this.deps.db.publish('workspaces', projectId, current.version, ws.value);
+      } catch {
+        // Best effort rollback of the workspace path.
+      }
+    };
+    try {
+      copyWeaveDirectory(weaveDir(from), temp);
+      const copied = readManifestFrom(temp);
+      if (!copied || copied.id !== manifest.id) throw Error('COPY_VERIFY_FAILED');
+      if (existsPath(targetWeave)) {
+        const target = tryManifestAt(to);
+        throw target ? new Conflict('PROJECT_EXISTS ' + target.id) : new Conflict('PROJECT_PATH_OCCUPIED');
+      }
+      renameSync(temp, targetWeave);
+      targetCreated = true;
+      let backup = join(from, '.weave.bak');
+      if (existsPath(backup)) {
+        const stamp = Date.now();
+        backup = join(from, '.weave.bak-' + stamp);
+        for (let i = 1; existsPath(backup); i++) backup = join(from, '.weave.bak-' + stamp + '-' + i);
+      }
+      renameSync(weaveDir(from), backup);
+      backupName = backup;
+      const { roots: _roots, ...rest } = ws.value;
+      const value: Workspace = {
+        ...rest,
+        name: manifest.name,
+        path: to,
+        grants: { ...defaultGrants },
+      };
+      this.deps.library.publish('workspaces', value, projectId, ws.version);
+      workspaceUpdated = true;
+      this.deps.local.touchRecent({
+        projectId,
+        path: to,
+        name: manifest.name,
+        templateId: manifest.template?.id,
+      });
+    } catch (error) {
+      restoreWorkspace();
+      if (backupName) {
+        try {
+          renameSync(backupName, weaveDir(from));
+        } catch {
+          // The source backup remains at its .weave.bak name if it cannot be restored.
+        }
+      }
+      if (targetCreated) {
+        try {
+          rmSync(targetWeave, { recursive: true, force: true });
+        } catch {
+          // Best effort rollback of the copied directory.
+        }
+      }
+      try {
+        rmSync(temp, { recursive: true, force: true });
+      } catch {
+        // Ignore.
+      }
+      try {
+        if (previousRecent)
+          this.deps.local.touchRecent({
+            projectId,
+            path: previousRecent.path,
+            name: previousRecent.name,
+            lastOpenedAt: previousRecent.lastOpenedAt,
+            templateId: previousRecent.templateId,
+          });
+        else this.deps.local.forget(projectId);
+      } catch {
+        // Best effort recent restore.
+      }
+      if (
+        error instanceof Error &&
+        /^[A-Z_]{3,}/.test(error.message) &&
+        !(error as NodeJS.ErrnoException).code
+      )
+        throw error;
+      throw writeError(error);
+    }
+    this.deps.workspacePolicyChanged(projectId);
+    return this.info(projectId);
+  }
+
+  // ---------------------------------------------------------------------------
+  // Versioned project resources (workflows and agents)
+  // ---------------------------------------------------------------------------
+
+  workflows(projectId: string): Resource<Workflow>[] {
+    const { path } = this.locate(projectId);
+    return this.resources<Workflow>(path, 'workflow');
+  }
+
+  workflow(projectId: string, workflowId: string, version?: number): Resource<Workflow> {
+    return this.resource<Workflow>(projectId, 'workflow', workflowId, version);
+  }
+
+  workflowForm(projectId: string, workflowId: string, version?: number) {
+    const workflow = this.resource<Workflow>(projectId, 'workflow', workflowId, version);
+    return runInputs(workflow.value.graph, handlers(this.catalog(projectId), this.deps.extensions ?? {}));
+  }
+
+  agents(projectId: string): Resource<AgentDefinition>[] {
+    const { path } = this.locate(projectId);
+    return this.resources<AgentDefinition>(path, 'agent');
+  }
+
+  agent(projectId: string, agentId: string, version?: number): Resource<AgentDefinition> {
+    return this.resource<AgentDefinition>(projectId, 'agent', agentId, version);
+  }
+
+  private resource<T>(
+    projectId: string,
+    kind: ResourceKind,
+    idInput: string,
+    version?: number,
+  ): Resource<T> {
+    const { path } = this.locate(projectId);
+    const id = safeId(idInput);
+    const file = readResourceFile<T>(path, kind, id);
+    if (!file) throw Error('RESOURCE_NOT_FOUND ' + kind + '/' + id);
+    if (version !== undefined) {
+      const found = file.versions.find((entry) => entry.version === version);
+      if (!found) throw Error('VERSION_UNAVAILABLE ' + kind + '/' + id + '@' + version);
+      return { id: file.id, version: found.version, value: found.value };
+    }
+    const latest = latestVersion(file);
+    return { id: file.id, version: latest.version, value: latest.value };
+  }
+
+  createWorkflow(projectId: string, input: WorkflowCreate): Resource<Workflow> {
+    const { path } = this.locate(projectId);
+    const value = this.workflowValue(input?.value);
+    this.deps.validate(projectId, value.graph, 'draft');
+    return this.saveResource<Workflow>(path, 'workflow', {
+      id: input?.id,
+      value,
+      note: input?.note,
+    });
+  }
+
+  updateWorkflow(projectId: string, workflowId: string, input: WorkflowUpdate): Resource<Workflow> {
+    const { path } = this.locate(projectId);
+    const value = this.workflowValue(input?.value);
+    this.deps.validate(projectId, value.graph, 'draft');
+    this.versionNumber(input?.expectedVersion);
+    return this.saveResource<Workflow>(path, 'workflow', {
+      id: safeId(workflowId),
+      value,
+      expectedVersion: input.expectedVersion,
+      note: input?.note,
+    });
+  }
+
+  deleteWorkflow(projectId: string, workflowId: string, expectedVersion?: number) {
+    const { path } = this.locate(projectId);
+    if (expectedVersion !== undefined) this.versionNumber(expectedVersion);
+    return this.deleteResource(path, 'workflow', workflowId, expectedVersion);
+  }
+
+  createAgent(projectId: string, input: AgentCreate): Resource<AgentDefinition> {
+    const { path } = this.locate(projectId);
+    const value = this.agentValue(input?.value);
+    return this.saveResource<AgentDefinition>(path, 'agent', {
+      id: input?.id,
+      value,
+      note: input?.note,
+    });
+  }
+
+  updateAgent(projectId: string, agentId: string, input: AgentUpdate): Resource<AgentDefinition> {
+    const { path } = this.locate(projectId);
+    const value = this.agentValue(input?.value);
+    this.versionNumber(input?.expectedVersion);
+    return this.saveResource<AgentDefinition>(path, 'agent', {
+      id: safeId(agentId),
+      value,
+      expectedVersion: input.expectedVersion,
+      note: input?.note,
+    });
+  }
+
+  deleteAgent(projectId: string, agentId: string, expectedVersion?: number) {
+    const { path } = this.locate(projectId);
+    if (expectedVersion !== undefined) this.versionNumber(expectedVersion);
+    return this.deleteResource(path, 'agent', agentId, expectedVersion);
+  }
+
+  private versionNumber(value: unknown) {
+    if (!Number.isSafeInteger(value) || (value as number) < 0) throw Error('INVALID_VERSION');
+    return value as number;
+  }
+
+  private saveResource<T extends { name: string }>(
+    path: string,
+    kind: 'workflow' | 'agent',
+    options: { id?: string; value: T; expectedVersion?: number; note?: string },
+  ): Resource<T> {
+    ensureWritable(weaveDir(path));
+    const id = options.id !== undefined ? safeId(options.id) : randomUUID();
+    const file = resourceFile(path, kind, id);
+    const current = readResourceFile<T>(path, kind, id);
+    if (!current && existsPath(file)) throw Error('INVALID_RESOURCE');
+    const latest = current ? latestVersion(current) : undefined;
+    if (options.expectedVersion !== undefined) {
+      if (!current || !latest) throw Error('RESOURCE_NOT_FOUND ' + kind + '/' + id);
+      if (latest.version !== options.expectedVersion)
+        throw new Conflict('VERSION_CONFLICT', latest.version);
+    } else if (current) {
+      throw new Conflict('VERSION_CONFLICT', latest!.version);
+    }
+    if (options.note !== undefined && typeof options.note !== 'string') throw Error('INVALID_NOTE');
+    const version = (latest?.version ?? 0) + 1;
+    const now = new Date().toISOString();
+    const entry = {
+      version,
+      createdAt: now,
+      ...(options.note ? { note: options.note } : {}),
+      value: structuredClone(options.value),
+    };
+    const next: ProjectResourceFile<T> = current
+      ? { ...current, name: options.value.name, versions: [...current.versions, entry] }
+      : { format: RESOURCE_FORMAT, kind, id, name: options.value.name, versions: [entry] };
+    try {
+      writeResourceFile(path, next);
+    } catch (error) {
+      throw writeError(error);
+    }
+    return { id, version, value: structuredClone(options.value) };
+  }
+
+  private deleteResource(
+    path: string,
+    kind: 'workflow' | 'agent',
+    idInput: string,
+    expectedVersion?: number,
+  ) {
+    ensureWritable(weaveDir(path));
+    const id = safeId(idInput);
+    const current = readResourceFile<unknown>(path, kind, id);
+    if (!current) throw Error('RESOURCE_NOT_FOUND ' + kind + '/' + id);
+    const latest = latestVersion(current);
+    if (expectedVersion !== undefined && latest.version !== expectedVersion)
+      throw new Conflict('VERSION_CONFLICT', latest.version);
+    try {
+      removeResourceFile(path, kind, id);
+    } catch (error) {
+      throw writeError(error);
+    }
+    return { id, deleted: true as const };
+  }
+
+  private workflowValue(value: unknown): Workflow {
+    if (!value || typeof value !== 'object' || Array.isArray(value)) throw Error('INVALID_RESOURCE');
+    const raw = value as Record<string, unknown>;
+    if (typeof raw.name !== 'string' || !raw.name.trim()) throw Error('INVALID_RESOURCE');
+    if (Object.keys(raw).some((key) => !['name', 'graph', 'layout'].includes(key)))
+      throw Error('INVALID_WORKFLOW_FIELD');
+    const layout = raw.layout;
+    if (
+      layout != null &&
+      (typeof layout !== 'object' ||
+        Array.isArray(layout) ||
+        Object.values(layout as Record<string, unknown>).some((point) => {
+          const p = point as Record<string, unknown> | null;
+          return !p || !Number.isFinite(p.x) || !Number.isFinite(p.y);
+        }))
+    )
+      throw Error('INVALID_LAYOUT');
+    json(value);
+    return structuredClone({
+      name: raw.name,
+      graph: raw.graph,
+      ...(layout != null ? { layout } : {}),
+    }) as Workflow;
+  }
+
+  private agentValue(value: unknown): AgentDefinition {
+    if (!value || typeof value !== 'object' || Array.isArray(value)) throw Error('INVALID_RESOURCE');
+    const raw = value as Record<string, unknown>;
+    if (typeof raw.name !== 'string' || !raw.name.trim()) throw Error('INVALID_RESOURCE');
+    if (typeof raw.systemPrompt !== 'string' || !raw.systemPrompt.trim())
+      throw Error('INVALID_AGENT_TEMPLATE');
+    for (const key of ['tools', 'optionalTools'] as const) {
+      const list = raw[key];
+      if (
+        list != null &&
+        (!Array.isArray(list) || list.some((name) => typeof name !== 'string' || !builtins.includes(name)))
+      )
+        throw Error('INVALID_AGENT_TEMPLATE');
+    }
+    if (raw.maxSteps != null && (!Number.isSafeInteger(raw.maxSteps) || (raw.maxSteps as number) < 1))
+      throw Error('INVALID_AGENT_TEMPLATE');
+    if (raw.parallel != null && (!Number.isSafeInteger(raw.parallel) || (raw.parallel as number) < 1))
+      throw Error('INVALID_AGENT');
+    if (
+      raw.resultBudget != null &&
+      (!Number.isSafeInteger(raw.resultBudget) || (raw.resultBudget as number) < 0)
+    )
+      throw Error('INVALID_AGENT');
+    if (raw.temperature != null && !Number.isFinite(raw.temperature)) throw Error('INVALID_AGENT');
+    if (raw.enableFinishTask != null && typeof raw.enableFinishTask !== 'boolean')
+      throw Error('INVALID_AGENT');
+    if (raw.maxOutput != null && (!Number.isSafeInteger(raw.maxOutput) || (raw.maxOutput as number) < 1))
+      throw Error('INVALID_AGENT');
+    if (raw.model != null) {
+      if (typeof raw.model !== 'string' || !raw.model.trim()) throw Error('MODEL_NOT_FOUND');
+      this.checkModel(raw.model);
+    }
+    json(value);
+    return structuredClone(raw) as unknown as AgentDefinition;
+  }
+
+  private checkModel(id: string) {
+    if (typeof id !== 'string' || !id.trim()) throw Error('MODEL_NOT_FOUND');
+    const row = this.deps.db.resource<{ name: string }>('models', id);
+    if (!row || row.deleted) throw Error('MODEL_NOT_FOUND ' + id);
+    return row;
+  }
+
+  // ---------------------------------------------------------------------------
+  // Project catalog and missing dependencies
+  // ---------------------------------------------------------------------------
+
+  roleIds(projectId: string): Set<string> {
+    const { path } = this.locate(projectId);
+    return new Set(listResourceFiles<AgentDefinition>(path, 'agent').map((file) => file.id));
+  }
+
+  /** Merge machine-level resources with project files; project resources win on equal IDs. */
+  catalog(projectId: string): Catalog {
+    const { path, manifest } = this.locate(projectId);
+    const base = this.deps.library.catalog();
+    const workflows = this.resources<Workflow>(path, 'workflow');
+    const agentFiles = listResourceFiles<AgentDefinition>(path, 'agent');
+    const projectWorkflowIds = new Set(workflows.map((row) => row.id));
+    const projectAgentIds = new Set(agentFiles.map((file) => file.id));
+    const agents: Resource<AgentDefinition>[] = [];
+    for (const file of [...agentFiles].sort((a, b) => a.id.localeCompare(b.id))) {
+      for (const version of [...file.versions].sort((a, b) => b.version - a.version)) {
+        const value = structuredClone(version.value);
+        if (!value.model && manifest.defaultModelId) value.model = manifest.defaultModelId;
+        agents.push({ id: file.id, version: version.version, value });
+      }
+    }
+    return {
+      providers: base.providers,
+      models: base.models,
+      workspaces: base.workspaces,
+      'agent-templates': [
+        ...agents,
+        ...base['agent-templates'].filter((row) => !projectAgentIds.has(row.id)),
+      ],
+      workflows: [...workflows, ...base.workflows.filter((row) => !projectWorkflowIds.has(row.id))],
+    };
+  }
+
+  private missing(manifest: ProjectManifest, path: string): MissingDependency[] {
+    const out: MissingDependency[] = [];
+    const keys = new Set<string>();
+    const add = (kind: MissingDependency['kind'], id: string, reason: string) => {
+      const key = kind + '|' + id;
+      if (keys.has(key)) return;
+      keys.add(key);
+      out.push({ kind, id, reason });
+    };
+    const base = this.deps.library.catalog();
+    const models = new Map(base.models.map((row) => [row.id, row]));
+    const providers = new Map(base.providers.map((row) => [row.id, row]));
+    const libraryAgents = new Map(base['agent-templates'].map((row) => [row.id, row]));
+    const projectsAgents = new Map(
+      listResourceFiles<AgentDefinition>(path, 'agent').map((file) => [file.id, file]),
+    );
+    const referenced: { id: string; version?: number }[] = [];
+    const visit = (graph: Graph | undefined) => {
+      if (!Array.isArray(graph?.nodes)) return;
+      for (const node of graph.nodes) {
+        if (node?.type === 'subgraph' && node.config?.graph) visit(node.config.graph as Graph);
+        if (node?.type !== 'agent') continue;
+        const template = node.config?.template;
+        if (typeof template !== 'string' || !template) continue;
+        const rawVersion = node.config?.version;
+        const version =
+          rawVersion != null && Number.isSafeInteger(Number(rawVersion)) ? Number(rawVersion) : undefined;
+        referenced.push({ id: template, version });
+      }
+    };
+    for (const workflow of this.resources<Workflow>(path, 'workflow')) visit(workflow.value?.graph);
+    const roles = new Map<string, Role>();
+    const projectRole = (
+      file: ProjectResourceFile<AgentDefinition>,
+      version?: number,
+    ): Role | undefined => {
+      if (version !== undefined) {
+        const found = file.versions.find((entry) => entry.version === version);
+        return found
+          ? { id: file.id, version: found.version, value: found.value, project: true }
+          : undefined;
+      }
+      const latest = file.versions.at(-1);
+      return latest
+        ? { id: file.id, version: latest.version, value: latest.value, project: true }
+        : undefined;
+    };
+    const libraryRole = (id: string, version?: number): Role | undefined => {
+      if (version !== undefined) {
+        const row = this.deps.db.resource<AgentDefinition>('agent-templates', id, version);
+        return row && !row.deleted
+          ? { id, version: row.version, value: row.value, project: false }
+          : undefined;
+      }
+      const latest = libraryAgents.get(id);
+      return latest ? { id, version: latest.version, value: latest.value, project: false } : undefined;
+    };
+    for (const ref of referenced) {
+      const file = projectsAgents.get(ref.id);
+      let found: Role | undefined;
+      if (file) {
+        found = projectRole(file, ref.version);
+        if (!found) {
+          add(
+            'agent',
+            ref.id,
+            ref.version !== undefined ? `AGENT_VERSION_MISSING v${ref.version}` : 'AGENT_NOT_FOUND',
+          );
+          continue;
+        }
+      } else {
+        found = libraryRole(ref.id, ref.version);
+        if (!found) {
+          add(
+            'agent',
+            ref.id,
+            ref.version !== undefined ? `AGENT_VERSION_MISSING v${ref.version}` : 'AGENT_NOT_FOUND',
+          );
+          continue;
+        }
+      }
+      roles.set(`${found.project ? 'p' : 'l'}|${found.id}|${found.version}`, found);
+    }
+    for (const file of projectsAgents.values()) {
+      const found = projectRole(file);
+      if (found) roles.set(`p|${found.id}|${found.version}`, found);
+    }
+    for (const role of roles.values()) {
+      const modelId = role.value.model ?? (role.project ? manifest.defaultModelId : undefined) ?? 'default';
+      const model = models.get(modelId);
+      if (!model) {
+        add('model', modelId, `MODEL_NOT_FOUND ${role.id}`);
+        continue;
+      }
+      const provider = providers.get(model.value.providerId);
+      if (!provider) {
+        add('model', modelId, `PROVIDER_NOT_FOUND ${role.id}`);
+        continue;
+      }
+      if (!this.deps.hasClientFixture() && !this.deps.library.credential(provider.id, provider.value))
+        add('credential', provider.id, `MISSING_CREDENTIAL ${modelId}`);
+    }
+    return out;
+  }
+
+  // ---------------------------------------------------------------------------
+  // Run mirrors and per-project history
+  // ---------------------------------------------------------------------------
+
+  runs(projectId: string): ProjectRun[] {
+    const { path } = this.locate(projectId);
+    return this.runsAt(projectId, path);
+  }
+
+  private runsAt(projectId: string, path: string): ProjectRun[] {
+    const rows = this.deps.db
+      .runs<Summary>()
+      .filter((row) => row.workspaceId === projectId)
+      .map((row) => ({ ...row, live: true }));
+    const seen = new Set(rows.map((row) => row.id));
+    const files = listRunFilesAt(path)
+      // A save-as copy keeps its run files unchanged, so the directory location is authoritative.
+      .filter((file) => !seen.has(file.id))
+      .map((file) => ({ ...file.summary, live: false }));
+    return [...rows, ...files].sort(
+      (a, b) => b.createdAt.localeCompare(a.createdAt) || a.id.localeCompare(b.id),
+    );
+  }
+
+  readRun(projectId: string, runId: string): ProjectRunFile | undefined {
+    const { path } = this.locate(projectId);
+    let file: ProjectRunFile | undefined;
+    try {
+      file = readRunFileAt(path, runId);
+    } catch {
+      return;
+    }
+    if (!file || file.id !== runId) return;
+    return file;
+  }
+
+  removeRunFile(projectId: string, runId: string) {
+    try {
+      const { path } = this.locate(projectId);
+      try {
+        removeRunFileAt(path, runId);
+      } catch (error) {
+        this.deps.log?.('project.run.remove_failed', {
+          run: runId,
+          code: String((error as Error)?.message ?? error).slice(0, 120),
+        });
+      }
+    } catch {
+      // The project may no longer be locatable; there is no mirror file to remove.
+    }
+  }
+
+  /** Write the latest committed job to `.weave/runs/`; failures never interrupt a run. */
+  writeRun(job: Job, summary: Summary) {
+    try {
+      const workspace = this.deps.library.current('workspaces', job.workspaceId).value;
+      const manifest = tryManifestAt(workspace.path);
+      if (!manifest || manifest.id !== job.workspaceId) return;
+      const file: ProjectRunFile = {
+        format: RUN_FORMAT,
+        id: job.run.id,
+        projectId: job.workspaceId,
+        createdAt: job.createdAt,
+        updatedAt: job.updatedAt,
+        summary,
+        snapshot: job,
+      };
+      writeRunFileAt(workspace.path, file);
+    } catch (error) {
+      this.deps.log?.('project.run.mirror_failed', {
+        run: job.run.id,
+        code: String((error as Error)?.message ?? error).slice(0, 120),
+      });
+    }
+  }
+
+  traceRun(job: Job, after = 0, limit = 100, node?: string, invocation?: string, evidence?: string) {
+    const all = projectTrace(job).filter(
+      (row) =>
+        (!node || row.nodeInvocationId === node) &&
+        (!evidence ||
+          ((row.detail as Record<string, unknown>)?.tools as Record<string, unknown>[] | undefined)?.some(
+            (tool) => tool.evidenceRef === evidence,
+          )) &&
+        (!invocation ||
+          row.id === invocation ||
+          (row.detail as Record<string, unknown>)?.invocationId === invocation),
+    );
+    const entries = all.slice(after, after + limit);
+    return { entries, more: after + entries.length < all.length, next: after + entries.length };
+  }
+}

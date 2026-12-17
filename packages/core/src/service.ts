@@ -6,6 +6,7 @@ import { Database, Conflict } from '@weave/dao';
 import {
   createWorkflow,
   endpoints,
+  prepareRun,
   terminal,
   frames,
   slots,
@@ -18,16 +19,27 @@ import { WriteCoordinator } from '@weave/tool-file';
 import { redactor } from '@weave/log';
 import { Library, item } from './catalog';
 import { Runtime, Limiter, allSlots, evidence, type Config, type Job } from './runtime';
-import { handlers, checkGraph, type Extensions } from './handlers';
+import { handlers, checkGraphMode, type Extensions } from './handlers';
 import { canReconcile, summary, trace, snapshot } from './projection';
 import { Events } from './events';
 import { Repositories } from './repositories';
 import { install, business } from './templates';
-import type { Summary, Handoff, Workspace, ShellPolicy, ShellDecision } from './public';
+import { LocalState } from './local-state';
+import { Projects } from './projects';
+import type {
+  Catalog,
+  ProjectRunStart,
+  Summary,
+  Handoff,
+  Workspace,
+  ShellPolicy,
+  ShellDecision,
+} from './public';
 
 export type Options = {
   filename?: string;
   templates?: string;
+  stateDir?: string;
   worktrees?: string;
   defaults?: ConstructorParameters<typeof Library>[1];
   client?: Config['client'];
@@ -39,6 +51,7 @@ export type Options = {
   log?: (event: string, fields: Record<string, string | number>) => void;
 };
 type Session = { job: Job; rt: Runtime; engine: ReturnType<typeof createWorkflow> };
+type Prepared = { graph: Graph; input: Values; resolved: Values };
 type Start = {
   handoff?: Handoff;
   workflowId: string;
@@ -55,6 +68,8 @@ export class Service {
   readonly events: Events;
   readonly documents: Documents;
   readonly ext: Extensions;
+  readonly local: LocalState;
+  readonly projects: Projects;
   private config: Config;
   private live = new Map<string, Session>();
   private pending = new Set<string>();
@@ -64,12 +79,15 @@ export class Service {
   private shutdown = new AbortController();
   constructor(private options: Options = {}) {
     this.db = new Database(options.filename);
-    this.library = new Library(this.db, options.defaults);
+    this.local = new LocalState(options.stateDir);
+    this.library = new Library(this.db, options.defaults, this.local);
     this.ext = options.extensions ?? (options.templates ? business : {});
     if (options.templates) install(this.db, options.templates);
     this.events = new Events(this.db);
-    this.repositories = new Repositories(this.library, (id) => this.load(id), (id) =>
-      this.events.publish({ runId: id, type: 'delivery.changed', payload: {} }),
+    this.repositories = new Repositories(
+      this.library,
+      (id) => this.load(id),
+      (id) => this.events.publish({ runId: id, type: 'delivery.changed', payload: {} }),
     );
     this.config = {
       library: this.library,
@@ -83,6 +101,22 @@ export class Service {
     this.documents = new Documents(this.db, this.library, this.config.locks, (runId) =>
       this.events.publish({ runId, type: 'artifact.changed', payload: {} }),
     );
+    this.projects = new Projects({
+      library: this.library,
+      db: this.db,
+      local: this.local,
+      templates: options.templates,
+      extensions: this.ext,
+      log: options.log,
+      hasClientFixture: () => !!options.client,
+      validate: (projectId, graph, mode) => {
+        this.validateProject(projectId, graph, mode);
+      },
+      workspacePolicyChanged: (id) => this.workspacePolicyChanged(id),
+    });
+  }
+  get hasClientFixture() {
+    return !!this.options.client;
   }
   get filter() {
     return redactor(this.library.secrets());
@@ -111,6 +145,7 @@ export class Service {
       ...Object.keys(job.interactions).map((id) => ['interaction', id] as [string, string]),
       ...Object.keys(job.operations).map((id) => ['operation', id] as [string, string]),
     ];
+    const savedSummary = this.filter.clean(summary(next));
     const result = this.db.transaction(() => {
       if (event === 'document.published' && slot?.state.document)
         this.documents.register(job, slot.state.document as Document);
@@ -120,15 +155,21 @@ export class Service {
         try {
           if (!source) throw Error('MISSING_DESIGN');
           this.documents.design(job.workspaceId, source);
+          const project = this.projects.isProjectWorkspace(job.workspaceId);
+          const explicit = project ? this.projectCatalog(job.workspaceId) : undefined;
           handoff.runId = this.db.savepoint(
             () =>
-              this.start({
-                workflowId: handoff.workflowId,
-                workspaceId: job.workspaceId,
-                version: handoff.version,
-                title: job.title + ' · 执行',
-                inputs: { [handoff.input]: { id: source.id, version: source.version } },
-              }).id,
+              this.start(
+                {
+                  workflowId: handoff.workflowId,
+                  workspaceId: job.workspaceId,
+                  version: handoff.version,
+                  title: job.title + ' · 执行',
+                  inputs: { [handoff.input]: { id: source.id, version: source.version } },
+                },
+                explicit?.catalog,
+                explicit?.protectedRoles,
+              ).id,
           );
         } catch (e) {
           handoff.error = (e as Error).message;
@@ -138,7 +179,7 @@ export class Service {
         id: run.id,
         expectedVersion: before,
         status: run.status,
-        summary: this.filter.clean(summary(next)),
+        summary: savedSummary,
         snapshot: next,
         links,
         ready,
@@ -152,6 +193,14 @@ export class Service {
     this.db.afterCommit(() => {
       this.events.publish(result.event);
       this.options.log?.(event, { run: run.id, seq: job.seq, status: run.status });
+      try {
+        this.projects.writeRun(next, savedSummary);
+      } catch (error) {
+        this.options.log?.('project.run.mirror_failed', {
+          run: run.id,
+          code: String((error as Error)?.message ?? error).slice(0, 120),
+        });
+      }
     });
   }
   private build(job: Job) {
@@ -229,22 +278,33 @@ export class Service {
       }
     }
   }
-  start(input: Start) {
-    const catalog = this.library.catalog();
+  private projectCatalog(projectId: string) {
+    return {
+      catalog: this.projects.catalog(projectId),
+      protectedRoles: this.projects.roleIds(projectId),
+    };
+  }
+  private permissiveRecords() {
+    return Object.fromEntries(Object.keys(this.ext.records ?? {}).map((key) => [key, () => true] as const));
+  }
+  start(input: Start, explicit?: Catalog, protectedRoles?: Set<string>, prepared?: Prepared) {
+    const catalog = explicit ?? this.library.catalog();
     const workspace = item(catalog, 'workspaces', input.workspaceId);
     const workflow = item(catalog, 'workflows', input.workflowId);
-    this.library.pinRoles(catalog, workflow.value.graph);
+    this.library.pinRoles(catalog, workflow.value.graph, protectedRoles);
     if (input.version != null && input.version !== workflow.version)
       throw new Conflict('VERSION_CONFLICT', workflow.version);
+    const graph = prepared?.graph ?? workflow.value.graph;
     const now = new Date().toISOString();
-    const title = String(input.title || input.inputs?.task || input.inputs?.brief || workflow.value.name)
+    const titleInputs = prepared ? prepared.resolved : input.inputs;
+    const title = String(input.title || titleInputs?.task || titleInputs?.brief || workflow.value.name)
       .trim()
       .slice(0, 160);
     const job: Job = {
       format,
       workflowId: workflow.id,
       workflowVersion: workflow.version,
-      workflow: workflow.value,
+      workflow: prepared ? { ...workflow.value, graph } : workflow.value,
       workspaceId: workspace.id,
       version: 0,
       seq: 0,
@@ -252,7 +312,7 @@ export class Service {
       agents: {},
       operations: {},
       trace: [],
-      startInputs: structuredClone(input.inputs ?? {}),
+      startInputs: structuredClone(prepared ? prepared.resolved : (input.inputs ?? {})),
       catalog,
       createdAt: now,
       updatedAt: now,
@@ -265,7 +325,7 @@ export class Service {
       const shape = endpoints(target.value.graph);
       if (
         target.version !== version ||
-        endpoints(workflow.value.graph).outputs[output] !== 'DesignSpec' ||
+        endpoints(graph).outputs[output] !== 'DesignSpec' ||
         shape.inputs[port] !== 'DesignSpec' ||
         Object.entries(shape.inputs).some(([k, t]) => k !== port && !t.endsWith('?'))
       )
@@ -274,11 +334,8 @@ export class Service {
     }
     const s = this.build(job);
     s.rt.current();
-    const inputs = structuredClone(input.inputs ?? {});
-    const fields = workflow.value.graph.nodes.find((n) => n.type === 'start')?.config.outputs as Record<
-      string,
-      string
-    >;
+    const inputs = structuredClone(prepared ? prepared.input : (input.inputs ?? {}));
+    const fields = graph.nodes.find((n) => n.type === 'start')?.config.outputs as Record<string, string>;
     for (const [name, type] of Object.entries(fields ?? {})) {
       if (['RepositoryBase', 'TaskPlan'].includes(type.replace(/\?$/, '')) && inputs[name] != null)
         throw Error('INTERNAL_PORT');
@@ -290,7 +347,7 @@ export class Service {
         inputs[name] = doc.value;
       }
     }
-    job.run = s.engine.create(workflow.value.graph, inputs);
+    job.run = s.engine.create(graph, inputs);
     this.persist(job, 'run.created');
     this.db.afterCommit(() => {
       this.live.set(job.run.id, s);
@@ -298,12 +355,61 @@ export class Service {
     });
     return { ...summary(job), runId: job.run.id };
   }
+  startProject(projectId: string, input: ProjectRunStart) {
+    this.projects.ensureWorkspace(projectId);
+    const { catalog, protectedRoles } = this.projectCatalog(projectId);
+    const workflow = item(catalog, 'workflows', input.workflowId);
+    if (input.version != null && input.version !== workflow.version)
+      throw new Conflict('VERSION_CONFLICT', workflow.version);
+    const manifest = this.projects.manifest(projectId);
+    const prepared = prepareRun(
+      workflow.value.graph,
+      handlers(catalog, this.ext),
+      this.permissiveRecords(),
+      input.inputs ?? {},
+    );
+    const handoffRow = manifest.handoffs.find((handoff) => handoff.from === input.workflowId);
+    let handoff: Handoff | undefined;
+    if (handoffRow) {
+      const target = catalog.workflows.find((row) => row.id === handoffRow.to);
+      if (!target) throw Error('INVALID_HANDOFF');
+      handoff = {
+        workflowId: handoffRow.to,
+        version: target.version,
+        input: handoffRow.input,
+        output: handoffRow.output,
+      };
+    }
+    return this.start(
+      {
+        workflowId: input.workflowId,
+        version: input.version,
+        workspaceId: projectId,
+        inputs: input.inputs ?? {},
+        title: input.title,
+        ...(handoff ? { handoff } : {}),
+      },
+      catalog,
+      protectedRoles,
+      prepared,
+    );
+  }
   rerun(id: string, expected: number) {
     const job = this.load(id);
     if (job.version !== expected) throw new Conflict('VERSION_CONFLICT', job.version);
-    if (job.run.status !== 'failed' || !job.startInputs || job.cleanup?.length ||
-        Object.values(job.operations).some((op) => op.status === 'unknown'))
+    if (
+      job.run.status !== 'failed' ||
+      !job.startInputs ||
+      job.cleanup?.length ||
+      Object.values(job.operations).some((op) => op.status === 'unknown')
+    )
       throw Error('RERUN_UNAVAILABLE');
+    if (this.projects.isProjectWorkspace(job.workspaceId))
+      return this.startProject(job.workspaceId, {
+        workflowId: job.workflowId,
+        inputs: job.startInputs,
+        title: job.title,
+      });
     return this.start({
       workflowId: job.workflowId,
       workspaceId: job.workspaceId,
@@ -317,8 +423,16 @@ export class Service {
       },
     });
   }
-  validate(graph: Graph) {
-    checkGraph(this.library.pinRoles(this.library.catalog(), graph), graph, this.ext);
+  validate(graph: Graph, catalog?: Catalog, mode: 'run' | 'draft' = 'run') {
+    const target = catalog ?? this.library.catalog();
+    this.library.pinRoles(target, graph);
+    checkGraphMode(target, graph, this.ext, undefined, mode);
+    return { valid: true };
+  }
+  validateProject(projectId: string, graph: Graph, mode: 'run' | 'draft' = 'run') {
+    const catalog = this.projects.catalog(projectId);
+    this.library.pinRoles(catalog, graph, this.projects.roleIds(projectId));
+    checkGraphMode(catalog, graph, this.ext, undefined, mode);
     return { valid: true };
   }
   private schedule(id: string) {
@@ -368,8 +482,10 @@ export class Service {
     const job = this.load(id);
     const view = snapshot(job);
     const workspace = this.db.resource<Workspace>('workspaces', job.workspaceId);
-    const mode = !workspace || workspace.deleted || workspace.value.path !== view.workspace.path
-      ? 'deny' : workspace.value.grants.shell ?? 'ask';
+    const mode =
+      !workspace || workspace.deleted || workspace.value.path !== view.workspace.path
+        ? 'deny'
+        : (workspace.value.grants.shell ?? 'ask');
     const override = job.shellPolicy ?? 'workspace';
     view.shell = {
       override,
@@ -468,7 +584,11 @@ export class Service {
       )
         throw new Conflict('STALE_INTERACTION');
       if (decision !== undefined) {
-        if (draft || item.kind !== 'shell_approval' || !['approve', 'reject', 'approve_run'].includes(decision))
+        if (
+          draft ||
+          item.kind !== 'shell_approval' ||
+          !['approve', 'reject', 'approve_run'].includes(decision)
+        )
           throw Error('INVALID_SHELL_DECISION');
         if (decision !== 'reject' && rt.current().grants.shell === 'deny') throw Error('SHELL_FORBIDDEN');
         const question = item.questions[0];
@@ -549,10 +669,14 @@ export class Service {
       });
   }
   remove(id: string, expected: number) {
+    const job = this.load(id);
     const view = this.snapshot(id);
     if (!view.actions.includes('delete')) throw new Conflict('RUN_ACTIVE');
     this.db.remove(id, expected);
-    this.db.afterCommit(() => this.live.delete(id));
+    this.db.afterCommit(() => {
+      this.live.delete(id);
+      this.projects.removeRunFile(job.workspaceId, id);
+    });
     return { id, deleted: true };
   }
   async close() {

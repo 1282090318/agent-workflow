@@ -105,6 +105,7 @@ export type PublicFrame = {
 };
 export type Handoff = { workflowId: string; version: number; output: string; input: string };
 export type Snapshot = Summary & {
+  live?: boolean;
   shell?: { override: ShellPolicy; effective: Policy };
   usage: {
     input: number;
@@ -171,3 +172,5 @@ export type PublicSpeaker = {
   discussion: string;
   topic: string;
 };
+
+export * from './project-types';
