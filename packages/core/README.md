@@ -58,9 +58,10 @@ try {
 | `GET /projects/:id/move-preview`、`POST /projects/:id/move` | 目录迁移预览与执行 |
 | `GET/POST /projects/:id/workflows`、`GET/PUT/DELETE /projects/:id/workflows/:id` | 工作流版本与布局 |
 | `GET /projects/:id/workflows/:id/form` | 运行表单字段，包含入口端口与公开输入节点 |
-| `POST /projects/:id/validate` | 整图校验；保存时由服务端做 draft 校验 |
+| `POST /projects/:id/validate` | 整图校验；保存时由服务端做 draft 校验；传 `workflowId` 且 `mode:'run'` 时检查调用环 |
 | `GET/POST/PUT/DELETE /projects/:id/agents[/:id]` | 工程角色定义与版本 |
 | `POST /projects/:id/agents/test` | 用当前定义或已保存角色试运行，返回工具、回复、命名输出与缺项；不写运行记录 |
+| `GET/POST/PUT/DELETE /projects/:id/modules[/:id]` | 工程模块图与版本；新模块需要包含入口/出口的有效图，公开端口由 `endpoints` 推导 |
 | `GET /projects/:id/library/agents` | 合并工程、全局与内置角色，返回作用域、版本、引用位置和最新定义 |
 | `POST /projects/:id/library/agents/import`、`publish` | 从内置/全局复制到工程，或把工程角色发布到全局；处理 id、名称与版本冲突 |
 | `GET /projects/:id/library/agents/:id/references`、`POST .../remove` | 查看引用；被引用时要求替换角色或取消，替换后重写工作流版本 |
@@ -95,6 +96,16 @@ Agent 通过结束工具 `finish_task({outputs})` 提交命名输出；`outputs`
 Agent 运行前，`beforePrepare` 按池的读取规则注入：`first` 只在首个业务请求前注入已有条目；`each` 后续请求继续注入新增或更新版本的条目（按 `invocationId + entryId + version` 去重）；`manual` 不注入。上下文工具按接口权限暴露：`context_search`/`context_read` 需要读权限，`context_add`/`context_update`/`context_delete` 需要写权限；只写接口没有搜索/读取工具，跨接口越权返回 `FORBIDDEN`。自动写入按 `rules.write` 记录用户输入、最终/中间回复、工具调用与结果，使用稳定键去重，等待恢复不重复。工具与自动写入都不触发图调度。
 
 条目按字符数计容量，pinned 条目在压缩时保留。超容量时保留全部条目并置 `warning=OVER_CAPACITY`；`POST .../compress` 用配置的压缩模型和提示词把未固定条目压缩成一条 `summary` 条目，成功清除告警，失败保留原文并置 `warning=COMPRESSION_FAILED`。手动清空要求 `confirm: true` 且 `scope` 与池范围一致，确认后移除全部条目。API、注入、工具结果和快照输出都过滤已登记凭据。
+
+模块或子流程的非根帧内，`scope: 'run'` 的上下文池使用 `${frameId}:${poolId}` 作为运行内键，使同一模块的多个实例各自持有局部池；根帧的本次运行池按 poolId 共享。`project|workflow` 池和显式传入的上下文引用仍共享工程资源。局部池条目保留在本次 Job 与快照直到运行结束。
+
+### 工程模块与工作流调用
+
+工程模块资源 `ProjectModule` 由 `{name, description?, graph, layout?}` 组成；新模块必须包含一个入口和至少一个出口，公开端口由 `endpoints(graph)` 推导（入口输出为输入、出口输入为输出）。`Projects` 提供模块 CRUD 与全版本历史，`ProjectInfo.workflowHistory/moduleHistory` 和 `Catalog.projectWorkflows/projectModules` 携带工程内全部版本；`LibraryModule` 增加 `versions`、`inputs/outputs` 与 `editable`（工程模块可编辑，内置特殊模块只读）。`DELETE` 模块不会自动修改引用工作流。
+
+`module` 节点优先解析工程模块（先于内置特殊模块）：`config` 为 `{name, implementation?, projectModule?, constants?}`，`implementation` 固定版本、缺省最新；端点为模块图 endpoints，执行返回展开子帧并在子帧完成后自动发布结果（`Description.auto`），子流程等待/取消沿用引擎子帧机制。内置模块仍按原处理器和手动 child 管理。旧无 graph 模块可列出/编辑但不能作为节点调用；与内置同名且无有效图时回退内置。
+
+`call` 节点 `config = {workflowId, version?, constants?}`，目标解析自同工程 `projectWorkflows`，版本缺省最新；端口与执行同工程模块一样来自目标图 endpoints 并自动展开。`Service.start`（含 `startProject`、handoff、rerun）和带 `workflowId` 的严格 `validateProject` 在启动前调用 `checkWorkflowRecursion`，遍历根图、子图、call 目标与工程模块图，按 `(kind,id,version)` 判环并报 `WORKFLOW_RECURSION <名称 (id)> -> ...`；draft 保存和 draft 校验跳过递归检测。固定旧版本的 call/module 在目标升级后仍使用旧图；跟随最新且端口被删时由图校验报错。
 
 ## 运行与恢复
 

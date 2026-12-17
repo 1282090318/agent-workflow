@@ -100,4 +100,8 @@
 
 上下文作用范围、自动注入/写入规则、工具权限和快照字段见 [Core 上下文池段落](../../packages/core/README.md#上下文池与共享记忆)。运行快照中的 `contexts` 与 `contextInjections` 供运行详情与上下文页展示，不改变仍可写的池。
 
+工程模块接口位于 `/projects/:id/modules`：`GET/POST` 列表与创建，`GET/PUT/DELETE /:moduleId` 读取（可带 `?version=`）、保存新版本与删除；POST body `{value, id?, note?}`，PUT body `{value, expectedVersion, note?}`。新模块必须包含有效入口/出口图，公开端口由 `endpoints` 推导；`value` 只接受 `name`、`description`、`graph`、`layout`。`LibraryModule` 增加 `versions`、`inputs/outputs` 和 `editable`；`ProjectInfo` 增加全部版本的 `workflowHistory` 与 `moduleHistory`。
+
+`POST /projects/:id/validate` 支持 body `{graph, mode?, workflowId?}`；带 `workflowId` 且 `mode` 为 `run`（缺省）时遍历工程工作流、工程模块与子图检测调用环，错误为 `WORKFLOW_RECURSION <名称 (id)> -> ...`；`#draft` 模式跳过。工作流保存仍为 draft，启动运行和浏览器“校验”可触发递归检查；`call` 节点的固定旧版本在目标升级后仍解析旧图，跟随最新且目标删去端口时由端口校验报错。
+
 `POST /api/v1/providers/:id/test` 对指定模型发送一次最小请求。缺少凭据返回 HTTP 200 的 `{ok:false, code:'MISSING_CREDENTIAL', requestSent:false}`；失败码包括 `AUTH_FAILED`、`MODEL_OR_ADDRESS_NOT_FOUND`、`ADDRESS_UNREACHABLE`、`CAPABILITY_MISMATCH` 和 `PROVIDER_ERROR`。响应只包含固定中文说明，不含上游错误正文或凭据。

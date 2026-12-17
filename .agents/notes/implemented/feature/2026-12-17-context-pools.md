@@ -12,7 +12,7 @@ Agent 的私有 `Memory` 只属于一个实例：同模板创建的两个实例�
 
 - 画布上的上下文池节点无输入，输出 `read`（`ContextRead`）、`write`（`ContextWrite`）和 `readwrite`（`ContextReadWrite`）三个访问引用 `{pool, access, scope}`。Agent 定义的 `contexts` 接口按访问权生成 `ContextRead?`/`ContextWrite?`/`ContextReadWrite?` 输入端口；`contextGrants` 取接口声明与引用权限的交集，未连接接口不参与运行。端口类型不匹配的连线在保存或运行前被拒绝。
 - `ProjectContext` 保存名称、说明、作用范围、容量、初始内容、`rules.read`、`rules.write`、压缩设置、条目、告警和更新时间，资源位于 `.weave/contexts/<poolId>.json`。条目包含 id、版本、写入者、来源、时间、固定标记和幂等键。默认 `scope: 'run'`、容量 4000 字符、自动读取 `each`、自动写入用户输入和最终回复、无初始条目。
-- 作用范围按生命周期区分：`project` 跨工作流和运行持久；`workflow` 持久但绑定一个工作流；`run` 在每次新运行初始化；`subgraph` 在每次进入子图帧初始化。持久池条目写入资源并在运行快照中保留副本；运行/子图池条目只存在于 `Job.contexts`，新运行不继承，历史运行仍可查看其快照。保存工作流时扫描图（含子图）中的上下文节点，创建缺失资源、补齐工作流绑定，已有配置不覆盖；`workflow` 范围的 poolId 被其他工作流复用时拒绝保存。
+- 作用范围按生命周期区分：`project` 跨工作流和运行持久；`workflow` 持久但绑定一个工作流；`run` 在每次新运行初始化；`subgraph` 在每次进入子图帧初始化。非根帧（模块或子流程实例）内的 `run` 池使用 `${frameId}:${poolId}` 作为运行内键，使同一模块的多个实例互不共享局部池；根帧 run 池仍按 poolId 共享。持久池条目写入资源并在运行快照中保留副本；运行/子图池条目只存在于 `Job.contexts`，新运行不继承，历史运行仍可查看其快照。保存工作流时扫描图（含子图）中的上下文节点，创建缺失资源、补齐工作流绑定，已有配置不覆盖；`workflow` 范围的 poolId 被其他工作流复用时拒绝保存。
 - Agent 运行前通过 `Bindings.beforePrepare` 注入上下文：`first` 只在本次调用首个业务请求前注入已有条目；`each` 在每次请求前补充本次调用尚未交付的新条目或更新版本，事件 ID 含调用、池、条目和版本；`manual` 不注入。Agent 的工具组按权限建立：`context_search`/`context_read` 需要读权限，`context_add`/`context_update`/`context_delete` 需要写权限；只写接口不暴露搜索/读取工具，跨接口越权返回 `FORBIDDEN`。一次性写工具和自动写入都不改变图状态。
 - 自动写入在每次 Agent 推进返回后和终态执行，按 `rules.write` 选择事件：用户输入、最终回复、其余业务回复、工具调用和工具结果。写入键为 `user:<inv>`、`reply:<inv>:final`、`reply:<inv>:<requestId>:intermediate`、`tool:<inv>:<entryKey>:call|result`，同键已存在时不重复追加；变化后写入检查点，确保等待/重启恢复不重复。并发追加在进程内同步提交，重复加载后条目保持一致。
 - 容量按 Unicode 字符数计算，pinned 条目在压缩中保留。超容量时保留全部原文并设置 `warning='OVER_CAPACITY'`；压缩由 `POST .../compress` 显式触发，使用配置的压缩模型/提示词把未固定条目替换成一条 `source:'summary'` 条目，成功清除告警，失败保留原文并设置 `warning='COMPRESSION_FAILED'`。自动写入不隐式调用压缩模型。手动清空要求 `confirm:true` 且 `scope` 与池范围一致，确认后移除全部条目（包括 pinned）。
@@ -29,7 +29,7 @@ Agent 的私有 `Memory` 只属于一个实例：同模板创建的两个实例�
 
 ## Consequences
 
-上下文池的读取和写入完全由连线和接口访问权决定，只写 Agent 无法通过搜索或读取工具读回；跨 Agent 的结论在同池下可见，但需要前一个 Agent 完成并把事件写入池。自动注入只覆盖新增/更新条目，早期条目依赖 Agent 私有历史或主动工具读取；`first` 在恢复后不会重新注入首请求之外的条目。持久池资源每次条目变化都追加资源版本，文件随写入次数增长；运行/子图池条目随 Job 保存，快照会随运行文件增长。压缩需要额外模型调用，失败时只设告警而不丢原文；`testAgent` 试运行暂不解析工作流中的上下文连线。当前子图池按 poolId 存放在 Job 中，串行和重复进入已隔离，两个同时运行的子图共用同一 poolId 时仍共享状态；多池顺序暂按资源/节点顺序展示，未提供拖拽排序。
+上下文池的读取和写入完全由连线和接口访问权决定，只写 Agent 无法通过搜索或读取工具读回；跨 Agent 的结论在同池下可见，但需要前一个 Agent 完成并把事件写入池。自动注入只覆盖新增/更新条目，早期条目依赖 Agent 私有历史或主动工具读取；`first` 在恢复后不会重新注入首请求之外的条目。持久池资源每次条目变化都追加资源版本，文件随写入次数增长；运行/子图池条目随 Job 保存，快照会随运行文件增长。压缩需要额外模型调用，失败时只设告警而不丢原文；`testAgent` 试运行暂不解析工作流中的上下文连线。`scope:'subgraph'` 池仍按 poolId 存放在 Job 中，串行和重复进入已隔离，两个同时运行的子图共用同一 poolId 时仍共享状态；模块实例内的 `run` 池已按 frame 隔离。模块保存时不扫描模块图内的上下文节点，工程/工作流范围的池在首次运行执行上下文节点时才创建或绑定。多池顺序暂按资源/节点顺序展示，未提供拖拽排序。
 
 ## Testing
 
