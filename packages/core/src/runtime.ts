@@ -73,6 +73,7 @@ import type {
   Workflow,
   Trace,
   ShellPolicy,
+  RerunOrigin,
 } from './public';
 import { Library, item, resolveModel, builtins } from './catalog';
 import {
@@ -120,6 +121,7 @@ export type Job = {
   contextConfig?: Record<string, RuntimeContextPoolConfig>;
   teams?: Record<string, TeamState>;
   teamSerial?: number;
+  rerunOf?: RerunOrigin;
 };
 export type Config = {
   library: Library;

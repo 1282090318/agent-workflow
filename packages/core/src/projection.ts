@@ -38,6 +38,7 @@ export function summary(j: Job): Summary {
     createdAt: j.createdAt,
     updatedAt: j.updatedAt,
     pending: Object.values(j.interactions).filter((i) => i.status === 'Pending').length,
+    ...(j.rerunOf ? { rerunOf: structuredClone(j.rerunOf) } : {}),
   };
 }
 export function canReconcile(j: Job, o: Operation) {

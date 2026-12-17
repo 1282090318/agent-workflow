@@ -99,6 +99,13 @@ export type NodeType = {
     outputs?: Record<string, { description?: string; maxConnections?: number }>;
   };
 };
+export type RerunOrigin = {
+  runId: string;
+  slotId: string;
+  node: string;
+  label?: string;
+  only?: boolean;
+};
 export type Summary = {
   id: string;
   version: number;
@@ -110,6 +117,7 @@ export type Summary = {
   createdAt: string;
   updatedAt: string;
   pending: number;
+  rerunOf?: RerunOrigin;
 };
 export type Operation = {
   id: string;
@@ -123,6 +131,68 @@ export type Operation = {
   status: 'unknown' | 'confirmed' | 'partial' | 'absent';
   evidence?: unknown;
   version: number;
+};
+export type RerunOptions = {
+  slotId: string;
+  only?: boolean;
+  inputs?: Values;
+};
+export type RerunRequest = RerunOptions & { expectedVersion: number };
+export type RerunPreviewNode = {
+  node: string;
+  label?: string;
+  status: NodeStatus;
+};
+export type RerunPreviewInput = {
+  port: string;
+  type: string;
+  required: boolean;
+  supplied: boolean;
+  source?: 'original' | 'upstream' | 'constant' | 'override';
+};
+export type RerunPreviewIssue = {
+  code: string;
+  message: string;
+  node?: string;
+  port?: string;
+  path?: string;
+  ports?: string[];
+  operation?: string;
+  kind?: string;
+  status?: string;
+  sourceNode?: string;
+};
+export type RerunPreviewOperation = {
+  id: string;
+  kind: string;
+  node?: string;
+  sourceNode?: string;
+  status: Operation['status'];
+};
+export type RerunPreview = {
+  projectId: string;
+  runId: string;
+  slotId: string;
+  node: string;
+  label?: string;
+  only: boolean;
+  reusable: RerunPreviewNode[];
+  reset: RerunPreviewNode[];
+  skipped: RerunPreviewNode[];
+  upstream: RerunPreviewNode[];
+  inputs: RerunPreviewInput[];
+  input?: Values;
+  issues: RerunPreviewIssue[];
+  changes: {
+    workflowVersion?: { original: number; current?: number; changed: boolean };
+    workspace?: string[];
+    grants?: string[];
+  };
+  operations: {
+    unresolved: RerunPreviewOperation[];
+    repeated: RerunPreviewOperation[];
+  };
+  executable: boolean;
 };
 export type PublicSlot = {
   id: string;
