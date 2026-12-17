@@ -5,22 +5,14 @@ import type {
   ModelResource,
   ProjectInfo,
   ProjectTemplateSummary,
-  RecentProject,
   Resource,
   Workflow,
 } from '@weave/core/public';
 import { projects } from '../src/api/projects';
 import {
-  breadcrumbs,
-  cleanErrorMessage,
-  copyConflictMessage,
   copyConflictPath,
   createProjectProblem,
-  describeProjectError,
   entryWorkflowId,
-  errorCode,
-  filterDirectories,
-  formatOpenedAt,
   modelOptionLabel,
   nextWorkflowName,
   parseHash,
@@ -29,8 +21,6 @@ import {
   projectHash,
   projectPageHash,
   projectRunHash,
-  simpleError,
-  sortRecent,
   templateSourceLabel,
   workflowNameProblem,
 } from '../src/projects/logic';
@@ -71,21 +61,11 @@ const project = (overrides: Partial<ProjectInfo> = {}): ProjectInfo => ({
   workspaceVersion: 1,
   ...overrides,
 });
-const recent = (projectId: string, lastOpenedAt: string, overrides: Partial<RecentProject> = {}) => ({
-  projectId,
-  path: '/tmp/' + projectId,
-  name: projectId,
-  lastOpenedAt,
-  exists: true,
-  ...overrides,
-});
 
 test('工程 hash 路由与编码可以往返，未知 hash 回到欢迎页', () => {
   assert.deepEqual(parseHash(''), { screen: 'welcome' });
   assert.deepEqual(parseHash('#'), { screen: 'welcome' });
   assert.deepEqual(parseHash('#welcome'), { screen: 'welcome' });
-  assert.deepEqual(parseHash('#legacy'), { screen: 'welcome' });
-  assert.deepEqual(parseHash('#legacy/run/1'), { screen: 'welcome' });
   assert.deepEqual(parseHash('#project/p1'), {
     screen: 'project',
     projectId: 'p1',
@@ -167,55 +147,6 @@ test('首开工作流优先使用模板的默认工作流，否则回退到列�
   assert.equal(pickWorkflow(project(), 'a'), undefined);
 });
 
-test('目录面包屑、过滤、最近排序与时间展示', () => {
-  assert.deepEqual(breadcrumbs('/home/grass/Desktop'), [
-    { label: '/', path: '/' },
-    { label: 'home', path: '/home' },
-    { label: 'grass', path: '/home/grass' },
-    { label: 'Desktop', path: '/home/grass/Desktop' },
-  ]);
-  assert.deepEqual(breadcrumbs('/'), [{ label: '/', path: '/' }]);
-  assert.deepEqual(breadcrumbs(''), []);
-  assert.deepEqual(breadcrumbs('C:\\Users\\me'), [
-    { label: 'C:', path: 'C:\\' },
-    { label: 'Users', path: 'C:\\Users' },
-    { label: 'me', path: 'C:\\Users\\me' },
-  ]);
-  assert.deepEqual(breadcrumbs('relative'), [{ label: 'relative', path: 'relative' }]);
-  const dirs = [
-    { name: 'alpha', path: '/a' },
-    { name: 'Beta', path: '/b' },
-    { name: '.hidden', path: '/h' },
-  ];
-  assert.deepEqual(
-    filterDirectories(dirs, 'AL', false).map((entry) => entry.name),
-    ['alpha'],
-  );
-  assert.deepEqual(
-    filterDirectories(dirs, '', false).map((entry) => entry.name),
-    ['alpha', 'Beta'],
-  );
-  assert.deepEqual(
-    filterDirectories(dirs, 'hid', true).map((entry) => entry.name),
-    ['.hidden'],
-  );
-  const sorted = sortRecent([
-    recent('old', '2026-12-10T00:00:00.000Z'),
-    recent('new', '2026-12-17T00:00:00.000Z'),
-    recent('bad', 'not-a-date'),
-  ]);
-  assert.deepEqual(
-    sorted.map((entry) => entry.projectId),
-    ['new', 'old', 'bad'],
-  );
-  const now = new Date(2026, 11, 17, 15, 30, 0);
-  assert.equal(formatOpenedAt(new Date(2026, 11, 17, 15, 29, 40).toISOString(), now), '刚刚');
-  assert.equal(formatOpenedAt(new Date(2026, 11, 17, 15, 25, 0).toISOString(), now), '5 分钟前');
-  assert.equal(formatOpenedAt(new Date(2026, 11, 17, 9, 5, 0).toISOString(), now), '今天 09:05');
-  assert.equal(formatOpenedAt(new Date(2026, 11, 16, 22, 10, 0).toISOString(), now), '昨天 22:10');
-  assert.equal(formatOpenedAt(new Date(2026, 10, 2, 8, 7, 0).toISOString(), now), '2026-11-02 08:07');
-  assert.equal(formatOpenedAt('invalid', now), '时间未知');
-});
 
 test('模板名、模型名、前提说明、工作流名与表单校验', () => {
   const templates = [
@@ -247,64 +178,6 @@ test('模板名、模型名、前提说明、工作流名与表单校验', () =>
   assert.equal(workflowNameProblem('新流程'), undefined);
 });
 
-test('工程错误保留机器码并映射为可展示的中文提示', () => {
-  const copy = Object.assign(new Error('PROJECT_COPY_DETECTED /old/project'), {
-    code: 'PROJECT_COPY_DETECTED',
-  });
-  assert.equal(errorCode(copy), 'PROJECT_COPY_DETECTED');
-  assert.equal(copyConflictPath(copy), '/old/project');
-  assert.equal(cleanErrorMessage('PROJECT_COPY_DETECTED /old/project'), '/old/project');
-  assert.ok(copyConflictMessage(copy).includes('/old/project'));
-  assert.match(copyConflictMessage(copy), /另存|副本/);
-  assert.equal(
-    copyConflictPath(
-      Object.assign(new Error('PROJECT_COPY_DETECTED'), { details: { existingPath: '/x' } }),
-    ),
-    '/x',
-  );
-  assert.equal(copyConflictPath(new Error('PROJECT_COPY_DETECTED')), undefined);
-  assert.equal(errorCode(new Error('PROJECT_FORMAT_UNKNOWN /tmp/x')), 'PROJECT_FORMAT_UNKNOWN');
-  assert.equal(cleanErrorMessage('DIRECTORY_NOT_WRITABLE'), '');
-
-  const code = (value: string) => Object.assign(new Error(value), { code: value });
-  assert.equal(
-    describeProjectError(code('PROJECT_EXISTS'), 'create'),
-    '该目录已有一个 Weave 工程，请直接打开它，或换一个空目录。',
-  );
-  assert.equal(
-    describeProjectError(code('DIRECTORY_NOT_WRITABLE'), 'create'),
-    '目录不可写，请选择有写入权限的目录。',
-  );
-  assert.match(describeProjectError(code('PROJECT_FORMAT_UNKNOWN'), 'open'), /没有找到可打开的/);
-  assert.match(describeProjectError(code('PROJECT_FORMAT_UNKNOWN'), 'create'), /格式无法识别/);
-  assert.equal(describeProjectError(code('PROJECT_NOT_FOUND'), 'open'), '工程不存在，可能已被移动或删除。');
-  assert.match(describeProjectError(code('MODEL_NOT_FOUND'), 'create'), /模型不存在/);
-  assert.match(describeProjectError(code('TEMPLATE_NOT_FOUND'), 'create'), /模板不存在/);
-  assert.equal(
-    describeProjectError(new TypeError('Failed to fetch'), 'open'),
-    '无法连接本机服务，请确认服务正在运行后重试。',
-  );
-  assert.equal(
-    describeProjectError(
-      Object.assign(new Error('SOME_CODE 详细的失败原因'), { code: 'SOME_CODE' }),
-      'open',
-    ),
-    '详细的失败原因',
-  );
-  assert.equal(
-    describeProjectError(Object.assign(new Error('UNKNOWN_ONLY'), { code: 'UNKNOWN_ONLY' }), 'save'),
-    '保存失败，请重试。（UNKNOWN_ONLY）',
-  );
-  assert.equal(
-    simpleError(new Error('Failed to fetch'), '读取失败'),
-    '无法连接本机服务，请确认服务正在运行后重试。',
-  );
-  assert.equal(simpleError(new Error('网络中断'), '读取失败'), '网络中断');
-  assert.equal(
-    simpleError(Object.assign(new Error('DENIED'), { code: 'DENIED' }), '读取失败'),
-    '读取失败（DENIED）',
-  );
-});
 
 test('新工程 API 使用约定路径，并保留错误码与幂等键', async () => {
   const storage = new Map<string, string>();

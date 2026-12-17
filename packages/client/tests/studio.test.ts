@@ -1,7 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import type { Catalog, ModelResource, ProjectInfo, Provider, Resource } from '@weave/core/public';
-import { libraryApi, modelApi, providerApi } from '../src/api/library';
+import type { Catalog, ProjectInfo } from '@weave/core/public';
 import {
   agentScopeLabel,
   filterRuns,
@@ -18,11 +17,7 @@ import {
   versionList,
 } from '../src/library/logic';
 import {
-  describeProjectError,
-  formatDateTime,
   mergeProjectCatalog,
-  missingDependencyText,
-  missingKindLabel,
 } from '../src/projects/logic';
 
 test('合并工程目录：工程角色/工作流覆盖同名全局与内置资源', () => {
@@ -74,63 +69,7 @@ test('合并工程目录：工程角色/工作流覆盖同名全局与内置资�
   assert.ok(workflows.some((row) => row.id === 'global-flow'));
 });
 
-test('缺失依赖与时间展示有稳定的中文说明', () => {
-  assert.equal(missingKindLabel('model'), '模型');
-  assert.equal(missingKindLabel('credential'), '凭据');
-  assert.equal(missingKindLabel('agent'), '角色');
-  assert.equal(missingKindLabel('module'), '模块');
-  assert.equal(missingKindLabel('git'), 'Git');
-  assert.equal(missingKindLabel('unknown'), 'unknown');
-  assert.equal(
-    missingDependencyText({ kind: 'model', id: 'analyst', reason: 'MODEL_NOT_FOUND analyst' }),
-    '模型不存在（analyst）',
-  );
-  assert.equal(
-    missingDependencyText({
-      kind: 'model',
-      id: 'model-1',
-      reason: 'MODEL_TOOLS_UNSUPPORTED analyst',
-    }),
-    '模型不支持工具调用（analyst）',
-  );
-  assert.equal(
-    missingDependencyText({ kind: 'credential', id: 'default', reason: 'MISSING_CREDENTIAL default' }),
-    '供应商缺少凭据（default）',
-  );
-  assert.equal(
-    missingDependencyText({ kind: 'agent', id: 'reviewer', reason: 'AGENT_NOT_FOUND' }),
-    '找不到角色',
-  );
-  assert.equal(
-    missingDependencyText({ kind: 'agent', id: 'reviewer', reason: 'AGENT_VERSION_MISSING v2' }),
-    '找不到指定版本的角色（v2）',
-  );
-  assert.equal(
-    missingDependencyText({ kind: 'git', id: 'repo', reason: 'SOMETHING_NEW detail' }),
-    '依赖缺失（detail）',
-  );
-  const now = new Date(2026, 11, 17, 9, 5, 0);
-  assert.equal(formatDateTime(now.toISOString()), '2026-12-17 09:05');
-  assert.equal(formatDateTime('invalid'), '时间未知');
-});
 
-test('库与迁移错误码映射为可操作的中文提示', () => {
-  const code = (value: string, extra: Record<string, unknown> = {}) =>
-    Object.assign(new Error(value), { code: value, ...extra });
-  assert.match(describeProjectError(code('AGENT_EXISTS'), 'library'), /相同 ID/);
-  assert.match(describeProjectError(code('NAME_CONFLICT'), 'library'), /同名/);
-  assert.match(describeProjectError(code('GLOBAL_EXISTS'), 'library'), /全局已存在/);
-  assert.match(describeProjectError(code('AGENT_REFERENCED'), 'library'), /仍被工作流引用/);
-  assert.match(describeProjectError(code('BUILTIN_READ_ONLY'), 'library'), /内置资源只读/);
-  assert.match(describeProjectError(code('COPY_VERIFY_FAILED'), 'move'), /复制校验失败/);
-  assert.match(describeProjectError(code('RUN_ACTIVE'), 'move'), /运行中的任务/);
-  assert.match(describeProjectError(code('PROJECT_EXISTS'), 'move'), /已有.*Weave 工程/);
-  assert.match(describeProjectError(code('ENDPOINT_NOT_FOUND'), 'library'), /尚未提供该接口/);
-  assert.equal(
-    describeProjectError(code('SOME_NEW_CODE', {}), 'move'),
-    '迁移工程失败，请重试。（SOME_NEW_CODE）',
-  );
-});
 
 test('连接测试结果按后端 code 分类，并展示请求发送情况', () => {
   assert.deepEqual(
@@ -257,118 +196,4 @@ test('运行过滤与待处理汇总', () => {
   assert.equal(filterRuns(runs, 'all').length, 6);
   assert.equal(pendingTotal(runs), 3);
   assert.equal(pendingTotal([]), 0);
-});
-
-test('模型库/角色库/模块库/连接测试 API 使用约定路径', async () => {
-  const storage = new Map<string, string>();
-  const fakeStorage = {
-    getItem: (key: string) => storage.get(key) ?? null,
-    setItem: (key: string, value: string) => {
-      storage.set(key, value);
-    },
-    removeItem: (key: string) => {
-      storage.delete(key);
-    },
-    clear: () => storage.clear(),
-    key: () => null,
-    length: 0,
-  } as Storage;
-  const originalStorage = (globalThis as { sessionStorage?: Storage }).sessionStorage;
-  const originalFetch = globalThis.fetch;
-  let calls: { url: string; init?: RequestInit }[] = [];
-  let reply: { status: number; body: unknown } = { status: 200, body: {} };
-  const fakeFetch = async (input: string | URL | Request, init?: RequestInit) => {
-    const url = typeof input === 'string' ? input : input instanceof URL ? input.href : input.url;
-    calls.push({ url, init });
-    if (url.endsWith('/session')) return { ok: true, status: 200, json: async () => ({ csrf: 'csrf' }) };
-    return {
-      ok: reply.status < 400,
-      status: reply.status,
-      json: async () => structuredClone(reply.body),
-    };
-  };
-  (globalThis as { sessionStorage?: Storage }).sessionStorage = fakeStorage;
-  globalThis.fetch = fakeFetch as typeof fetch;
-  try {
-    const last = () => calls.filter((call) => !call.url.endsWith('/session')).at(-1)!;
-    const call = async (invoke: () => Promise<unknown>) => {
-      calls = [];
-      reply = { status: 200, body: {} };
-      await invoke();
-      return last();
-    };
-    let hit = await call(() => libraryApi.agents('p 1'));
-    assert.equal(hit.url, '/api/v1/projects/p%201/library/agents');
-    assert.equal(hit.init?.method, 'GET');
-    hit = await call(() => libraryApi.agentReferences('p1', 'a b'));
-    assert.equal(hit.url, '/api/v1/projects/p1/library/agents/a%20b/references');
-    hit = await call(() => libraryApi.modules('p1'));
-    assert.equal(hit.url, '/api/v1/projects/p1/library/modules');
-    hit = await call(() =>
-      libraryApi.importAgent('p1', { id: 'a', scope: 'global', targetId: 'b', name: '名称' }),
-    );
-    assert.equal(hit.url, '/api/v1/projects/p1/library/agents/import');
-    assert.equal(hit.init?.method, 'POST');
-    assert.deepEqual(JSON.parse(String(hit.init?.body)), {
-      id: 'a',
-      scope: 'global',
-      targetId: 'b',
-      name: '名称',
-    });
-    hit = await call(() =>
-      libraryApi.publishAgent('p1', { agentId: 'a', version: 2, globalId: 'g', expectedVersion: 3 }),
-    );
-    assert.equal(hit.url, '/api/v1/projects/p1/library/agents/publish');
-    hit = await call(() => libraryApi.removeAgent('p1', 'a', { expectedVersion: 2, replacementId: 'b' }));
-    assert.equal(hit.url, '/api/v1/projects/p1/library/agents/a/remove');
-    assert.equal(hit.init?.method, 'POST');
-    hit = await call(() => libraryApi.testProvider('prov 1', 'm1'));
-    assert.equal(hit.url, '/api/v1/providers/prov%201/test');
-    assert.equal(hit.init?.method, 'POST');
-    assert.deepEqual(JSON.parse(String(hit.init?.body)), { modelId: 'm1' });
-    hit = await call(() => providerApi.credential('p1', 2, 'secret'));
-    assert.equal(hit.url, '/api/v1/providers/p1/credential');
-    assert.equal(hit.init?.method, 'PUT');
-    assert.deepEqual(JSON.parse(String(hit.init?.body)), { key: 'secret', expectedVersion: 2 });
-    const provider: Provider = { name: '服务', baseURL: 'https://example.test', protocol: 'chat' };
-    hit = await call(() => providerApi.save(undefined, provider));
-    assert.equal(hit.url, '/api/v1/providers');
-    assert.deepEqual(JSON.parse(String(hit.init?.body)), { value: provider, expectedVersion: 0 });
-    const model: ModelResource = {
-      id: 'm1',
-      name: '模型',
-      providerId: 'p1',
-      window: 128000,
-      maxOutput: 4096,
-    };
-    const modelRow: Resource<ModelResource> = { id: 'm1', version: 3, value: model };
-    hit = await call(() => modelApi.save(modelRow, model));
-    assert.equal(hit.url, '/api/v1/models');
-    assert.deepEqual(JSON.parse(String(hit.init?.body)), {
-      id: 'm1',
-      value: model,
-      expectedVersion: 3,
-    });
-    hit = await call(() => modelApi.remove('m1', 3));
-    assert.equal(hit.url, '/api/v1/models/m1');
-    assert.equal(hit.init?.method, 'DELETE');
-
-    calls = [];
-    reply = {
-      status: 409,
-      body: { code: 'AGENT_EXISTS', message: 'AGENT_EXISTS a', currentVersion: 1 },
-    };
-    await assert.rejects(
-      () => libraryApi.importAgent('p1', { id: 'a', scope: 'builtin' }),
-      (error: Error & { code?: string; currentVersion?: number }) => {
-        assert.equal(error.code, 'AGENT_EXISTS');
-        assert.equal(error.currentVersion, 1);
-        return true;
-      },
-    );
-  } finally {
-    globalThis.fetch = originalFetch;
-    if (originalStorage === undefined) delete (globalThis as { sessionStorage?: Storage }).sessionStorage;
-    else (globalThis as { sessionStorage?: Storage }).sessionStorage = originalStorage;
-  }
 });

@@ -144,7 +144,7 @@ test('提问节点重启后等待仍在，回答一次只继续一次', async ()
     };
     const workflow = createWorkflow(s, projectId, graph);
     const started = s.startProject(projectId, { workflowId: workflow.id, inputs: {} });
-    const pending = await waitFor(
+    await waitFor(
       () => s.snapshot(started.runId).interactions.find((item) => item.status === 'Pending'),
       '提问待办',
     );

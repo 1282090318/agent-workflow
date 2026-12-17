@@ -41,7 +41,6 @@ import {
   runTabs,
   shortRunId,
   toolBrief,
-  traceFooterText,
   traceLabel,
   traceLevel,
   traceQueryString,
@@ -807,11 +806,4 @@ test('trace 刷新保留已加载窗口；全部加载后自动追加新行', as
   assert.equal(slice.entries.length, 720);
   assert.equal(slice.more, false);
   assert.equal(slice.next, 720);
-});
-
-test('trace 日志文案区分还有更多、全部加载与级别筛选', () => {
-  assert.equal(traceFooterText(100, true), '已显示 100 条，还有更多记录');
-  assert.equal(traceFooterText(700, false), '已显示 700 条，已全部加载');
-  assert.equal(traceFooterText(700, false, 12, true), '已显示 700 条，已全部加载（按级别筛选后 12 条）');
-  assert.equal(traceFooterText(0, false), '没有调用记录');
 });

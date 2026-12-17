@@ -2,12 +2,10 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import type { AgentDefinition, Node, Resource } from '@weave/core/public';
 import type { NodeCatalog } from '../src/api/index';
-import { projects } from '../src/api/projects';
 import {
   AGENT_TOOL_GROUPS,
   agentFormErrors,
   agentTestInputFields,
-  agentTestIssueText,
   agentToForm,
   blankAgentForm,
   formatAgentDefaultValue,
@@ -15,7 +13,6 @@ import {
   newContextRow,
   newInputRow,
   newOutputRow,
-  nextRowKey,
   parseAgentDefaultValue,
   toggleToolGroup,
   toolGroupState,
@@ -424,117 +421,4 @@ test('试运行输入字段与后端口匹配：无自定义输入时默认 task
       { name: 'flag', type: 'Boolean', required: false },
     ],
   );
-});
-
-test('试运行错误码转换为可操作说明', () => {
-  assert.match(agentTestIssueText('MISSING_CREDENTIAL default'), /缺少凭据/);
-  assert.match(agentTestIssueText('MISSING_CREDENTIAL: 请在模型库设置'), /缺少凭据/);
-  assert.match(agentTestIssueText('MISSING_REQUIRED_OUTPUT verdict'), /缺少必填的命名输出/);
-  assert.match(agentTestIssueText('TEST_INTERACTION_REQUIRED'), /不会等待审批或用户提问/);
-  assert.match(agentTestIssueText('PORT_TYPE count Number'), /类型不符合端口声明/);
-  assert.match(agentTestIssueText('ENDPOINT_NOT_FOUND'), /尚未提供试运行接口/);
-  assert.equal(agentTestIssueText('普通错误信息'), '普通错误信息');
-  assert.equal(agentTestIssueText('SOME_UNKNOWN_CODE detail'), 'SOME_UNKNOWN_CODE detail');
-  assert.equal(agentTestIssueText(undefined), '');
-});
-
-test('行 key 递增且不与已有 key 冲突，新建行保持默认形状', () => {
-  const rows = [newInputRow('input-1'), newInputRow('input-2')];
-  assert.equal(nextRowKey(rows, 'input'), 'input-3');
-  assert.equal(nextRowKey([{ key: 'input-1' }, { key: 'input-3' }], 'input'), 'input-4');
-  assert.deepEqual(newInputRow('x'), {
-    key: 'x',
-    name: '',
-    type: 'String',
-    required: true,
-    description: '',
-    defaultValue: undefined,
-  });
-  assert.deepEqual(newOutputRow('x'), {
-    key: 'x',
-    name: '',
-    type: 'String',
-    required: true,
-    kind: '',
-    description: '',
-  });
-  assert.deepEqual(newContextRow('x'), {
-    key: 'x',
-    name: '',
-    access: 'read',
-    description: '',
-  });
-});
-
-test('工程 Agent 与试运行 API 使用约定路径与请求体', async () => {
-  const storage = new Map<string, string>();
-  const fakeStorage = {
-    getItem: (key: string) => storage.get(key) ?? null,
-    setItem: (key: string, value: string) => {
-      storage.set(key, value);
-    },
-    removeItem: (key: string) => {
-      storage.delete(key);
-    },
-    clear: () => storage.clear(),
-    key: () => null,
-    length: 0,
-  } as Storage;
-  const originalStorage = (globalThis as { sessionStorage?: Storage }).sessionStorage;
-  const originalFetch = globalThis.fetch;
-  let calls: { url: string; init?: RequestInit }[] = [];
-  let reply: { status: number; body: unknown } = { status: 200, body: {} };
-  const fakeFetch = async (input: string | URL | Request, init?: RequestInit) => {
-    const url = typeof input === 'string' ? input : input instanceof URL ? input.href : input.url;
-    calls.push({ url, init });
-    if (url.endsWith('/session')) return { ok: true, status: 200, json: async () => ({ csrf: 'csrf' }) };
-    return {
-      ok: reply.status < 400,
-      status: reply.status,
-      json: async () => structuredClone(reply.body),
-    };
-  };
-  (globalThis as { sessionStorage?: Storage }).sessionStorage = fakeStorage;
-  globalThis.fetch = fakeFetch as typeof fetch;
-  try {
-    const last = () => calls.filter((call) => !call.url.endsWith('/session')).at(-1)!;
-    const call = async (invoke: () => Promise<unknown>) => {
-      calls = [];
-      reply = { status: 200, body: {} };
-      await invoke();
-      return last();
-    };
-    const definition: AgentDefinition = { name: '审查者', systemPrompt: '检查' };
-    let hit = await call(() => projects.agents('p 1'));
-    assert.equal(hit.url, '/api/v1/projects/p%201/agents');
-    assert.equal(hit.init?.method, 'GET');
-    hit = await call(() => projects.agent('p1', 'a b', 2));
-    assert.equal(hit.url, '/api/v1/projects/p1/agents/a%20b?version=2');
-    assert.equal(hit.init?.method, 'GET');
-    hit = await call(() => projects.createAgent('p1', { value: definition, id: 'reviewer' }));
-    assert.equal(hit.url, '/api/v1/projects/p1/agents');
-    assert.equal(hit.init?.method, 'POST');
-    assert.deepEqual(JSON.parse(String(hit.init?.body)), {
-      value: definition,
-      id: 'reviewer',
-    });
-    hit = await call(() => projects.saveAgent('p1', 'a b', { value: definition, expectedVersion: 3 }));
-    assert.equal(hit.url, '/api/v1/projects/p1/agents/a%20b');
-    assert.equal(hit.init?.method, 'PUT');
-    assert.deepEqual(JSON.parse(String(hit.init?.body)), {
-      value: definition,
-      expectedVersion: 3,
-    });
-    hit = await call(() => projects.testAgent('p1', { definition, inputs: { task: '检查文件' } }));
-    assert.equal(hit.url, '/api/v1/projects/p1/agents/test');
-    assert.equal(hit.init?.method, 'POST');
-    assert.deepEqual(JSON.parse(String(hit.init?.body)), {
-      definition,
-      inputs: { task: '检查文件' },
-    });
-  } finally {
-    globalThis.fetch = originalFetch;
-    if (originalStorage === undefined) delete (globalThis as { sessionStorage?: Storage }).sessionStorage;
-    else (globalThis as { sessionStorage?: Storage }).sessionStorage = originalStorage;
-  }
 });

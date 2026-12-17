@@ -15,7 +15,7 @@ import { join } from 'node:path';
 import { tmpdir } from 'node:os';
 import { fileURLToPath } from 'node:url';
 import { Service } from '@weave/core';
-import type { Graph, Values } from '@weave/core/public';
+import type { Graph } from '@weave/core/public';
 import type { Model } from '@weave/llm-api';
 import { scripted } from '../fixtures/model';
 

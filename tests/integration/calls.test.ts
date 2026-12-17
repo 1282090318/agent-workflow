@@ -7,14 +7,9 @@ import { once } from 'node:events';
 import { fileURLToPath } from 'node:url';
 import { Service, createHttp, types } from '@weave/core';
 import type {
-  AgentDefinition,
-  ContextRunPool,
   Graph,
-  ProjectModule,
-  Resource,
-  Workflow,
 } from '@weave/core/public';
-import type { Model, Reply, Request } from '@weave/llm-api';
+import type { Model, Request } from '@weave/llm-api';
 import { answer, scripted } from '../fixtures/model';
 
 const defaults = {
@@ -167,9 +162,6 @@ function resourceFile(kind: 'module' | 'workflow', id: string, name: string, val
     name,
     versions: [{ version: 1, createdAt: new Date().toISOString(), value }],
   };
-}
-function findPool(pools: ContextRunPool[] | undefined, text: string): ContextRunPool | undefined {
-  return (pools ?? []).find((pool) => pool.entries.some((entry) => entry.text === text));
 }
 
 test('工程模块：CRUD/版本历史/端口/库条目/旧资源兼容与固定旧版本调用', async (t) => {

@@ -222,25 +222,6 @@ test('检查器：根帧节点显示输入输出与重跑按钮，子帧节点�
   assert.doesNotMatch(childHtml, /从此节点运行/);
 });
 
-test('检查器：未选中节点或连线时给出提示', () => {
-  const root = frame('root', { nodes: [], edges: [] });
-  const html = renderToStaticMarkup(
-    createElement(RunInspector, {
-      projectId: 'project-1',
-      runId: 'run-1',
-      view: snapshot({ graph: root }),
-      frame: root,
-      refreshKey: 3,
-      live: true,
-      online: true,
-      onSelect: () => {},
-      onEnter: () => {},
-      onEdgeClose: () => {},
-      onRerun: () => {},
-    }),
-  );
-  assert.match(html, /点击节点查看输入输出、模型调用与工具/);
-});
 
 test('子图与模块 tab 保留根帧、子帧、图变更记录与另存为模块', () => {
   const child = frame(

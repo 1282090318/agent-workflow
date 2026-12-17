@@ -102,7 +102,7 @@ function setup(t: TestContext, options: { name?: string } = {}) {
 }
 
 test('模板摘要与模板工程创建：结构、业务文件不变、复制隔离、模板源不改', async (t) => {
-  const { root, dir, create } = setup(t);
+  const { dir, create } = setup(t);
   const service = create();
   t.after(() => service.close());
   const summaries = service.projects.templatesSummary();
@@ -522,7 +522,7 @@ test('目录被移动后重新打开：更新 workspace、清空旧授权与最�
 });
 
 test('资源版本：追加、冲突、非法值、只读与删除都不破坏旧版本', async (t) => {
-  const { root, dir, create } = setup(t);
+  const { dir, create } = setup(t);
   const service = create();
   t.after(() => service.close());
   const projectDir = dir('versioned');
@@ -1044,7 +1044,7 @@ test('本机状态：最近列表、删除记录不删目录、凭据持久化�
 });
 
 test('创建与更新：错误码、最近记录回滚与默认模型', async (t) => {
-  const { root, dir, create } = setup(t);
+  const { dir, create } = setup(t);
   const service = create();
   t.after(() => service.close());
   const projectDir = dir('create-errors');

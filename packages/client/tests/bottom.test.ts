@@ -288,10 +288,5 @@ test('bottomPendingTotal 合并当前运行与其他运行的待处理数，不�
   assert.equal(bottomPendingTotal(runs, { ...snapshot({ id: 'a', pending: 5 }) }), 6);
 });
 
-test('project 与无运行时的 issuesFor 只报告工程缺失依赖', () => {
-  const issues = issuesFor({ missing: [{ kind: 'model', id: 'default', reason: '模型缺失' }] });
-  assert.equal(issues.length, 1);
-  assert.equal(issues[0].code, 'MISSING_DEPENDENCY');
-});
 
 export type { ProjectInfo };

@@ -8,7 +8,7 @@ import { fileURLToPath } from 'node:url';
 import { Service, createHttp } from '@weave/core';
 import { Conflict } from '@weave/dao';
 import type { AgentDefinition, Graph, Node, Snapshot, Values } from '@weave/core/public';
-import type { Model, Request } from '@weave/llm-api';
+import type { Request } from '@weave/llm-api';
 import { answer, call, scripted } from '../fixtures/model';
 
 const TEMPLATES = fileURLToPath(new URL('../../templates', import.meta.url));

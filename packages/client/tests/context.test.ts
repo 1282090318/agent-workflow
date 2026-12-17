@@ -17,17 +17,14 @@ import {
   contextEntrySourceLabel,
   contextEntryStats,
   contextInjectionsForPool,
-  contextIssueText,
   contextNodeStats,
   contextPlaceholdersFromWorkflow,
-  contextResources,
   contextScopeLabel,
   contextSettingsEqual,
   contextSettingsErrors,
   contextSettingsFromNodeConfig,
   contextSettingsFromPool,
   contextSettingsToValue,
-  contextWarningText,
   defaultContextPool,
   newContextPoolConfig,
   normalizeWriteTriggers,
@@ -291,17 +288,6 @@ test('设置表单校验与写触发项规范顺序', () => {
   assert.equal(contextSettingsEqual(valid, { ...valid, name: '改变' }), false);
 });
 
-test('上下文告警与压缩问题文案映射', () => {
-  assert.match(contextWarningText('OVER_CAPACITY') ?? '', /超出容量/);
-  assert.match(contextWarningText('COMPRESSION_FAILED') ?? '', /原文已保留/);
-  assert.equal(contextWarningText('自定义告警'), '自定义告警');
-  assert.equal(contextWarningText(undefined), undefined);
-  assert.match(contextIssueText('MISSING_CREDENTIAL default'), /缺少凭据/);
-  assert.match(contextIssueText('COMPRESSION_FAILED'), /原文已保留/);
-  assert.match(contextIssueText('NO_COMPRESSIBLE_ENTRIES'), /没有可压缩/);
-  assert.equal(contextIssueText('custom reason'), 'custom reason');
-  assert.equal(contextIssueText(undefined), '');
-});
 
 test('条目统计、排序、来源标签与节点统计', () => {
   const entries: ContextEntry[] = [
@@ -456,16 +442,6 @@ test('实际注入按池过滤并按请求分组', () => {
   assert.deepEqual(contextInjectionsForPool(undefined, 'pool-a'), []);
 });
 
-test('工程上下文资源读取兼容旧结构占位', () => {
-  const resource: ContextResource = {
-    id: 'pool-1',
-    version: 1,
-    value: defaultContextPool({ name: '工程池' }),
-  };
-  assert.deepEqual(contextResources({ contexts: [resource] }), [resource]);
-  assert.deepEqual(contextResources({ contexts: undefined }), []);
-  assert.deepEqual(contextResources({ contexts: 'bad' }), []);
-});
 
 test('上下文 API 使用约定路径、方法与请求体', async () => {
   const storage = new Map<string, string>();

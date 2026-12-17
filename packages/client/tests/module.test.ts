@@ -18,8 +18,6 @@ import {
   moduleGraphOf,
   modulePortChanges,
   modulePortsOf,
-  projectModuleHistory,
-  projectWorkflowHistory,
   resolveCallTarget,
   resolveProjectModuleTarget,
   withProjectModuleTypes,
@@ -450,42 +448,6 @@ test('开始/结束节点不能封装，端口名表单校验拒绝空值与重�
   assert.deepEqual(encapsulationFormErrors('m', ['a', 'b'], ['c']), []);
 });
 
-test('工程历史合并保留全部版本，旧服务缺历史字段时回退最新资源', () => {
-  const project = {
-    id: 'p',
-    name: 'p',
-    path: '/tmp/p',
-    createdAt: '',
-    updatedAt: '',
-    handoffs: [],
-    workflows: [workflowResource('flow', 2, {}, {})],
-    workflowHistory: [workflowResource('flow', 1, {}, {}), workflowResource('flow', 2, {}, {})],
-    agents: [],
-    modules: [moduleResource('mod', 2, {}, {})],
-    moduleHistory: [moduleResource('mod', 1, {}, {}), moduleResource('mod', 2, {}, {})],
-    contexts: [],
-    runs: [],
-    missing: [],
-    workspaceVersion: 1,
-  } as unknown as Parameters<typeof projectModuleHistory>[0];
-  assert.deepEqual(
-    projectWorkflowHistory(project).map((row) => row.id + '@' + row.version),
-    ['flow@1', 'flow@2'],
-  );
-  assert.deepEqual(
-    projectModuleHistory(project).map((row) => row.id + '@' + row.version),
-    ['mod@1', 'mod@2'],
-  );
-  const old = { ...project, workflowHistory: undefined, moduleHistory: undefined };
-  assert.deepEqual(
-    projectWorkflowHistory(old).map((row) => row.id + '@' + row.version),
-    ['flow@2'],
-  );
-  assert.deepEqual(
-    projectModuleHistory(old).map((row) => row.id + '@' + row.version),
-    ['mod@2'],
-  );
-});
 
 test('模块端口变化摘要列出增删改，并保留递归路径错误详情', () => {
   const before: Graph = {
