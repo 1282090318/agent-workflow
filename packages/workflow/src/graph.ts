@@ -81,6 +81,7 @@ export function evaluate(p: Predicate, input: Values): boolean {
       throw Error('INVALID_PREDICATE');
   }
 }
+export const baseType = (v: string) => v.replace(/\?$/, '');
 function checkPredicate(p: Predicate, ports: Ports) {
   if (!p || !operators.includes(p.op)) throw Error('INVALID_PREDICATE');
   if ('args' in p) {
@@ -90,10 +91,26 @@ function checkPredicate(p: Predicate, ports: Ports) {
   } else if ('arg' in p) {
     if (p.op !== 'not') throw Error('INVALID_PREDICATE');
     checkPredicate(p.arg, ports);
-  } else if (!Object.hasOwn(ports, p.input) || (p.op !== 'exists' && !Object.hasOwn(p, 'value')))
-    throw Error('INVALID_CONDITION_INPUT');
+  } else {
+    if (!Object.hasOwn(ports, p.input) || (p.op !== 'exists' && !Object.hasOwn(p, 'value')))
+      throw Error('INVALID_CONDITION_INPUT');
+    if (p.op === 'exists') return;
+    const type = baseType(ports[p.input]);
+    const value = p.value;
+    if (['lt', 'lte', 'gt', 'gte'].includes(p.op)) {
+      if (typeof value !== 'number' || ['String', 'Boolean'].includes(type))
+        throw Error('INVALID_CONDITION_TYPE ' + p.input);
+    } else if (p.op === 'contains') {
+      if (['Number', 'Boolean'].includes(type) || (type === 'String' && typeof value !== 'string'))
+        throw Error('INVALID_CONDITION_TYPE ' + p.input);
+    } else if (
+      (type === 'String' && typeof value !== 'string') ||
+      (type === 'Number' && typeof value !== 'number') ||
+      (type === 'Boolean' && typeof value !== 'boolean')
+    )
+      throw Error('INVALID_CONDITION_TYPE ' + p.input);
+  }
 }
-export const baseType = (v: string) => v.replace(/\?$/, '');
 export function checkValues(
   spec: Ports,
   data: Values,
@@ -215,7 +232,8 @@ export function validate(
   if (starts.length !== 1 || !graph.nodes.some((n) => n.type === 'end')) fail('INVALID_ENDPOINTS');
   const connected = new Set<string>(),
     adj = new Map<string, string[]>();
-  const feedback = new Set<string>();
+  const feedback = new Set<string>(),
+    controls = new Set<string>();
   for (const e of graph.edges) {
     if (
       !e ||
@@ -234,6 +252,11 @@ export function validate(
     if (!from || !to || from.type === 'end' || to.type === 'start') fail('INVALID_EDGE ' + a + ' ' + b);
     if (e.when !== undefined && (typeof e.when !== 'boolean' || from!.type !== 'condition'))
       fail('INVALID_BRANCH ' + a);
+    if (e.kind === 'control') {
+      const key = JSON.stringify([a, b, e.when]);
+      if (controls.has(key)) fail('DUPLICATE_EDGE ' + a + ' ' + b);
+      controls.add(key);
+    }
     const outputs = shapes.get(a)!.outputs,
       inputs = shapes.get(b)!.inputs;
     function check(out: string, input: string) {
