@@ -320,6 +320,12 @@ const projectErrorText: Record<string, string> = {
   INVALID_HANDOFF: '交接配置无效，请检查模板或工作流。',
   INVALID_WORKFLOW: '工作流定义无效，请检查名称等必填项。',
   INVALID_LAYOUT: '工作流布局无效，请重新布局后保存。',
+  WORKFLOW_RECURSION: '工作流或模块调用形成了递归环，请检查调用路径。',
+  VERSION_UNAVAILABLE: '指定的固定版本不可用；请重新选择最新版本或检查模块库。',
+  INVALID_MODULE_FIELD: '模块包含不支持的配置字段，请刷新后重试。',
+  INVALID_MODULE_GRAPH: '模块图无效：需要恰好一个开始节点、至少一个结束节点，并保持公开端口一致。',
+  INVALID_CALL_FIELD: '工作流调用节点包含不支持的配置字段，请重新选择目标工作流。',
+  INVALID_CONSTANTS: '节点常量格式无效，请检查固定值。',
 };
 
 export function errorCode(error: unknown): string | undefined {
@@ -362,6 +368,17 @@ export function describeProjectError(error: unknown, context: ProjectErrorContex
     return '这个目录里没有找到可打开的 Weave 工程，请选择包含 .weave/project.json 的目录。';
   if (code === 'PROJECT_FORMAT_UNKNOWN' && context === 'create')
     return '该目录中的 .weave 数据格式无法识别，请选择空目录或其他目录。';
+  if (code === 'WORKFLOW_RECURSION' || code === 'VERSION_UNAVAILABLE') {
+    const detail = cleanErrorMessage(raw);
+    if (detail)
+      return (
+        (code === 'WORKFLOW_RECURSION'
+          ? '工作流或模块调用形成了递归环：'
+          : '指定的固定版本不可用：') +
+        detail +
+        (code === 'VERSION_UNAVAILABLE' ? '。请重新选择版本。' : '')
+      );
+  }
   if (code && projectErrorText[code]) return projectErrorText[code];
   if (/failed to fetch|networkerror|load failed|fetch failed/i.test(raw))
     return '无法连接本机服务，请确认服务正在运行后重试。';

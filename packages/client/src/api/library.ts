@@ -8,6 +8,7 @@ import type {
   AgentTestResult,
   AgentTestTool,
   ModelResource,
+  Ports,
   Provider,
   Resource,
 } from '@weave/core/public';
@@ -50,6 +51,10 @@ export type LibraryModule = {
   name: string;
   scope: ModuleScope;
   version?: number;
+  versions?: number[];
+  inputs?: Ports;
+  outputs?: Ports;
+  editable?: boolean;
   references: LibraryReference[];
 };
 

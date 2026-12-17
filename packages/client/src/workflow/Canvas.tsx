@@ -24,6 +24,7 @@ import type { ContextResource } from '../api/projects';
 import PanelResize from '../layout/PanelResize';
 import { contextNodeStats } from '../projects/contextLogic';
 import { from, to, checkEdge, ports, place, nodeKind, nodeTitle, titleFor } from './graph';
+import { resolveCallTarget, resolveProjectModuleTarget } from './moduleLogic';
 export { layerLayout } from './graph';
 import { PortCard, portColor, type Card } from './PortCard';
 import { useCanvasMemory, type CanvasMemory } from './viewport';
@@ -314,12 +315,22 @@ function View(props: Props) {
     const slot = frame?.slots.find((s) => s.node === n.id);
     const state = slot?.status;
     const contextStats = String(n.type) === 'context' ? contextNodeStats(n.config, contexts) : undefined;
+    const callTarget =
+      String(n.type) === 'call' ? resolveCallTarget(n.config, types.projectWorkflows) : undefined;
+    const moduleTarget =
+      n.type === 'module' ? resolveProjectModuleTarget(n.config, types.projectModules) : undefined;
+    const callName = callTarget?.known
+      ? `${callTarget.workflowName || callTarget.workflowId}${callTarget.version != null ? ' · v' + callTarget.version : ''}${callTarget.missing ? '（不可用）' : ''}`
+      : undefined;
+    const moduleName = moduleTarget?.known
+      ? `${moduleTarget.moduleName || moduleTarget.name || '模块'}${moduleTarget.version != null ? ' · v' + moduleTarget.version : ''}${moduleTarget.missing ? '（不可用）' : ''}`
+      : undefined;
     const data: Card = {
       id: n.id,
       round: slot?.round,
       reason: slot?.reason,
-      label: nodeKind(n, types),
-      name: contextStats?.name || nodeTitle(n, types),
+      label: moduleTarget?.known ? '工程模块' : nodeKind(n, types),
+      name: moduleName ?? callName ?? contextStats?.name ?? nodeTitle(n, types),
       activeInput: chosen?.kind === 'data' && to(chosen) === n.id ? chosen.to[1] : undefined,
       activeOutput: chosen?.kind === 'data' && from(chosen) === n.id ? chosen.from[1] : undefined,
       kind: n.type,
@@ -428,6 +439,9 @@ function View(props: Props) {
     );
   };
   function candidateConfig(type: NodeType): Record<string, unknown> | undefined {
+    if (String(type.type) === 'call') return undefined;
+    if (type.type === 'module')
+      return { name: type.name, implementation: type.version, ...(type.defaults ?? {}) };
     if (type.defaults) return structuredClone(type.defaults);
     if (type.type === 'agent')
       return {

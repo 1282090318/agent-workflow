@@ -14,6 +14,7 @@ import type {
   ProjectCreate,
   ProjectInfo,
   ProjectOpen,
+  ProjectModule,
   ProjectRun,
   ProjectRunStart,
   ContextCompressResult,
@@ -41,6 +42,8 @@ export type RunStartResult = Summary & { runId: string };
 export type ProjectMove = { path: string; expectedVersion: number };
 export type AgentCreate = { value: AgentDefinition; id?: string; note?: string };
 export type AgentSave = { value: AgentDefinition; expectedVersion: number; note?: string };
+export type ModuleCreate = { value: ProjectModule; id?: string; note?: string };
+export type ModuleSave = { value: ProjectModule; expectedVersion: number; note?: string };
 
 export type {
   ContextCompression,
@@ -151,6 +154,41 @@ export const projects = {
   testAgent: (projectId: string, body: AgentTestRequest, signal?: AbortSignal) =>
     // Trial runs can span several model steps; allow more time than ordinary requests.
     request<AgentTestResult>(project(projectId) + '/agents/test', body, 'POST', signal, 180000),
+  modules: (projectId: string, signal?: AbortSignal) =>
+    request<Resource<ProjectModule>[]>(project(projectId) + '/modules', undefined, 'GET', signal),
+  module: (projectId: string, moduleId: string, version?: number, signal?: AbortSignal) =>
+    request<Resource<ProjectModule>>(
+      project(projectId) +
+        '/modules/' +
+        encodeURIComponent(moduleId) +
+        (version != null ? '?version=' + encodeURIComponent(String(version)) : ''),
+      undefined,
+      'GET',
+      signal,
+    ),
+  createModule: (projectId: string, body: ModuleCreate, signal?: AbortSignal) =>
+    request<Resource<ProjectModule>>(project(projectId) + '/modules', body, 'POST', signal),
+  saveModule: (
+    projectId: string,
+    moduleId: string,
+    body: ModuleSave,
+    signal?: AbortSignal,
+  ) =>
+    request<Resource<ProjectModule>>(
+      project(projectId) + '/modules/' + encodeURIComponent(moduleId),
+      body,
+      'PUT',
+      signal,
+    ),
+  removeModule: (projectId: string, moduleId: string, expectedVersion?: number) =>
+    request<{ id: string; deleted: true }>(
+      project(projectId) +
+        '/modules/' +
+        encodeURIComponent(moduleId) +
+        (expectedVersion != null ? '?expectedVersion=' + encodeURIComponent(String(expectedVersion)) : ''),
+      undefined,
+      'DELETE',
+    ),
   contexts: (projectId: string, signal?: AbortSignal) =>
     request<ContextResource[]>(project(projectId) + '/contexts', undefined, 'GET', signal),
   context: (projectId: string, contextId: string, signal?: AbortSignal) =>

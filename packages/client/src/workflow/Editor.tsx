@@ -1,9 +1,30 @@
 import { useEffect, useRef, useState } from 'react';
-import type { Catalog, Workflow, Node, Edge, Graph, Resource, NodeType, Values } from '@weave/core/public';
+import type {
+  Catalog,
+  Workflow,
+  Node,
+  Edge,
+  Graph,
+  Resource,
+  NodeType,
+  ProjectModule,
+  Values,
+} from '@weave/core/public';
 import { request, type NodeCatalog } from '../api/index';
 import type { ContextResource } from '../api/projects';
 import { newContextPoolConfig } from '../projects/contextLogic';
 import Canvas, { type CanvasMemory } from './Canvas';
+import EncapsulateDialog, { type EncapsulateConfirm } from './EncapsulateDialog';
+import {
+  applyEncapsulation,
+  buildModuleValue,
+  canEncapsulateSelection,
+  planEncapsulation,
+  selectionNestedLayout,
+  selectionProblem,
+  type EncapsulationPlan,
+  type Point,
+} from './encapsulate';
 import {
   from,
   to,
@@ -16,6 +37,7 @@ import {
   ports,
   subgraph,
   titleFor,
+  nodeTitle,
   type Selection,
 } from './graph';
 import { useEditorHistory } from './useEditorHistory';
@@ -37,6 +59,7 @@ export type EditorProject = {
   copy: (value: Workflow) => Promise<Resource<Workflow>>;
   reload: () => Promise<void>;
   saved: (resource: Resource<Workflow>, kind: 'save' | 'copy') => void;
+  createModule?: (value: ProjectModule, id?: string) => Promise<Resource<ProjectModule>>;
 };
 export type EditorActions = {
   save: (action: 'check' | 'copy' | 'save') => Promise<boolean>;
@@ -50,6 +73,7 @@ export type EditorActions = {
   removeEdge: (index: number) => void;
   rename: (name: string) => void;
   enter: (id: string) => void;
+  encapsulate: () => void;
 };
 export type EditorState = {
   draft: Workflow;
@@ -94,6 +118,8 @@ function newNode(t: NodeType, c: Catalog): Node {
     ? structuredClone(t.defaults)
     : String(type) === 'context'
       ? newContextPoolConfig()
+      : String(type) === 'call'
+        ? { workflowId: '' }
       : type === 'agent'
       ? {
           definition: { name: '分析员', systemPrompt: '根据输入给出分析结论。' },
@@ -161,6 +187,12 @@ export default function Editor({
     [query, filter] = useState(''),
     [panel, show] = useState<'add' | 'link' | 'edit'>('add');
   const [busy, pending] = useState(false);
+  const [encapsulation, setEncapsulation] = useState<{
+    plan: EncapsulationPlan;
+    labels: Record<string, string>;
+    path: string[];
+    nestedLayout: Record<string, Point>;
+  }>();
   const dirty = JSON.stringify(draft) !== JSON.stringify(initial.value);
   const saveRef = useRef<() => Promise<boolean>>(async () => false);
   saveRef.current = () => save('save');
@@ -211,6 +243,7 @@ export default function Editor({
     removeEdge: (index) => update((v) => v.edges.splice(index, 1)),
     rename: (name) => set({ ...draft, name }),
     enter: (id) => enter(id),
+    encapsulate: () => openEncapsulate(),
   };
   useEffect(() => {
     if (!bindActions) return;
@@ -226,6 +259,7 @@ export default function Editor({
       removeEdge: (index) => actionsRef.current!.removeEdge(index),
       rename: (name) => actionsRef.current!.rename(name),
       enter: (id) => actionsRef.current!.enter(id),
+      encapsulate: () => actionsRef.current!.encapsulate(),
     };
     bindActions(stable);
     return () => bindActions(undefined);
@@ -344,6 +378,69 @@ export default function Editor({
     removeNodes(next, path, [id]);
     set(next);
     if (selected === id) choose();
+  }
+  function nextModuleId() {
+    const used = new Set((types.projectModules ?? []).map((row) => row.id));
+    let id = 'module-' + crypto.randomUUID().replace(/-/g, '').slice(0, 8);
+    while (used.has(id)) id = 'module-' + crypto.randomUUID().replace(/-/g, '').slice(0, 8);
+    return id;
+  }
+  function nextModuleNodeId(graph: Graph) {
+    const used = new Set(graph.nodes.map((item) => item.id));
+    let id = 'module-' + crypto.randomUUID().replace(/-/g, '').slice(0, 8);
+    while (used.has(id)) id = 'module-' + crypto.randomUUID().replace(/-/g, '').slice(0, 8);
+    return id;
+  }
+  function openEncapsulate() {
+    if (!project?.createModule) {
+      problem('当前环境不支持创建工程模块。');
+      return;
+    }
+    const current = nested(draft);
+    const issue = selectionProblem(current, selection);
+    if (issue) {
+      problem(issue);
+      return;
+    }
+    const local = layerLayout(draft.layout, path);
+    const fallback = place(current, types, false);
+    const positions: Record<string, Point> = {};
+    for (const id of selection)
+      positions[id] = local[id] ?? fallback[id] ?? { x: 0, y: 0 };
+    const labels: Record<string, string> = {};
+    for (const item of current.nodes)
+      labels[item.id] = nodeTitle(item, types) || item.label || item.id;
+    const plan = planEncapsulation(current, selection, positions, types, { labels });
+    const nestedLayout = selectionNestedLayout(draft, path, selection);
+    problem('');
+    info('');
+    setEncapsulation({ plan, labels, path: [...path], nestedLayout });
+  }
+  async function confirmEncapsulate(values: EncapsulateConfirm) {
+    if (!encapsulation || !project?.createModule)
+      throw Error('当前环境不支持创建工程模块。');
+    const { plan, path: targetPath, nestedLayout } = encapsulation;
+    const target = subgraph(draft, targetPath);
+    const build = buildModuleValue(plan, {
+      name: values.name,
+      description: values.description,
+      inputNames: values.inputNames,
+      outputNames: values.outputNames,
+      nestedLayout,
+    });
+    const created = await project.createModule(build.value, nextModuleId());
+    const applied = applyEncapsulation(draft, targetPath, plan, {
+      moduleId: created.id,
+      version: created.version,
+      nodeId: nextModuleNodeId(target),
+      label: created.value.name || values.name,
+      inputNames: values.inputNames,
+      outputNames: values.outputNames,
+    });
+    set(applied.draft);
+    setEncapsulation(undefined);
+    choose(applied.nodeId);
+    info('已封装为模块“' + (created.value.name || values.name) + '”。');
   }
   function toggleDisabled(id: string) {
     update((v) => {
@@ -648,6 +745,15 @@ export default function Editor({
         <button onClick={() => show('link')}>连线</button>
         <button onClick={exportJson}>导出 JSON</button>
         <button onClick={() => void save('check')}>校验</button>
+        {project?.createModule && (
+          <button
+            disabled={busy || !canEncapsulateSelection(g, selection)}
+            title="选中至少一个非开始/结束节点后可封装为模块"
+            onClick={() => openEncapsulate()}
+          >
+            封装为模块
+          </button>
+        )}
         {(project || (initial.id && !initial.value.builtIn)) && (
           <button disabled={busy} onClick={() => void save('copy')}>
             另存副本
@@ -839,6 +945,14 @@ export default function Editor({
           onClose={() => setEdgeEdit(undefined)}
           onDelete={() => removeEdgeAt(edgeEdit.index)}
           onSave={(value) => replaceEdge(edgeEdit.index, value)}
+        />
+      )}
+      {encapsulation && (
+        <EncapsulateDialog
+          plan={encapsulation.plan}
+          labels={encapsulation.labels}
+          onClose={() => setEncapsulation(undefined)}
+          onConfirm={confirmEncapsulate}
         />
       )}
     </>

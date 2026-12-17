@@ -31,7 +31,13 @@ import Icon from '../primitives/Icon';
 import PanelResize from '../layout/PanelResize';
 import NewWorkflowDialog from './NewWorkflowDialog';
 import UnsavedDialog from './UnsavedDialog';
-import { contextResources, workflowHasContextNode } from './contextLogic';
+import { contextResources } from './contextLogic';
+import { canEncapsulateSelection } from '../workflow/encapsulate';
+import {
+  projectModuleHistory,
+  projectWorkflowHistory,
+  withProjectModuleTypes,
+} from '../workflow/moduleLogic';
 import {
   describeProjectError,
   mergeProjectCatalog,
@@ -252,6 +258,14 @@ export default function ProjectShell({ projectId, workflowId, view, runId, onNav
     () => (resources && project ? mergeProjectCatalog(resources.catalog, project) : resources?.catalog),
     [resources, project],
   );
+  const projectWorkflows = useMemo(
+    () => (project ? projectWorkflowHistory(project) : []),
+    [project],
+  );
+  const projectModules = useMemo(
+    () => (project ? projectModuleHistory(project) : []),
+    [project],
+  );
   // Agent nodes derive their ports from merged role definitions; keep the node catalog
   // in sync whenever the project or role library reloads.
   const nodeTypes = useMemo(
@@ -260,9 +274,12 @@ export default function ProjectShell({ projectId, workflowId, view, runId, onNav
         ? {
             ...resources.types,
             agents: catalog?.['agent-templates'] ?? [],
+            projectWorkflows,
+            projectModules,
+            nodes: withProjectModuleTypes(resources.types.nodes, projectModules),
           }
         : undefined,
-    [resources, catalog],
+    [resources, catalog, projectWorkflows, projectModules],
   );
   const contextList = useMemo<ContextResource[]>(
     () => (project ? contextResources(project) : []),
@@ -276,6 +293,10 @@ export default function ProjectShell({ projectId, workflowId, view, runId, onNav
         : openTabs[0];
   const activeWorkflow = activeId ? workflowsById.get(activeId) : undefined;
   const activeState = activeId ? editorStates[activeId] : undefined;
+  const canEncapsulate =
+    !!activeState &&
+    !activeState.busy &&
+    canEncapsulateSelection(activeState.graph, activeState.selection);
   const pending = pendingTotal(project?.runs ?? []);
 
   useEffect(() => {
@@ -399,6 +420,18 @@ export default function ProjectShell({ projectId, workflowId, view, runId, onNav
       save: (value, expectedVersion) =>
         projects.saveWorkflow(projectId, workflow.id, { value, expectedVersion }),
       copy: (value) => projects.createWorkflow(projectId, { value }),
+      createModule: async (value, id) => {
+        const created = await projects.createModule(projectId, {
+          value,
+          ...(id ? { id } : {}),
+        });
+        try {
+          await reloadProject();
+        } catch {
+          // The module exists; the palette can refresh on the next project load.
+        }
+        return created;
+      },
       reload: async () => {
         const fresh = await projects.workflow(projectId, workflow.id);
         setProject((current) =>
@@ -432,8 +465,8 @@ export default function ProjectShell({ projectId, workflowId, view, runId, onNav
           );
           onNavigate(projectHash(projectId, resource.id));
         }
-        // Saving a workflow can create missing context pool resources on the server.
-        if (workflowHasContextNode(resource.value)) void reloadProject().catch(() => undefined);
+        // Saving creates missing context resources and adds a new workflow history entry.
+        void reloadProject().catch(() => undefined);
       },
     };
   }
@@ -841,6 +874,19 @@ export default function ProjectShell({ projectId, workflowId, view, runId, onNav
                       type="button"
                       role="menuitem"
                       className="studio-menu-item"
+                      disabled={!canEncapsulate}
+                      title="选中至少一个非开始/结束节点后可封装为模块"
+                      onClick={() => {
+                        setMenuOpen(false);
+                        actionsRef.current.get(activeId ?? '')?.encapsulate();
+                      }}
+                    >
+                      <Icon name="boxes" size={13} /> 封装为模块
+                    </button>
+                    <button
+                      type="button"
+                      role="menuitem"
+                      className="studio-menu-item"
                       disabled={!activeId}
                       onClick={() => {
                         setMenuOpen(false);
@@ -871,6 +917,15 @@ export default function ProjectShell({ projectId, workflowId, view, runId, onNav
                 onClick={() => actionsRef.current.get(activeId ?? '')?.redo()}
               >
                 <Icon name="arrow-clockwise" size={14} />
+              </button>
+              <button
+                type="button"
+                className="proj-btn"
+                disabled={!canEncapsulate}
+                title="选中至少一个非开始/结束节点后可封装为模块"
+                onClick={() => actionsRef.current.get(activeId ?? '')?.encapsulate()}
+              >
+                <Icon name="boxes" size={13} /> 封装为模块
               </button>
               <button
                 type="button"
@@ -1088,7 +1143,14 @@ export default function ProjectShell({ projectId, workflowId, view, runId, onNav
               {view === 'agents' && (
                 <AgentLibrary project={project} catalog={catalog} onReloadProject={reloadProject} />
               )}
-              {view === 'modules' && <ModuleLibrary project={project} />}
+              {view === 'modules' && (
+                <ModuleLibrary
+                  project={project}
+                  catalog={catalog}
+                  types={nodeTypes}
+                  onReloadProject={reloadProject}
+                />
+              )}
               {view === 'runs' && (
                 <RunHistory projectId={projectId} onOpenRun={openRun} onOpenWorkflow={goWorkflow} />
               )}

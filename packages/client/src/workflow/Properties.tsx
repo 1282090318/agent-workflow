@@ -5,6 +5,11 @@ import { isResourcePortType, resolveAgentDefinition } from '../library/agentLogi
 import { contextNodeStats } from '../projects/contextLogic';
 import { JsonField } from '../primitives/JsonField';
 import { from, ports, to } from './graph';
+import {
+  resolveCallTarget,
+  resolveProjectModuleTarget,
+  workflowChoices,
+} from './moduleLogic';
 
 export function Properties({
   node: n,
@@ -31,6 +36,17 @@ export function Properties({
   const typeInfo = types.nodes.find((t) => t.type === n.type)?.portInfo;
   const shape = ports(n, types);
   const contextStats = String(n.type) === 'context' ? contextNodeStats(c, contexts) : undefined;
+  const callTarget =
+    String(n.type) === 'call'
+      ? resolveCallTarget(c, types.projectWorkflows ?? catalog.workflows)
+      : undefined;
+  const callChoices =
+    String(n.type) === 'call'
+      ? workflowChoices(types.projectWorkflows ?? catalog.workflows)
+      : [];
+  const moduleTarget =
+    n.type === 'module' ? resolveProjectModuleTarget(c, types.projectModules) : undefined;
+  const projectModule = moduleTarget?.known ? moduleTarget : undefined;
   const agentDefinition = n.type === 'agent' ? resolveAgentDefinition(c, types.agents) : undefined;
   const portDescription = (direction: 'inputs' | 'outputs', key: string): string | undefined => {
     if (agentDefinition) {
@@ -49,6 +65,9 @@ export function Properties({
   const base = (type: string) => type.replace(/\?$/, '');
   // Resource ports are supplied by connections; only literal-capable inputs get constants.
   const constantInputs = Object.entries(shape.inputs).filter(([, type]) => !isResourcePortType(type));
+  const constantsAllowed =
+    !['start', 'end', 'tool', 'condition', 'subgraph'].includes(n.type) &&
+    (n.type !== 'module' || !!projectModule);
   const setConstant = (key: string, value: unknown) => {
     const next = { ...constants };
     if (value === undefined) delete next[key];
@@ -97,6 +116,156 @@ export function Properties({
             </p>
           )}
           <small>初始内容、自动规则、压缩与条目在右侧卡片的“上下文”页管理；此处仅显示当前统计。</small>
+        </fieldset>
+      )}
+      {String(n.type) === 'call' && (
+        <fieldset className="agent-ports">
+          <legend>工作流调用</legend>
+          <label>
+            目标工作流
+            <select
+              value={String(c.workflowId ?? '')}
+              onChange={(e) => {
+                const workflowId = e.target.value;
+                const choice = callChoices.find((item) => item.id === workflowId);
+                patch({
+                  workflowId,
+                  version: workflowId ? choice?.latest : undefined,
+                });
+              }}
+            >
+              <option value="">请选择目标工作流</option>
+              {callChoices.map((choice) => (
+                <option key={choice.id} value={choice.id}>
+                  {choice.name}
+                  {choice.latest != null ? ` · 最新 v${choice.latest}` : ''}
+                </option>
+              ))}
+              {!!c.workflowId && !callChoices.some((choice) => choice.id === c.workflowId) && (
+                <option value={String(c.workflowId)}>{String(c.workflowId)}（不可用）</option>
+              )}
+            </select>
+          </label>
+          <label>
+            目标版本
+            <select
+              value={c.version == null ? '' : String(c.version)}
+              disabled={!c.workflowId}
+              onChange={(e) =>
+                patch({ version: e.target.value === '' ? undefined : Number(e.target.value) })
+              }
+            >
+              <option value="">
+                跟随最新{callTarget?.latest != null ? `（当前 v${callTarget.latest}）` : ''}
+              </option>
+              {(callTarget?.versions ?? []).map((version) => (
+                <option key={version} value={String(version)}>
+                  固定 v{version}
+                </option>
+              ))}
+              {c.version != null && !(callTarget?.versions ?? []).includes(Number(c.version)) && (
+                <option value={String(c.version)}>v{String(c.version)}（不可用）</option>
+              )}
+            </select>
+          </label>
+          {c.workflowId ? (
+            <small>
+              目标：{callTarget?.workflowName || String(c.workflowId)} ·{' '}
+              {c.version != null
+                ? `固定 v${String(c.version)}`
+                : callTarget?.latest != null
+                  ? `跟随最新（当前 v${callTarget.latest}）`
+                  : '版本未知'}
+            </small>
+          ) : (
+            <small>选择目标工作流后，节点端口来自目标工作流的入口与出口。</small>
+          )}
+          {callTarget?.missing && (
+            <p className="proj-alert" role="alert">
+              找不到目标工作流或指定的固定版本，当前端口为空；请重新选择目标或版本。
+            </p>
+          )}
+          {callTarget?.resource && (
+            <>
+              <small>
+                公开输入：
+                {Object.entries(shape.inputs)
+                  .map(([key, type]) => key + ' · ' + type)
+                  .join('，') || '无'}
+              </small>
+              <small>
+                公开输出：
+                {Object.entries(shape.outputs)
+                  .map(([key, type]) => key + ' · ' + type)
+                  .join('，') || '无'}
+              </small>
+            </>
+          )}
+        </fieldset>
+      )}
+      {projectModule && (
+        <fieldset className="agent-ports">
+          <legend>工程模块</legend>
+          <div className="agent-port-group">
+            <small>模块：</small>
+            <span>{projectModule.moduleName || projectModule.name || String(c.name ?? '')}</span>
+            <small>
+              模块 ID：<code>{String(c.name ?? '')}</code>
+            </small>
+          </div>
+          <label>
+            模块版本
+            <select
+              value={c.implementation == null ? '' : String(c.implementation)}
+              onChange={(e) =>
+                patch({
+                  implementation: e.target.value === '' ? undefined : Number(e.target.value),
+                  projectModule: true,
+                })
+              }
+            >
+              <option value="">
+                跟随最新
+                {projectModule.latest != null ? `（当前 v${projectModule.latest}）` : ''}
+              </option>
+              {projectModule.versions.map((version) => (
+                <option key={version} value={String(version)}>
+                  固定 v{version}
+                </option>
+              ))}
+              {c.implementation != null &&
+                !projectModule.versions.includes(Number(c.implementation)) && (
+                  <option value={String(c.implementation)}>
+                    v{String(c.implementation)}（不可用）
+                  </option>
+                )}
+            </select>
+          </label>
+          {projectModule.resource?.value.description && (
+            <small>{projectModule.resource.value.description}</small>
+          )}
+          {projectModule.missing && (
+            <p className="proj-alert" role="alert">
+              找不到工程模块
+              {projectModule.versions.length
+                ? `的固定版本 v${String(c.implementation ?? '')}`
+                : ''}
+              ，当前端口为空；请切换版本或检查模块库。
+            </p>
+          )}
+          <small>
+            公开输入：
+            {Object.entries(shape.inputs)
+              .map(([key, type]) => key + ' · ' + type)
+              .join('，') || '无'}
+          </small>
+          <small>
+            公开输出：
+            {Object.entries(shape.outputs)
+              .map(([key, type]) => key + ' · ' + type)
+              .join('，') || '无'}
+          </small>
+          <small>公开端口随所选版本变化；连线只使用当前版本的公开端口。</small>
         </fieldset>
       )}
       {n.type === 'agent' && (
@@ -214,7 +383,7 @@ export function Properties({
           </fieldset>
         </>
       )}
-      {n.type === 'module' && meta && (
+      {n.type === 'module' && meta && !projectModule && (
         <>
           <strong>
             {meta.title} · v{meta.version}
@@ -555,8 +724,7 @@ export function Properties({
           </label>
         </>
       )}
-      {!['start', 'end', 'tool', 'module', 'condition', 'subgraph'].includes(n.type) &&
-        constantInputs.length > 0 && (
+      {constantsAllowed && constantInputs.length > 0 && (
           <fieldset>
             <legend>输入常量</legend>
             <small>连线优先于常量；未连接的必填输入可以在这里提供固定值。</small>
@@ -617,7 +785,7 @@ export function Properties({
         <button onClick={enter}>进入子图</button>
       ) : (
         <>
-          {!['start', 'end', 'agent', 'module', 'subgraph'].includes(n.type) && (
+          {!['start', 'end', 'agent', 'module', 'subgraph', 'call'].includes(n.type) && (
             <small className="port-summary">
               输入：
               {Object.entries(shape.inputs)

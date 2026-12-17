@@ -1,6 +1,11 @@
 import type { Graph, Node, Edge, Workflow, Shape, Ports } from '@weave/core/public';
 import type { NodeCatalog } from '../api/index';
 import { agentPortsFromConfig, resolveAgentDefinition } from '../library/agentLogic';
+import {
+  resolveCallTarget,
+  resolveProjectModuleTarget,
+  safeGraphEndpoints,
+} from './moduleLogic';
 const placeholder = /\{\{\s*([\p{L}\p{N}_:.-]+)(\?)?\s*\}\}/gu;
 function configuredInputs(n: Node, fallback: Ports): Ports {
   const value = n.config.inputs;
@@ -48,6 +53,19 @@ export function ports(n: Node, types: NodeCatalog): Shape {
       inputs: {},
       outputs: { read: 'ContextRead', write: 'ContextWrite', readwrite: 'ContextReadWrite' },
     };
+  if (String(n.type) === 'call') {
+    const target = resolveCallTarget(config, types.projectWorkflows);
+    return target.resource
+      ? safeGraphEndpoints(target.resource.value.graph)
+      : { inputs: {}, outputs: {} };
+  }
+  if (n.type === 'module') {
+    const target = resolveProjectModuleTarget(config, types.projectModules);
+    if (target.known)
+      return target.resource
+        ? safeGraphEndpoints(target.resource.value.graph)
+        : { inputs: {}, outputs: {} };
+  }
   if (n.type === 'module' && config.name === 'task-prepare')
     return {
       inputs: {
@@ -285,6 +303,15 @@ export function nodeTitle(n: Node, types: NodeCatalog) {
   if (String(n.type) === 'context') {
     const name = typeof n.config.name === 'string' ? n.config.name.trim() : '';
     if (name) return name;
+  }
+  if (String(n.type) === 'call') {
+    const target = resolveCallTarget(n.config, types.projectWorkflows);
+    if (target.resource) return target.workflowName;
+    return n.label || nodeKind(n, types);
+  }
+  if (n.type === 'module') {
+    const target = resolveProjectModuleTarget(n.config, types.projectModules);
+    if (target.known) return target.moduleName || n.label || nodeKind(n, types);
   }
   if (n.label) return n.label;
   if (n.type === 'agent') {

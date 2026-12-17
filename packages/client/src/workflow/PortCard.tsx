@@ -61,6 +61,7 @@ const categories: Record<string, string> = {
   confirm: '确认',
   note: '注释',
   context: '上下文池',
+  call: '流程调用',
 };
 const icons = {
   start: 'play-fill',
@@ -86,6 +87,7 @@ const icons = {
   confirm: 'check-lg',
   note: 'chat-square-text',
   context: 'collection',
+  call: 'diagram-3',
 } as const;
 export function portColor(type: string) {
   switch (String(type).replace(/\?$/, '')) {
