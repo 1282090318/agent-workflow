@@ -101,6 +101,7 @@ export type Step = {
   reply?: Reply;
   batch?: Batch;
   estimate?: Prepared['estimate'];
+  injections?: Injection[];
   compression?: Prepared['compression'];
   segment?: unknown;
   accepted?: boolean;
@@ -145,6 +146,7 @@ export type Bindings = {
   decide?: (control: Control) => Decision | undefined;
   progress?: (event: Progress, step: Step) => void;
   beforeRequest?: () => void;
+  beforePrepare?: () => void | Promise<void>;
   close?: () => Promise<boolean>;
   blocked?: () => string | undefined;
 };
@@ -277,7 +279,13 @@ export function agentPorts(def: AgentDefinition): {
       inputs[field.name] =
         field.type + (field.required === false || field.defaultValue !== undefined ? '?' : '');
   } else inputs.task = 'String';
-  for (const field of def.contexts ?? []) inputs[field.name] = 'Context?';
+  for (const field of def.contexts ?? [])
+    inputs[field.name] =
+      field.access === 'read'
+        ? 'ContextRead?'
+        : field.access === 'write'
+          ? 'ContextWrite?'
+          : 'ContextReadWrite?';
   const outputs: Record<string, string> = { text: 'String' };
   if (def.outputs?.length)
     for (const field of def.outputs)
@@ -538,6 +546,7 @@ async function run(a: Instance, i: Invocation, b: Bindings): Promise<Invocation>
     if (prepared) {
       step.step = ++i.steps;
       step.estimate = prepared.estimate;
+      step.injections = structuredClone(prepared.injections);
       step.compression = prepared.compression;
       step.retryOf = i.retryOf;
       delete i.retryOf;
@@ -608,6 +617,7 @@ async function run(a: Instance, i: Invocation, b: Bindings): Promise<Invocation>
           ['增加 10 步', '解除本次限制', '结束调用'],
           { steps: i.steps },
         );
+      await b.beforePrepare?.();
       let prepared: Prepared;
       try {
         prepared = await prepare(a.memory, b.client, {

@@ -7,6 +7,7 @@ import type {
 } from '@weave/agent-node';
 import type { Interaction, Answer, Policy } from '@weave/tool';
 import type { Model } from '@weave/llm-api';
+import type { ContextInjection, ContextRunPool } from './project-types';
 export type {
   Graph,
   Values,
@@ -152,6 +153,8 @@ export type Snapshot = Summary & {
   output?: Values;
   reason?: string;
   artifacts: Resource<Values>[];
+  contexts?: ContextRunPool[];
+  contextInjections?: ContextInjection[];
 };
 export type Trace = { id: string; nodeInvocationId: string; time: string; type: string; detail: unknown };
 
