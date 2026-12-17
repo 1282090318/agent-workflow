@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState } from 'react';
+import type { Connection } from '@xyflow/react';
 import type { Catalog, Workflow, Node, Edge, Graph, Resource, NodeType, Values } from '@weave/core/public';
 import { request, type NodeCatalog } from '../api/index';
 import Canvas, { type CanvasMemory } from './Canvas';
@@ -11,6 +12,7 @@ import {
   pasteNodes,
   removeNodes,
   place,
+  reconnectEdge,
   subgraph,
   titleFor,
   type Selection,
@@ -213,6 +215,15 @@ export default function Editor({
       problem((err as Error).message);
     }
   }
+  function relink(index: number, connection: Connection) {
+    try {
+      update((v) => {
+        v.edges[index] = reconnectEdge(v, index, connection, types);
+      });
+    } catch (err) {
+      problem((err as Error).message);
+    }
+  }
   async function save(action: 'check' | 'copy' | 'save') {
     pending(true);
     problem('');
@@ -346,6 +357,7 @@ export default function Editor({
         onAdd={add}
         onError={problem}
         onLink={link}
+        onReconnect={relink}
       >
         {panel === 'add' ? (
           <div className="stack">

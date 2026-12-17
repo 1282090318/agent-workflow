@@ -61,12 +61,13 @@ type Props = {
   onSelect: (id?: string) => void;
   onMove?: (positions: NonNullable<Workflow['layout']>) => void;
   onLink?: (e: Edge) => void;
+  onReconnect?: (index: number, connection: Connection) => void;
   onAdd?: (i: number, pos: { x: number; y: number }) => void;
   onError?: (message: string) => void;
   children?: ReactNode;
 };
 function View(props: Props) {
-  const { types, graph: g, layout, frame, selected, onSelect, onMove, onLink, onAdd } = props;
+  const { types, graph: g, layout, frame, selected, onSelect, onMove, onLink, onReconnect, onAdd } = props;
   const { memory, remember } = useCanvasMemory(frame?.id, props.memory, props.layer);
   const narrow = matchMedia('(max-width:700px)').matches;
   const [list, setList] = useState(memory.narrow === narrow ? (memory.list ?? narrow) : narrow);
@@ -209,6 +210,7 @@ function View(props: Props) {
         target: to(e),
         type: bypass ? 'bypass' : frame ? 'smoothstep' : 'default',
         animated: running && e.kind === 'control',
+        reconnectable: !!onReconnect && e.kind !== 'feedback',
         data: bypass ? { lane: right + 12 * lane++ } : undefined,
         sourceHandle: frame ? 'out' : e.kind === 'data' ? e.from[1] : '$control',
         targetHandle: frame ? 'in' : e.kind === 'data' ? e.to[1] : '$control',
@@ -403,6 +405,21 @@ function View(props: Props) {
               }}
               onConnectEnd={() => connecting(undefined)}
               onConnect={connect}
+              edgesReconnectable={!!onReconnect}
+              onReconnect={
+                onReconnect
+                  ? (oldEdge, connection) => {
+                      const index = Number(oldEdge.id);
+                      if (
+                        Number.isInteger(index) &&
+                        index >= 0 &&
+                        index < g.edges.length &&
+                        g.edges[index].kind !== 'feedback'
+                      )
+                        onReconnect(index, connection);
+                    }
+                  : undefined
+              }
               deleteKeyCode={null}
               onNodeClick={(event, n) => {
                 setEdge(undefined);

@@ -46,27 +46,66 @@ export function ports(n: Node, types: NodeCatalog): Shape {
     outputs: meta?.outputs ?? {},
   };
 }
-export function checkEdge(g: Graph, e: Edge, types: NodeCatalog) {
+export function checkEdge(g: Graph, e: Edge, types: NodeCatalog, ignore?: number) {
   const a = g.nodes.find((n) => n.id === from(e)),
     b = g.nodes.find((n) => n.id === to(e));
   if (!a || !b || a === b || a.type === 'end' || b.type === 'start')
     throw Error('请选择有效的起点和终点。');
+  const edges = ignore === undefined ? g.edges : g.edges.filter((_, index) => index !== ignore);
+  if (e.kind !== 'feedback' && e.when !== undefined && a.type !== 'condition')
+    throw Error('仅条件节点可以设置分支。');
   if (e.kind === 'data') {
     const output = ports(a, types).outputs[e.from[1]],
       input = ports(b, types).inputs[e.to[1]];
     if (!input || !output || output.replace(/\?$/, '') !== input.replace(/\?$/, ''))
       throw Error(e.from.join('.') + ' 输出为 ' + output + '，' + e.to.join('.') + ' 需要 ' + input);
-    if (g.edges.some((edge) => edge.kind === 'data' && edge.to[0] === b.id && edge.to[1] === e.to[1]))
+    if (edges.some((edge) => edge.kind === 'data' && edge.to[0] === b.id && edge.to[1] === e.to[1]))
       throw Error('该输入已连接，请先移除原连线。');
   }
   if (e.kind === 'feedback' && a.type !== 'condition') throw Error('仅条件节点可以返回上一轮。');
   if (e.kind !== 'feedback') {
     const seen = new Set([b.id]);
     for (const id of seen)
-      for (const edge of g.edges) if (edge.kind !== 'feedback' && from(edge) === id) seen.add(to(edge));
+      for (const edge of edges) if (edge.kind !== 'feedback' && from(edge) === id) seen.add(to(edge));
     if (seen.has(a.id)) throw Error('普通连线不能形成环。');
   }
-  if (g.edges.some((edge) => JSON.stringify(edge) === JSON.stringify(e))) throw Error('连线已存在。');
+  if (edges.some((edge) => JSON.stringify(edge) === JSON.stringify(e))) throw Error('连线已存在。');
+}
+export type EdgeConnection = {
+  source: string;
+  target: string;
+  sourceHandle?: string | null;
+  targetHandle?: string | null;
+};
+export function reconnectEdge(
+  g: Graph,
+  index: number,
+  connection: EdgeConnection,
+  types: NodeCatalog,
+): Edge {
+  const old = g.edges[index];
+  if (!old) throw Error('连线不存在。');
+  if (old.kind === 'feedback') throw Error('反馈连线请在连接面板中修改。');
+  if (!connection.source || !connection.target) throw Error('请选择有效的起点和终点。');
+  const when = old.when === undefined ? {} : { when: old.when };
+  let next: Edge;
+  if (old.kind === 'control') {
+    if (connection.sourceHandle !== '$control' || connection.targetHandle !== '$control')
+      throw Error('控制连线只能连接控制端口。');
+    next = { kind: 'control', from: connection.source, to: connection.target, ...when };
+  } else {
+    const { sourceHandle, targetHandle } = connection;
+    if (!sourceHandle || !targetHandle || sourceHandle === '$control' || targetHandle === '$control')
+      throw Error('数据连线只能连接数据端口。');
+    next = {
+      kind: 'data',
+      from: [connection.source, sourceHandle],
+      to: [connection.target, targetHandle],
+      ...when,
+    };
+  }
+  checkEdge(g, next, types, index);
+  return next;
 }
 export function place(g: Graph, types: NodeCatalog, runtime: boolean) {
   const depth = new Map<string, number>();
