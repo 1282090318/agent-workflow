@@ -290,6 +290,44 @@ test('默认值按类型解析与格式化', () => {
   assert.equal(formatAgentDefaultValue('String', undefined), undefined);
 });
 
+test('graphEdit 默认关闭，表单往返保留显式开关', () => {
+  assert.equal(blankAgentForm().graphEdit, false);
+  assert.equal(agentToForm({ name: '角色', systemPrompt: 'x' }).graphEdit, false);
+
+  const enabled = { name: '角色', systemPrompt: 'x', graphEdit: true } as AgentDefinition;
+  assert.equal(agentToForm(enabled).graphEdit, true);
+  assert.equal(formToAgent(agentToForm(enabled), enabled).graphEdit, true);
+
+  const disabled = { name: '角色', systemPrompt: 'x', graphEdit: false } as AgentDefinition;
+  assert.equal(agentToForm(disabled).graphEdit, false);
+  assert.equal(formToAgent(agentToForm(disabled), disabled).graphEdit, false);
+  // Absent on both sides keeps the field out of the saved definition.
+  assert.equal(
+    Object.hasOwn(
+      formToAgent(agentToForm({ name: '角色', systemPrompt: 'x' }), {
+        name: '角色',
+        systemPrompt: 'x',
+      }),
+      'graphEdit',
+    ),
+    false,
+  );
+  // Explicitly turning graphEdit off overrides a base definition that enabled it.
+  assert.equal(
+    formToAgent({ ...blankAgentForm(), name: '角色', systemPrompt: 'x', graphEdit: false }, enabled)
+      .graphEdit,
+    false,
+  );
+  // The advanced JSON editor keeps the field through the form roundtrip.
+  const fromJson = formToAgent(agentToForm({ ...enabled, graphEdit: true }), {
+    name: '角色',
+    systemPrompt: 'x',
+    futureField: 1,
+  } as AgentDefinition);
+  assert.equal(fromJson.graphEdit, true);
+  assert.equal((fromJson as AgentDefinition & { futureField?: number }).futureField, 1);
+});
+
 test('表单校验：必填、重名、保留输出名、资源冲突、类型与默认值', () => {
   const valid = agentToForm({
     name: '审查',

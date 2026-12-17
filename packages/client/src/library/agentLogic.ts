@@ -173,6 +173,7 @@ export type AgentForm = {
   maxSteps: string;
   systemPrompt: string;
   agentManage: boolean;
+  graphEdit: boolean;
   tools: string[];
   inputs: AgentInputFormRow[];
   outputs: AgentOutputFormRow[];
@@ -206,6 +207,7 @@ export function blankAgentForm(): AgentForm {
     maxSteps: '',
     systemPrompt: '',
     agentManage: false,
+    graphEdit: false,
     tools: [],
     inputs: [],
     outputs: [],
@@ -276,6 +278,7 @@ export function agentToForm(definition: AgentDefinition): AgentForm {
         : '',
     systemPrompt: typeof source.systemPrompt === 'string' ? source.systemPrompt : '',
     agentManage: source.agentManage === true,
+    graphEdit: source.graphEdit === true,
     tools: Array.isArray(source.tools)
       ? source.tools.filter((name): name is string => typeof name === 'string')
       : [],
@@ -340,6 +343,8 @@ export function formToAgent(form: AgentForm, base: AgentDefinition): AgentDefini
   else delete next.tools;
   if (form.agentManage || base.agentManage !== undefined) next.agentManage = form.agentManage;
   else delete next.agentManage;
+  if (form.graphEdit || base.graphEdit !== undefined) next.graphEdit = form.graphEdit;
+  else delete next.graphEdit;
 
   const inputs: AgentInputDefinition[] = [];
   for (const row of form.inputs) {

@@ -602,6 +602,23 @@ export default function AgentEditorDialog({
                     <small>agentManage：管理子 Agent 的能力，随群聊/执行模块生效。</small>
                   </span>
                 </label>
+                <label className="agent-tool-choice">
+                  <input
+                    type="checkbox"
+                    checked={form.graphEdit}
+                    disabled={busy}
+                    onChange={(event) =>
+                      updateForm((current) => ({
+                        ...current,
+                        graphEdit: event.target.checked,
+                      }))
+                    }
+                  />
+                  <span>
+                    <strong>图编辑</strong>
+                    <small>graphEdit：编辑当前子图的能力，随动态执行模块生效。</small>
+                  </span>
+                </label>
               </div>
               {(extraTools.length > 0 || optionalTools.length > 0) && (
                 <p className="proj-hint">

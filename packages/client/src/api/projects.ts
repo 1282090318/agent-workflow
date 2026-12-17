@@ -44,6 +44,7 @@ export type AgentCreate = { value: AgentDefinition; id?: string; note?: string }
 export type AgentSave = { value: AgentDefinition; expectedVersion: number; note?: string };
 export type ModuleCreate = { value: ProjectModule; id?: string; note?: string };
 export type ModuleSave = { value: ProjectModule; expectedVersion: number; note?: string };
+export type RunModuleSave = { name: string; description?: string; nodeInvocationId?: string };
 
 export type {
   ContextCompression,
@@ -279,6 +280,13 @@ export const projects = {
       project(projectId) + '/runs/' + encodeURIComponent(runId),
       undefined,
       'GET',
+      signal,
+    ),
+  saveRunModule: (projectId: string, runId: string, body: RunModuleSave, signal?: AbortSignal) =>
+    request<Resource<ProjectModule>>(
+      project(projectId) + '/runs/' + encodeURIComponent(runId) + '/save-module',
+      body,
+      'POST',
       signal,
     ),
   runs: (projectId: string, signal?: AbortSignal) =>

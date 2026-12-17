@@ -1175,6 +1175,7 @@ export default function ProjectShell({ projectId, workflowId, view, runId, onNav
                     nodes={nodeTypes}
                     onBack={() => goPage('runs')}
                     onOpenHistory={() => goPage('runs')}
+                    onSavedModule={reloadProject}
                   />
                 </div>
               )}
