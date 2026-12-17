@@ -78,8 +78,8 @@ try {
   await create.getByRole('button', { name: '创建工程', exact: true }).click();
   await create.waitFor({ state: 'detached' });
   await page.waitForURL(/#project\/[^/]+\/workflow\/main/);
-  await page.locator('.project-shell').waitFor();
-  await page.locator('.project-tab').filter({ hasText: '主流程' }).waitFor();
+  await page.locator('.studio-shell').waitFor();
+  await page.locator('.studio-tab').filter({ hasText: '主流程' }).waitFor();
   const projectId = page.url().match(/#project\/([^/]+)\//)[1];
   assert.equal(await readFile(join(projA, 'notes.txt'), 'utf8'), '业务文件保持不变\n');
   const manifest = JSON.parse(await readFile(join(projA, '.weave', 'project.json'), 'utf8'));
@@ -93,12 +93,14 @@ try {
   assert.equal(workflowFile.versions[0].version, 1);
   assert.match((await readdir(join(projA, '.weave'))).join(','), /project\.json/);
 
-  // 编辑并保存新版本，检查工程文件与标签同步。
-  const nameInput = page.locator('.project-main .toolbar input[aria-label="工作流名称"]');
-  await nameInput.fill('主流程（已编辑）');
-  await button('保存版本').click();
-  await page.getByText('已保存版本 v2').waitFor();
-  await page.locator('.project-tab').filter({ hasText: 'v2' }).waitFor();
+  // 重命名并保存新版本，检查工程文件与标签同步。
+  page.once('dialog', (dialog) => dialog.accept('主流程（已编辑）'));
+  await button('工作流').click();
+  await page.getByRole('menuitem', { name: '重命名当前工作流' }).click();
+  await page.locator('.studio-tab').filter({ hasText: '主流程（已编辑）' }).waitFor();
+  await page.locator('button[title="保存当前工作流版本"]').click();
+  await page.getByText(/已保存版本 v2/).waitFor();
+  await page.locator('.studio-tab').filter({ hasText: 'v2' }).waitFor();
   const saved = JSON.parse(await readFile(join(projA, '.weave', 'workflows', 'main.json'), 'utf8'));
   assert.equal(saved.versions.length, 2);
   assert.equal(saved.versions[1].value.name, '主流程（已编辑）');
@@ -114,9 +116,7 @@ try {
   // 从最近列表重新打开，恢复已保存的工作流名称。
   await page.locator('.recent-row').filter({ hasText: '浏览器验收工程' }).locator('.recent-open').click();
   await page.waitForURL(new RegExp('#project/' + projectId + '/workflow/main'));
-  const reopenedName = page.locator('.project-main .toolbar input[aria-label="工作流名称"]');
-  await reopenedName.waitFor();
-  assert.equal(await reopenedName.inputValue(), '主流程（已编辑）');
+  await page.locator('.studio-tab').filter({ hasText: '主流程（已编辑）' }).waitFor();
   await button('返回欢迎页').click();
   await page.locator('.welcome').waitFor();
 
@@ -131,7 +131,7 @@ try {
   await second.getByRole('button', { name: '创建工程', exact: true }).click();
   await second.waitFor({ state: 'detached' });
   await page.waitForURL(/#project\/[^/]+\/workflow\/requirement-analysis/);
-  await page.locator('.project-tab').filter({ hasText: '需求分析' }).waitFor();
+  await page.locator('.studio-tab').filter({ hasText: '需求分析' }).waitFor();
   const agents = await readdir(join(projB, '.weave', 'agents'));
   assert.ok(agents.includes('analyst.json'));
   assert.ok(agents.includes('designer.json'));
@@ -163,10 +163,7 @@ try {
   await opener.getByRole('button', { name: '打开此工程', exact: true }).click();
   await opener.waitFor({ state: 'detached' });
   await page.waitForURL(new RegExp('#project/' + projectId + '/workflow/main'));
-  assert.equal(
-    await page.locator('.project-main .toolbar input[aria-label="工作流名称"]').inputValue(),
-    '主流程（已编辑）',
-  );
+  await page.locator('.studio-tab').filter({ hasText: '主流程（已编辑）' }).waitFor();
 
   assert.deepEqual(errors, []);
   console.log('欢迎页与工程创建浏览器验收通过');

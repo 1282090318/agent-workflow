@@ -5,12 +5,20 @@ import { useModalDialog } from './useModalDialog';
 type Props = {
   trigger: RefObject<HTMLElement | null>;
   workflowName: string;
+  message?: string;
   onSave: () => Promise<boolean>;
   onDiscard: () => void;
   onCancel: () => void;
 };
 
-export default function UnsavedDialog({ trigger, workflowName, onSave, onDiscard, onCancel }: Props) {
+export default function UnsavedDialog({
+  trigger,
+  workflowName,
+  message,
+  onSave,
+  onDiscard,
+  onCancel,
+}: Props) {
   const dialog = useRef<HTMLDialogElement>(null);
   const saveButton = useRef<HTMLButtonElement>(null);
   const [busy, setBusy] = useState(false);
@@ -52,7 +60,7 @@ export default function UnsavedDialog({ trigger, workflowName, onSave, onDiscard
         <header className="proj-dialog-head">
           <h2 id="proj-unsaved-title">保存未保存的更改？</h2>
           <p id="proj-unsaved-description">
-            工作流“{workflowName}”有未保存的更改。保存后继续，或放弃本次更改。
+            {message ?? `工作流“${workflowName}”有未保存的更改。保存后继续，或放弃本次更改。`}
           </p>
         </header>
         <div className="proj-dialog-body">

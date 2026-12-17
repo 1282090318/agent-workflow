@@ -1,4 +1,6 @@
 import type {
+  Catalog,
+  MissingDependency,
   ModelResource,
   ProjectInfo,
   ProjectTemplateSummary,
@@ -7,10 +9,28 @@ import type {
   Workflow,
 } from '@weave/core/public';
 
-export type ProjectRoute =
-  { screen: 'welcome' } | { screen: 'project'; projectId: string; workflowId?: string };
+export function mergeProjectCatalog(base: Catalog, project: ProjectInfo): Catalog {
+  const agents = project.agents;
+  const agentIds = new Set(agents.map((row) => row.id));
+  const workflows = project.workflows;
+  const workflowIds = new Set(workflows.map((row) => row.id));
+  return {
+    ...base,
+    'agent-templates': [...agents, ...base['agent-templates'].filter((row) => !agentIds.has(row.id))],
+    workflows: [...workflows, ...base.workflows.filter((row) => !workflowIds.has(row.id))],
+  };
+}
 
-export type ProjectErrorContext = 'create' | 'open' | 'recent' | 'save';
+export type ProjectView =
+  'workflow' | 'models' | 'agents' | 'modules' | 'runs' | 'settings' | 'global' | 'run';
+
+export type ProjectPageView = Exclude<ProjectView, 'workflow' | 'run'>;
+
+export type ProjectRoute =
+  | { screen: 'welcome' }
+  | { screen: 'project'; projectId: string; workflowId?: string; view: ProjectView; runId?: string };
+
+export type ProjectErrorContext = 'create' | 'open' | 'recent' | 'save' | 'library' | 'move';
 
 export type DirectoryRow = { name: string; path: string };
 
@@ -27,14 +47,34 @@ export function parseHash(hash: string): ProjectRoute {
   if (!raw || raw === 'welcome' || raw.startsWith('legacy')) return { screen: 'welcome' };
   const parts = raw.split('/');
   if (parts[0] !== 'project' || !parts[1]) return { screen: 'welcome' };
+  const projectId = decode(parts[1]);
+  if (parts[2] === 'run' && parts[3])
+    return { screen: 'project', projectId, view: 'run', runId: decode(parts[3]) };
   if (parts[2] === 'workflow' && parts[3])
-    return { screen: 'project', projectId: decode(parts[1]), workflowId: decode(parts[3]) };
-  return { screen: 'project', projectId: decode(parts[1]) };
+    return { screen: 'project', projectId, workflowId: decode(parts[3]), view: 'workflow' };
+  if (
+    parts[2] === 'models' ||
+    parts[2] === 'agents' ||
+    parts[2] === 'modules' ||
+    parts[2] === 'runs' ||
+    parts[2] === 'settings' ||
+    parts[2] === 'global'
+  )
+    return { screen: 'project', projectId, view: parts[2] };
+  return { screen: 'project', projectId, view: 'workflow' };
 }
 
 export function projectHash(projectId: string, workflowId?: string) {
   const base = 'project/' + encodeURIComponent(projectId);
   return workflowId ? base + '/workflow/' + encodeURIComponent(workflowId) : base;
+}
+
+export function projectPageHash(projectId: string, view: ProjectPageView) {
+  return 'project/' + encodeURIComponent(projectId) + '/' + view;
+}
+
+export function projectRunHash(projectId: string, runId: string) {
+  return 'project/' + encodeURIComponent(projectId) + '/run/' + encodeURIComponent(runId);
 }
 
 export function entryWorkflowId(
@@ -123,6 +163,56 @@ export function formatOpenedAt(value: string, now: Date = new Date()): string {
   );
 }
 
+export function formatDateTime(value: string): string {
+  const date = new Date(value);
+  if (Number.isNaN(date.getTime())) return '时间未知';
+  return (
+    date.getFullYear() +
+    '-' +
+    pad(date.getMonth() + 1) +
+    '-' +
+    pad(date.getDate()) +
+    ' ' +
+    pad(date.getHours()) +
+    ':' +
+    pad(date.getMinutes())
+  );
+}
+
+const missingKindText: Record<string, string> = {
+  model: '模型',
+  credential: '凭据',
+  agent: '角色',
+  module: '模块',
+  tool: '工具',
+  git: 'Git',
+  file: '文件',
+};
+
+export function missingKindLabel(kind: string): string {
+  return missingKindText[kind] ?? kind;
+}
+
+const missingReasonText: Record<string, string> = {
+  MISSING_CREDENTIAL: '供应商缺少凭据',
+  MODEL_NOT_FOUND: '模型不存在',
+  MODEL_TOOLS_UNSUPPORTED: '模型不支持工具调用',
+  PROVIDER_NOT_FOUND: '模型引用的供应商不存在',
+  AGENT_NOT_FOUND: '找不到角色',
+  AGENT_VERSION_MISSING: '找不到指定版本的角色',
+  MODULE_NOT_FOUND: '找不到模块',
+  TOOL_NOT_FOUND: '模型或工具不满足要求',
+  GIT_NOT_FOUND: '未找到可用的 Git 仓库',
+  FILE_NOT_FOUND: '找不到引用的文件',
+};
+
+export function missingDependencyText(dependency: MissingDependency): string {
+  const code = /^[A-Z][A-Z0-9_]{2,}/.exec(dependency.reason)?.[0] ?? '';
+  const prefix = missingReasonText[code] ?? '依赖缺失';
+  const detail = cleanErrorMessage(dependency.reason);
+  return detail ? `${prefix}（${detail}）` : prefix;
+}
+
 export function templateSourceLabel(
   templateId: string | undefined,
   templates: ProjectTemplateSummary[] | undefined,
@@ -174,6 +264,8 @@ const projectErrorFallback: Record<ProjectErrorContext, string> = {
   open: '无法打开工程，请重试。',
   recent: '无法打开工程，请重试。',
   save: '保存失败，请重试。',
+  library: '操作失败，请重试。',
+  move: '迁移工程失败，请重试。',
 };
 
 const projectErrorText: Record<string, string> = {
@@ -191,6 +283,26 @@ const projectErrorText: Record<string, string> = {
   INVALID_NAME: '工程名称无效，请填写名称后重试。',
   TEMPLATE_NOT_FOUND: '所选模板不存在，请刷新模板列表后重试。',
   INVALID_TEMPLATE: '所选模板无效，请重新选择模板。',
+  AGENT_EXISTS: '工程里已有相同 ID 的角色，请修改目标 ID 或名称后重试。',
+  NAME_CONFLICT: '已有同名角色，请修改名称或目标 ID 后重试。',
+  GLOBAL_EXISTS: '全局已存在同 ID 的角色，可修改全局 ID/名称另存副本，或确认覆盖后重试。',
+  AGENT_REFERENCED: '该角色仍被工作流引用，请先选择替换角色或取消。',
+  INVALID_REPLACEMENT: '替换角色无效，请选择另一个角色后重试。',
+  BUILTIN_READ_ONLY: '内置资源只读，请先复制到工程或另存为副本。',
+  CREDENTIAL_IN_RESOURCE: '资源中不能包含凭据，请移除后再保存。',
+  INVALID_AGENT_TEMPLATE: '角色定义无效，请检查名称和系统提示词。',
+  INVALID_RESOURCE: '资源内容无效，请检查后重试。',
+  INVALID_MODEL: '模型配置无效，请检查模型 ID、窗口和输出上限。',
+  INVALID_CREDENTIAL: '凭据无效，请重新输入。',
+  COPY_VERIFY_FAILED: '目标目录复制校验失败，未完成迁移。请重试或选择其他目录。',
+  RESOURCE_NOT_FOUND: '资源不存在，可能已被删除或版本不可用。',
+  ENDPOINT_NOT_FOUND: '本机服务尚未提供该接口，请更新服务后重试。',
+  MISSING_CREDENTIAL: '供应商缺少凭据，请在模型库中设置。',
+  PROVIDER_NOT_FOUND: '模型引用的供应商不存在，请在模型库中修复。',
+  RUN_NOT_FOUND: '运行记录不存在，可能已被删除。',
+  INVALID_HANDOFF: '交接配置无效，请检查模板或工作流。',
+  INVALID_WORKFLOW: '工作流定义无效，请检查名称等必填项。',
+  INVALID_LAYOUT: '工作流布局无效，请重新布局后保存。',
 };
 
 export function errorCode(error: unknown): string | undefined {

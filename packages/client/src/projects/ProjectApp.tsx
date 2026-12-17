@@ -8,6 +8,8 @@ import '../workflow/canvas.css';
 import '../primitives/markdown-text.css';
 import '../primitives/code.css';
 import './projects.css';
+import './studio.css';
+import '../library/library.css';
 import ProjectShell from './ProjectShell';
 import Welcome from './Welcome';
 import { parseHash, projectHash, type ProjectRoute } from './logic';
@@ -43,6 +45,8 @@ export function ProjectApp() {
         key={route.projectId}
         projectId={route.projectId}
         workflowId={route.workflowId}
+        view={route.view}
+        runId={route.runId}
         onNavigate={navigate}
         onWelcome={welcome}
       />

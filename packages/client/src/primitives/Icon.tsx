@@ -46,7 +46,11 @@ type IconName =
   | 'toggle-off'
   | 'arrow-left'
   | 'clock-history'
-  | 'exclamation-triangle';
+  | 'exclamation-triangle'
+  | 'chevron-left'
+  | 'chevron-up'
+  | 'lock'
+  | 'unlock';
 
 export default function Icon({ name, size = 20 }: { name: IconName; size?: number }) {
   return <i className={`bi bi-${name}`} style={{ fontSize: size }} aria-hidden="true" />;

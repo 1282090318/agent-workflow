@@ -1,5 +1,6 @@
 import type {
   Graph,
+  MovePreview,
   ProjectCreate,
   ProjectInfo,
   ProjectOpen,
@@ -14,6 +15,7 @@ import type {
   Workflow,
 } from '@weave/core/public';
 import { request } from './index';
+import type { RunInputField } from '../run/types';
 
 const base = 'projects';
 const project = (id: string) => base + '/' + encodeURIComponent(id);
@@ -23,6 +25,7 @@ const workflow = (projectId: string, workflowId: string) =>
 export type WorkflowInput = { value: Workflow; id?: string; note?: string };
 export type WorkflowSave = { value: Workflow; expectedVersion: number; note?: string };
 export type RunStartResult = Summary & { runId: string };
+export type ProjectMove = { path: string; expectedVersion: number };
 
 export const projects = {
   templates: (signal?: AbortSignal) =>
@@ -35,6 +38,14 @@ export const projects = {
   update: (id: string, body: ProjectUpdate) => request<ProjectInfo>(project(id), body, 'PUT'),
   close: (id: string, signal?: AbortSignal) =>
     request<{ id: string; closed: true }>(project(id) + '/close', undefined, 'POST', signal),
+  movePreview: (id: string, path: string, signal?: AbortSignal) =>
+    request<MovePreview>(
+      project(id) + '/move-preview?path=' + encodeURIComponent(path),
+      undefined,
+      'GET',
+      signal,
+    ),
+  move: (id: string, body: ProjectMove) => request<ProjectInfo>(project(id) + '/move', body, 'POST'),
   forgetRecent: (id: string, signal?: AbortSignal) =>
     request<{ projectId: string; forgotten: true }>(
       base + '/recent/' + encodeURIComponent(id),
@@ -44,6 +55,15 @@ export const projects = {
     ),
   workflow: (projectId: string, workflowId: string, signal?: AbortSignal) =>
     request<Resource<Workflow>>(workflow(projectId, workflowId), undefined, 'GET', signal),
+  workflowForm: (projectId: string, workflowId: string, version?: number, signal?: AbortSignal) =>
+    request<RunInputField[]>(
+      workflow(projectId, workflowId) +
+        '/form' +
+        (version != null ? '?version=' + encodeURIComponent(String(version)) : ''),
+      undefined,
+      'GET',
+      signal,
+    ),
   createWorkflow: (projectId: string, body: WorkflowInput, signal?: AbortSignal) =>
     request<Resource<Workflow>>(project(projectId) + '/workflows', body, 'POST', signal),
   saveWorkflow: (projectId: string, workflowId: string, body: WorkflowSave, signal?: AbortSignal) =>

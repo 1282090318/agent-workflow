@@ -27,6 +27,8 @@ import {
   pickWorkflow,
   prerequisiteLabel,
   projectHash,
+  projectPageHash,
+  projectRunHash,
   simpleError,
   sortRecent,
   templateSourceLabel,
@@ -84,15 +86,21 @@ test('工程 hash 路由与编码可以往返，未知 hash 回到欢迎页', ()
   assert.deepEqual(parseHash('#welcome'), { screen: 'welcome' });
   assert.deepEqual(parseHash('#legacy'), { screen: 'welcome' });
   assert.deepEqual(parseHash('#legacy/run/1'), { screen: 'welcome' });
-  assert.deepEqual(parseHash('#project/p1'), { screen: 'project', projectId: 'p1' });
+  assert.deepEqual(parseHash('#project/p1'), {
+    screen: 'project',
+    projectId: 'p1',
+    view: 'workflow',
+  });
   assert.deepEqual(parseHash('#project/p1/workflow/w1'), {
     screen: 'project',
     projectId: 'p1',
+    view: 'workflow',
     workflowId: 'w1',
   });
   assert.deepEqual(parseHash('#/project/a%20b/workflow/w%2F1'), {
     screen: 'project',
     projectId: 'a b',
+    view: 'workflow',
     workflowId: 'w/1',
   });
   const hash = projectHash('a/b', 'w?1');
@@ -100,9 +108,34 @@ test('工程 hash 路由与编码可以往返，未知 hash 回到欢迎页', ()
   assert.deepEqual(parseHash('#' + hash), {
     screen: 'project',
     projectId: 'a/b',
+    view: 'workflow',
     workflowId: 'w?1',
   });
   assert.equal(projectHash('p1'), 'project/p1');
+  assert.deepEqual(parseHash('#project/p1/models'), {
+    screen: 'project',
+    projectId: 'p1',
+    view: 'models',
+  });
+  assert.deepEqual(parseHash('#project/p1/settings'), {
+    screen: 'project',
+    projectId: 'p1',
+    view: 'settings',
+  });
+  assert.deepEqual(parseHash('#project/p1/run/r%201'), {
+    screen: 'project',
+    projectId: 'p1',
+    view: 'run',
+    runId: 'r 1',
+  });
+  assert.equal(projectPageHash('p1', 'agents'), 'project/p1/agents');
+  assert.equal(projectRunHash('p1', 'r/1'), 'project/p1/run/r%2F1');
+  assert.deepEqual(parseHash('#' + projectRunHash('p1', 'r/1')), {
+    screen: 'project',
+    projectId: 'p1',
+    view: 'run',
+    runId: 'r/1',
+  });
 });
 
 test('首开工作流优先使用模板的默认工作流，否则回退到列表首个', () => {
