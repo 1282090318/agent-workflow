@@ -89,8 +89,8 @@ flowchart TD
 
 | 包 | 维护的能力 | 可引用的项目包 |
 | --- | --- | --- |
-| [client](../packages/client/README.md) | 工作台、画布、群聊、审批和交付 | 仅以 `import type` 引用 `@weave/core/public` |
-| [core](../packages/core/README.md) | HTTP、资源绑定、事件、调度与宿主适配器 | 下列包中除 tool-agent-manage 以外的运行组件 |
+| [client](../packages/client/README.md) | 欢迎页、工程外壳、画布、群聊、审批和交付 | 仅以 `import type` 引用 `@weave/core/public` |
+| [core](../packages/core/README.md) | 工程目录、HTTP、资源绑定、事件、调度与宿主适配器 | 下列包中除 tool-agent-manage 以外的运行组件 |
 | [workflow](../packages/workflow/README.md) | 图定义、依赖、节点执行与存储接口 | 无 |
 | [workflow-modules](../packages/workflow-modules/README.md) | 主持讨论、规格、任务计划和 Git 工作树 | workflow、agent-node、tool、tool-file |
 | [agent-node](../packages/agent-node/README.md) | 实例、调用与模型步骤 | context、llm-api、tool |
@@ -114,3 +114,9 @@ flowchart TD
 | 一条分支失败，汇合节点能否启动？ | [图调度](../packages/workflow/README.md) |
 | 旧审批和新版本如何区分？ | [交互版本](backend/api.md#1-身份与版本)与[业务模块](../packages/workflow-modules/README.md) |
 | 模型超窗、断流或事件丢失后怎样恢复？ | [上下文预算](../packages/context/README.md)、[模型中断](backend/api.md#8-运行中断与重新运行)与[浏览器同步](frontend/api-integration.md) |
+
+## 6. 工程目录与运行入口
+
+新版工作台以工程目录组织工作流。`.weave/` 是工程清单、版本化工作流与角色、运行镜像的持久来源；本机 SQLite 保存目录授权、供应商模型和实时运行。启动工程运行时，[Core](../packages/core/README.md#工程目录与工程-api) 把本机资源与工程文件合并成运行专用目录，交给同一套图引擎、Agent 和工具运行时。工程标识同时是本机工作区记录 ID，因此目录授权和"应用到当前分支"等宿主检查沿用原机制。
+
+工程创建、目录迁移、复制件检测与缺失依赖检查由 Core 的 `Projects` 负责，操作说明见[工程与欢迎页](projects.md)，界面见[工程工作台](frontend/projects.md)。旧版工作区任务通过 `#legacy` 入口继续使用现有核心能力；其流程仍由[核心工作流](core-workflows.md)描述。

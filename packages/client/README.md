@@ -7,18 +7,23 @@ kind: "package-reference"
 
 ## 概述
 
-Weave 的 React 工作台，公开入口是 [App](src/layout/App.tsx)。[Web 应用](../../apps/web/README.md)负责挂载。客户端只从 [Core 公开契约](../core/src/public.ts)导入类型，运行数据通过同源 REST 和 SSE 获取。启动、交接与断线恢复见[浏览器同步](../../docs/frontend/api-integration.md)。
+Weave 的 React 工作台。公开入口是 [ProjectApp](src/projects/ProjectApp.tsx)，旧版工作区界面保留为 [App](src/layout/App.tsx)。[Web 应用](../../apps/web/README.md)负责挂载并按路由选择入口。客户端只从 [Core 公开契约](../core/src/public.ts)导入类型，运行数据通过同源 REST 和 SSE 获取。工程与欢迎页操作见[工程工作台](../../docs/frontend/projects.md)，启动、交接与断线恢复见[浏览器同步](../../docs/frontend/api-integration.md)。
 
 ## 目录
 
 - [使用本包](#使用本包)
+- [工程入口](#工程入口)
 - [图编辑速查](#图编辑速查)
 - [查看运行](#查看运行)
 - [维护入口](#维护入口)
 
 ## 使用本包
 
-[Web 入口](../../apps/web/src/index.tsx)从 `@weave/client` 导入 `App` 并挂载到页面。应用依赖本机服务提供的同源会话。启动与调试见[Web 应用](../../apps/web/README.md)，视觉基准和断点见[工作台布局](../../docs/frontend/workbench.md)。
+[Web 入口](../../apps/web/src/index.tsx)从 `@weave/client` 导入 `ProjectApp` 与 `App`，按地址选择入口。应用依赖本机服务提供的同源会话。启动与调试见[Web 应用](../../apps/web/README.md)，视觉基准和断点见[工程工作台](../../docs/frontend/projects.md)与[工作台布局](../../docs/frontend/workbench.md)。
+
+## 工程入口
+
+无 hash 时挂载 `ProjectApp` 的欢迎页；`#project/<工程 ID>/workflow/<工作流 ID>` 进入工程编辑外壳。工程标识和当前工作流保存在 hash 中，刷新后重新读取工程。首次进入 `#legacy` 时记录本机偏好，之后旧工作区路由（`#home`、`#run/...`、`#library` 等）继续显示旧版 `App`；打开欢迎页或工程路由会退出旧入口。工程外壳由[工程组件](src/projects/)和[工程 API 封装](src/api/projects.ts)组成；旧版任务、讨论、审批和交付视图仍在 [workspace](src/workspace/)、[approval](src/approval/)、[delivery](src/delivery/)、[conversation](src/conversation/) 中。
 
 ### 从哪里开始
 
@@ -53,6 +58,7 @@ Weave 的 React 工作台，公开入口是 [App](src/layout/App.tsx)。[Web 应
 | 目录 | 职责 |
 | --- | --- |
 | [api](src/api/) | 会话、读取、写命令回执与重试 |
+| [projects](src/projects/) | 欢迎页、工程创建与打开、工程外壳、未保存确认和工程样式 |
 | [layout](src/layout/)、[theme](src/theme/)、[primitives](src/primitives/) | 工作台、断点、语义配色、图标、复制、Markdown 和 JSON 输入 |
 | [workspace](src/workspace/)、[settings](src/settings/) | 启动参数、Git 检查、运行订阅、工作区与资源版本 |
 | [workflow](src/workflow/)、[shared](src/shared/) | 端口、图操作、编辑历史、视口与展开图遍历 |

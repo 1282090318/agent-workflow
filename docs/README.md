@@ -12,14 +12,17 @@
 
 | 目标 | 入口和边界 |
 | --- | --- |
+| 创建、打开和迁移新版工程 | [工程与欢迎页](projects.md)负责目录、模板、本机状态和迁移；交互见[工程工作台](frontend/projects.md) |
 | 通过本机目录建立任务并运行图 | [核心工作流](core-workflows.md)负责用户操作，故障定位见[前端接入](frontend/api-integration.md) |
+| 在旧版工作区界面运行审批与交付流程 | 浏览器地址后加 `#legacy` 进入；操作步骤见[核心工作流](core-workflows.md) |
 | 采集桌面与窄屏视觉样本 | [浏览器回归](../tests/e2e/README.md)说明浏览器条件与交互测试边界 |
 
 ## 3. 接口和架构参考
 
 | 主题 | 主要文档 | 包级接口与示例 |
 | --- | --- | --- |
-| 工作台、图标和布局 | [工作台布局与交互](frontend/workbench.md) · [图标规范](frontend/icons.md) | [Web 入口](../apps/web/README.md) · [Client](../packages/client/README.md) |
+| 工程与欢迎页 | [工程与欢迎页](projects.md) · [工程工作台](frontend/projects.md) | [Core](../packages/core/README.md#工程目录与工程-api) · [Client](../packages/client/README.md) |
+| 旧工作台、图标和布局 | [工作台布局与交互](frontend/workbench.md) · [图标规范](frontend/icons.md) | [Web 入口](../apps/web/README.md) · [Client](../packages/client/README.md) |
 | 进程和工作区 | [后端设计](backend/backend-design.md) | [Server](../apps/server/README.md) |
 | 本机 REST、SSE 和运行快照 | [接口参考](backend/api.md) · [前端同步](frontend/api-integration.md) | [Core](../packages/core/README.md) |
 | 节点、端口、依赖、暂停和恢复 | [图引擎](../packages/workflow/README.md) | [可执行样例](../packages/workflow/tests/graph.test.ts) |

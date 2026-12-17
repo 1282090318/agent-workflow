@@ -7,7 +7,7 @@ kind: "package-reference"
 
 ## 概述
 
-本地应用的组合入口。`new Service(options)` 组装工作区、版本库、SQLite、运行调度、实例与工具。`createHttp(service)` 返回 Express 应用。服务启动后调用 `recover()`，关闭时等待 `close()`。公开类型从 `@weave/core/public` 仅作类型导入。参考[集成用例](../../tests/integration/service.test.ts)。
+本地应用的组合入口。`new Service(options)` 组装工程目录、工作区、版本库、SQLite、运行调度、实例与工具。`createHttp(service)` 返回 Express 应用。服务启动后调用 `recover()`，关闭时等待 `close()`。公开类型从 `@weave/core/public` 仅作类型导入。参考[集成用例](../../tests/integration/service.test.ts)和[工程测试](tests/projects.test.ts)。
 
 ## 目录
 
@@ -40,6 +40,30 @@ try {
 ```
 
 这个示例只创建内存服务和 HTTP 应用，不监听端口。完整的配置、模板装载和监听顺序见[服务入口](../../apps/server/src/index.ts)。在宿主中使用时，数据库和事件订阅由同一进程持有，浏览器离线不会暂停运行。
+
+## 工程目录与工程 API
+
+`Service` 在构造时创建 `Projects` 和 `LocalState`。`options.stateDir` 指定最近列表与凭据所在目录；省略时只在内存中保存，不写真实目录。`options.templates` 同时提供角色、内置工作流和 `templates/projects/` 下的工程模板。`Projects` 管理 `.weave/` 中的工程清单、版本化工作流与角色、运行镜像、模板复制和目录迁移；`LocalState` 管理 `recent.json` 与权限为 `0600` 的 `credentials.json`。工程文件格式与迁移规则见[工程与欢迎页](../../docs/projects.md)。
+
+每个工程以自身 ID 作为本机 `workspaces` 记录 ID，记录目录与工具授权。工程资源不进入 SQLite 资源表；`projects.catalog(projectId)` 把本机 providers、models、工作区、全局角色与工程文件中的工作流、角色合并成一次运行专用的目录，工程文件中的同 ID 资源优先。`startProject(projectId, {workflowId, version?, inputs, title?})` 在启动前用 `runInputs` 汇总顶层入口端口与 `input`、`file`、`directory` 节点，`prepareRun` 校验并注入本次输入节点值，再以固定版本的图启动运行。原图和默认值不改；`startInputs` 保存表单实际值。`validateProject(projectId, graph, mode)` 在 `mode: 'run'` 时执行完整校验，在 `'draft'` 时允许缺少必填连接和不可达节点；保存工程工作流使用 draft，启动运行使用完整校验。
+
+工程路由由 `projectRoutes` 挂载，位于旧版命令路由之前。请求会话、CSRF、幂等键与错误格式沿用[本机 API](#本机-api)。主要路由如下：
+
+| 接口 | 约定 |
+| --- | --- |
+| `GET /project-templates` | 工程模板摘要：工作流、角色与运行前提 |
+| `GET /projects/recent`、`DELETE /projects/recent/:id` | 最近工程，删除记录不删除目录 |
+| `POST /projects`、`POST /projects/open` | 创建或打开工程。`open` 支持 `saveAs` 处理复制件 |
+| `GET /projects/:id`、`PUT /projects/:id`、`POST /projects/:id/close` | 工程信息、名称与默认模型、关闭 |
+| `GET /projects/:id/move-preview`、`POST /projects/:id/move` | 目录迁移预览与执行 |
+| `GET/POST /projects/:id/workflows`、`GET/PUT/DELETE /projects/:id/workflows/:id` | 工作流版本与布局 |
+| `GET /projects/:id/workflows/:id/form` | 运行表单字段，包含入口端口与公开输入节点 |
+| `POST /projects/:id/validate` | 整图校验；保存时由服务端做 draft 校验 |
+| `GET/POST/PUT/DELETE /projects/:id/agents[/:id]` | 工程角色定义与版本 |
+| `GET /projects/:id/runs`、`POST /projects/:id/runs` | 工程运行列表与启动 |
+| `GET /projects/:id/runs/:runId`、`GET .../trace`、`DELETE .../:runId` | 快照、报告与历史删除；无本机数据库记录时读取 `.weave/runs/` |
+
+运行检查点提交后，服务把最新 Job 与摘要写入 `.weave/runs/<runId>.json`；镜像写入失败只记日志，不中断运行。工程运行沿用 `/runs/:id/events`、运行控制和交互回答路由。`Service.start` 与 `validate` 仍接受显式目录参数，旧版工作区和模板接口保持原有行为。
 
 ## 运行与恢复
 
