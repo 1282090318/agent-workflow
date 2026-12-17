@@ -125,7 +125,6 @@ function interaction(
 }
 
 export function baseHandler(node: Node, runtime?: Runtime): Handler | undefined {
-  const c = node.config;
   switch (node.type) {
     case 'input':
     case 'file':
@@ -152,7 +151,7 @@ export function baseHandler(node: Node, runtime?: Runtime): Handler | undefined 
           if (config.defaultValue !== undefined) checkValue('defaultValue', type, config.defaultValue);
           if (config.value !== undefined) checkValue('value', type, config.value);
         },
-        execute: ({ input, node: n }) => {
+        execute: ({ node: n }) => {
           const value = valueFor(n);
           if (value === undefined) {
             if (optional(n)) return { status: 'completed', output: {} };
@@ -202,7 +201,7 @@ export function baseHandler(node: Node, runtime?: Runtime): Handler | undefined 
       return {
         version: 1,
         ports: () => ({ inputs: inputs(node), outputs: {} }),
-        validate(config) {
+        validate() {
           allowed(node, ['inputs']);
           configuredInputs(node, { text: 'String?', data: 'JSON?' });
         },
@@ -260,8 +259,6 @@ export function baseHandler(node: Node, runtime?: Runtime): Handler | undefined 
         },
       };
     case 'branch': {
-      const cases = (n: Node) =>
-        Array.isArray(n.config.cases) ? (n.config.cases as { name?: unknown; predicate?: Predicate }[]) : [];
       return {
         version: 1,
         ports: () => {
@@ -307,7 +304,7 @@ export function baseHandler(node: Node, runtime?: Runtime): Handler | undefined 
       return {
         version: 1,
         ports: () => ({ inputs: inputs(node), outputs: inputs(node) }),
-        validate(config) {
+        validate() {
           allowed(node, ['inputs']);
           inputs(node);
         },

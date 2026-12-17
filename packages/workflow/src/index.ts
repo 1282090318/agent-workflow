@@ -6,7 +6,6 @@ import {
   checkValues,
   shape,
   evaluate,
-  endpoints,
   publicInputs,
   type Predicate,
   type Graph,
@@ -17,7 +16,6 @@ import {
   type Node,
   type Values,
   type Edge,
-  type Kind,
 } from './graph';
 export * from './graph';
 export * from './inputs';
