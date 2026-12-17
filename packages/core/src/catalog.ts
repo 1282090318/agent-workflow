@@ -3,6 +3,7 @@ import { randomUUID } from 'node:crypto';
 import { isAbsolute } from 'node:path';
 import { Database, Conflict } from '@weave/dao';
 import { DEFAULT_MAX_OUTPUT, validateModel, type Model } from '@weave/llm-api';
+import { validateAgentDefinition } from '@weave/agent-node';
 import { json, type Graph, type Values } from '@weave/workflow';
 import type { Catalog, Resources, Workspace, ModelResource, Provider } from './public';
 import type { LocalState } from './local-state';
@@ -157,7 +158,12 @@ export class Library {
     return catalog;
   }
   publish<K extends Collection>(key: K, value: Resources[K], id?: string, expected = 0) {
-    if (!collections.includes(key) || !value?.name?.trim()) throw Error('INVALID_RESOURCE');
+    if (
+      !collections.includes(key) ||
+      typeof value?.name !== 'string' ||
+      !value.name.trim()
+    )
+      throw Error('INVALID_RESOURCE');
     json(value);
     const serialized = JSON.stringify(value);
     if (
@@ -228,13 +234,19 @@ export class Library {
     if (key === 'agent-templates') {
       const a = value as Resources['agent-templates'];
       if (
-        !a.systemPrompt?.trim() ||
+        typeof a.systemPrompt !== 'string' ||
+        !a.systemPrompt.trim() ||
         [a.tools, a.optionalTools].some(
           (list) => list != null && (!Array.isArray(list) || list.some((n) => !builtins.includes(n))),
         ) ||
         (a.maxSteps != null && (!Number.isSafeInteger(a.maxSteps) || a.maxSteps < 1))
       )
         throw Error('INVALID_AGENT_TEMPLATE');
+      try {
+        validateAgentDefinition(a);
+      } catch {
+        throw Error('INVALID_AGENT_TEMPLATE');
+      }
       if (a.model) this.current('models', a.model);
     }
     delete body.builtIn;

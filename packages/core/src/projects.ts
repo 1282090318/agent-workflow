@@ -2,7 +2,7 @@ import { randomUUID } from 'node:crypto';
 import { mkdirSync, readdirSync, realpathSync, renameSync, rmSync } from 'node:fs';
 import { join, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import type { AgentDefinition } from '@weave/agent-node';
+import { validateAgentDefinition, type AgentDefinition } from '@weave/agent-node';
 import { Conflict, type Database, type Versioned } from '@weave/dao';
 import { json, runInputs, terminal, type Graph } from '@weave/workflow';
 import { builtins, defaultGrants, type Library } from './catalog';
@@ -100,6 +100,10 @@ const agentDefinitionKeys = [
   'context',
   'resultBudget',
   'parallel',
+  'inputs',
+  'outputs',
+  'contexts',
+  'agentManage',
 ] as const;
 
 /** Keep only portable AgentDefinition fields; local bookkeeping never leaves a project. */
@@ -890,12 +894,15 @@ export class Projects {
         versions: file.versions.map((entry) => entry.version).sort((a, b) => a - b),
         ...(typeof value.model === 'string' && value.model ? { modelId: value.model } : {}),
         references: references.get(file.id) ?? [],
+        value: structuredClone(value),
       });
     }
     for (const history of this.libraryAgentHistory()) {
       if (!history.rows.length) continue;
       const latest = history.rows[history.rows.length - 1];
       const overridden = projectIds.has(history.id);
+      const value = structuredClone(latest.value) as AgentDefinition & { builtIn?: unknown };
+      if (history.builtIn) delete value.builtIn;
       agents.push({
         id: history.id,
         name: latest.value.name || history.id,
@@ -907,6 +914,7 @@ export class Projects {
           ? { modelId: latest.value.model }
           : {}),
         references: overridden ? [] : (references.get(history.id) ?? []),
+        value,
       });
     }
     return { agents };
@@ -1236,6 +1244,11 @@ export class Projects {
       throw Error('INVALID_AGENT');
     if (raw.maxOutput != null && (!Number.isSafeInteger(raw.maxOutput) || (raw.maxOutput as number) < 1))
       throw Error('INVALID_AGENT');
+    try {
+      validateAgentDefinition(raw as unknown as AgentDefinition);
+    } catch {
+      throw Error('INVALID_AGENT_TEMPLATE');
+    }
     if (raw.model != null) {
       if (typeof raw.model !== 'string' || !raw.model.trim()) throw Error('MODEL_NOT_FOUND');
       this.checkModel(raw.model);
@@ -1410,7 +1423,7 @@ export class Projects {
         add('model', modelId, `MODEL_NOT_FOUND ${roleId}`);
         return;
       }
-      if (model.value.tools === false && value.tools?.length)
+      if (model.value.tools === false && (value.tools?.length || value.outputs?.length))
         add('model', modelId, `MODEL_TOOLS_UNSUPPORTED ${roleId}`);
       const provider = providers.get(model.value.providerId);
       if (!provider) {

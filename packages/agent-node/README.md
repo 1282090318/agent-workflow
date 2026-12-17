@@ -65,8 +65,14 @@ await dispose(agent, 'review');
 | `maxSteps`、`parallel` | 正安全整数。步数默认不限，工具并行默认 8 |
 | `resultBudget` | 每份助手响应的工具结果预算，默认 100,000 个 Unicode 码点，允许非负安全整数 |
 | `context` | [上下文策略](../context/README.md)，可调整窗口、压缩触发比和总结重点 |
+| `inputs` | 外部输入端口声明：名称、类型（String/Number/Boolean/JSON/File/Directory）、必填、说明和默认值；名称唯一 |
+| `outputs` | 命名输出声明：名称、类型、必填、说明和种类（reply/text/json/files/plan/worktree）；不能使用保留名 `text`/`data` |
+| `contexts` | 上下文接口声明：名称、访问权限（read/write/readwrite）和说明，生成 `Context?` 输入端口；名称与 inputs 不冲突 |
+| `agentManage` | 是否声明 Agent 管理能力；当前只校验和保存，不绑定管理工具 |
 
 `createInstance` 复制定义和模型。独立宿主可预先调用 `binding(definition, model, tools)` 验证。`advance` 在运行时重新绑定，并检查模型来源。`Bindings.additionalTools` 是宿主为当前调用注入的工具名称，也必须在注册表内。显式空工具列表不移除这些协作工具或内置完成工具。
+
+声明 `outputs` 的角色必须有可用的 `finish_task`（模型支持工具且 `enableFinishTask` 未关闭），否则绑定报 `OUTPUTS_REQUIRE_FINISH_TASK` 或 `TOOLS_NOT_SUPPORTED`。`agentPorts(definition)` 给出节点端口：有自定义输入时不再提供默认 `task` 输入；有自定义输出时输出为 `text` 加各命名输出，未声明输出时保留 `text`/`data`。自定义输入的必填/默认值规则与图端口一致；默认 `task` 输入在缺少任务文本时由宿主报 `MISSING_REQUIRED_INPUT`。
 
 -----
 
@@ -147,10 +153,13 @@ flowchart TD
 | --- | --- |
 | 正常正文且没有原生工具调用 | `completion: 'natural'` |
 | 唯一工具为成功的 `finish_task({})`，可附正文 | `completion: 'explicit'`，不再请求收尾回复 |
+| 唯一工具为成功的 `finish_task({outputs})`，提交全部必填命名输出 | `completion: 'explicit'`；`output.data` 含 `output:<name>` 槽位，供宿主映射到命名端口 |
 | 写入、完成、读取混合调用，或同时两次完成 | 完成项返回 `FINISH_MUST_BE_ONLY_CALL`，其余操作按规则处理 |
 | 文字中提到完成工具或计划提交 | 按正文处理，不产生相应工具的业务效果 |
 
 `output.text` 只取最后一次正常响应的正文，显式完成时可为空。`output.data` 按槽位收集 `commit(invocation, slot, key, value)` 的值。重复使用同一槽位和操作键返回已保存结果，换键再次提交报 `ALREADY_COMMITTED`。
+
+`finish_task` 接受可选 `outputs` 对象；每个键必须已在定义中声明，否则返回 `UNKNOWN_OUTPUT <name>`。缺少必填输出时返回 `MISSING_REQUIRED_OUTPUT <name>`，不结束调用；模型可以只补交缺少的输出，也可以用相同值重交全部输出。未提交的必填输出不会补空值：宿主映射后由节点输出校验报缺项。`agentOutputs(definition, text, data)` 按该规则把 `output:<name>` 槽位映射为命名输出。
 
 例如 `finalize_plan` 成功后发生断流，提交记录仍存在，原调用尚未完成。恢复后无需重新提交。反过来，仅回复“计划已提交”可以自然结束，但没有可供下游消费的正式计划。节点输出还需通过[图引擎](../workflow/README.md)的端口校验。
 

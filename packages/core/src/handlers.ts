@@ -1,4 +1,4 @@
-import { binding } from '@weave/agent-node';
+import { agentOutputs, agentPorts, binding } from '@weave/agent-node';
 import { askUser } from '@weave/tool-ask-user';
 import { createShellTools } from '@weave/tool-shell';
 import { createFileTools } from '@weave/tool-file';
@@ -17,6 +17,7 @@ import type { Catalog, NodeType } from './public';
 import { definition, modelFor, type Runtime } from './runtime';
 import { builtins } from './catalog';
 import { baseHandler } from './base-nodes';
+import { agentTask } from './agent-helpers';
 
 export type Extensions = {
   strictForms?: boolean;
@@ -57,7 +58,7 @@ export function handlers(c: Catalog, ext: Extensions = {}, rt?: Runtime) {
     if (node.type === 'agent')
       return {
         version: 1,
-        ports: () => ({ inputs: { task: 'String' }, outputs: { text: 'String', data: 'JSON' } }),
+        ports: (config) => agentPorts(definition(c, config)),
         validate(config) {
           if (Boolean(config.template) === Boolean(config.definition)) throw Error('INVALID_AGENT_SOURCE');
           const d = definition(c, config);
@@ -70,16 +71,23 @@ export function handlers(c: Catalog, ext: Extensions = {}, rt?: Runtime) {
           }
         },
         async execute(ctx) {
+          const d = definition(c, node.config);
+          const { task } = agentTask(d, ctx.input);
           const { agent, outcome } = await rt!.agent(ctx, {
             key: 'agent',
-            task: String(ctx.input.task),
-            definition: definition(c, node.config),
+            task,
+            definition: d,
           });
           if (
             ['completed', 'failed', 'blocked'].includes(outcome.status) &&
             !(await rt!.release(agent, ctx.slot.id))
           )
             return { status: 'failed', reason: 'CLEANUP_UNCONFIRMED' };
+          if (outcome.status === 'completed')
+            return {
+              status: 'completed',
+              output: agentOutputs(d, outcome.output.text as string | undefined, outcome.output.data),
+            };
           return outcome;
         },
       };

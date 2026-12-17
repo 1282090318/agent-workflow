@@ -121,6 +121,7 @@ export type LibraryAgent = {
   builtIn?: boolean;
   modelId?: string;
   references: LibraryReference[];
+  value: AgentDefinition;
 };
 
 export type LibraryModule = {
@@ -169,4 +170,46 @@ export type ProviderTestResult = {
   message: string;
   requestSent: boolean;
   durationMs?: number;
+};
+
+export type AgentTestRequest = {
+  definition?: AgentDefinition;
+  agentId?: string;
+  version?: number;
+  inputs?: Record<string, unknown>;
+};
+
+export type AgentTestTool = {
+  name: string;
+  arguments: unknown;
+  status: string;
+  code?: string;
+  data?: unknown;
+  text?: string;
+};
+
+export type AgentTestReply = {
+  step: number;
+  kind: 'business' | 'summary';
+  text: string;
+  status: string;
+  code?: string;
+  usage?: unknown;
+};
+
+export type AgentTestResult = {
+  ok: boolean;
+  status: string;
+  reason?: string;
+  completion?: string;
+  text: string;
+  outputs: Record<string, unknown>;
+  missing: string[];
+  errors: string[];
+  input: { task: string; values: Record<string, unknown> };
+  tools: AgentTestTool[];
+  replies: AgentTestReply[];
+  steps: number;
+  model: string;
+  agent: string;
 };

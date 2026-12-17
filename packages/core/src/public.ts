@@ -1,8 +1,26 @@
 import type { Graph, Values, Frame, Kind, Ports, NodeStatus, Run } from '@weave/workflow';
-import type { AgentDefinition } from '@weave/agent-node';
+import type {
+  AgentContextField,
+  AgentDefinition,
+  AgentInputField,
+  AgentOutputField,
+} from '@weave/agent-node';
 import type { Interaction, Answer, Policy } from '@weave/tool';
 import type { Model } from '@weave/llm-api';
-export type { Graph, Values, Kind, Ports, Answer, Interaction, AgentDefinition, Model, Policy };
+export type {
+  Graph,
+  Values,
+  Kind,
+  Ports,
+  Answer,
+  Interaction,
+  AgentDefinition,
+  AgentInputField,
+  AgentOutputField,
+  AgentContextField,
+  Model,
+  Policy,
+};
 export type { Node, Edge, Shape } from '@weave/workflow';
 export type ShellPolicy = 'ask' | 'allow' | 'workspace';
 export type ShellDecision = 'approve' | 'reject' | 'approve_run';
