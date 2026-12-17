@@ -305,7 +305,7 @@ test('HTTP：供应商连接测试成功、缺凭据、失败分类与密钥不�
   assert.equal(body.requestSent, true);
   assert.equal(typeof body.durationMs, 'number');
   assert.equal(requests.length, 1);
-  assert.equal(requests[0].maxOutput, 16);
+  assert.equal(requests[0].maxOutput, 128);
   assert.equal(requests[0].tools, undefined);
   assert.equal(JSON.stringify(body).includes('fixture-key'), false);
 

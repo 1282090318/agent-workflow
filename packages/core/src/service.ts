@@ -1294,7 +1294,7 @@ export class Service {
       requestSent = true;
       const reply = await client.complete({
         messages: [message('ping')],
-        maxOutput: 16,
+        maxOutput: Math.min(128, resolved.maxOutput),
       });
       const durationMs = Date.now() - started;
       if (reply.status === 'completed') return { ok: true, message: '连接成功', requestSent, durationMs };

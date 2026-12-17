@@ -468,7 +468,7 @@ test('角色引用查询与删除替换：拒绝被引用、替换为工程角�
   const service = createService();
   t.after(() => service.close());
   const info = service.projects.create({ name: '删除工程', path: dir('remove'), templateId: 'blank' });
-  const target = service.projects.createAgent(info.id, {
+  service.projects.createAgent(info.id, {
     id: 'target',
     value: { name: '目标角色', systemPrompt: '目标', tools: ['read_file'] },
   });
@@ -936,7 +936,7 @@ test('供应商连接测试：成功、缺凭据、失败分类与响应不含�
   assert.equal(typeof ok.durationMs, 'number');
   assert.equal(requests.length, 1);
   assert.deepEqual(requests[0].messages, [{ role: 'user', content: [{ type: 'text', text: 'ping' }] }]);
-  assert.equal(requests[0].maxOutput, 16);
+  assert.equal(requests[0].maxOutput, 128);
   assert.equal(requests[0].tools, undefined);
   let serialized = JSON.stringify(ok);
   assert.equal(serialized.includes('super-secret-key-123'), false);
