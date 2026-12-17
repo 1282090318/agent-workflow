@@ -71,9 +71,10 @@ flowchart LR
 | `subgraph` | `config.graph` 内联子图。各出口必须公开相同结构 |
 | `agent` | 宿主解析角色、模型与工具，管理实例和调用 |
 | `tool` | 宿主校验工具及参数，执行前复核授权 |
-| `module` | 宿主提供可恢复的业务处理器，图只读取公开输出 |
+| `module` | 内置特殊模块由宿主提供可恢复的业务处理器；工程模块图由宿主解析为可编辑子图并展开，图只读取公开输出 |
+| `call` | 调用同工程目标工作流及其版本；公开端口来自目标图入口/出口，展开子帧并在完成后发布结果 |
 
-后三类由 `handlers(node)` 解析，返回实现版本、端口、可选的表单和校验函数，以及 `execute`。`config.implementation` 用于指定处理器实现版本。下面的 [Core](../core/README.md) 示例另用 `version` 选择角色模板版本。假定角色库提供第 1 版 `analyst` 和默认模型，`tools: []` 清空角色的常规工具列表。
+后三类由 `handlers(node)` 解析，返回实现版本、端口、可选的表单和校验函数，以及 `execute`。`config.implementation` 用于指定处理器实现版本。`execute` 返回 `expand` 的节点在子帧结束后由引擎发布子帧输出：`subgraph` 固定如此，其他节点由处理器在描述中设置 `auto: true` 启用；未设置 `auto` 的模块仍手动管理自己的 child 帧。`call` 与工程模块 handler 设置 `auto`，内置 task-execution 等保留原有手动机制；启动前检查调用环，不在图引擎内部递归展开。下面的 [Core](../core/README.md) 示例另用 `version` 选择角色模板版本。假定角色库提供第 1 版 `analyst` 和默认模型，`tools: []` 清空角色的常规工具列表。
 
 ```json
 {

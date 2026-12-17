@@ -7,6 +7,7 @@ export type Kind =
   | 'agent'
   | 'tool'
   | 'module'
+  | 'call'
   | 'condition'
   | 'subgraph'
   | 'input'
@@ -48,6 +49,8 @@ export type Predicate =
     };
 export type Description = {
   version: number;
+  /** Publish the child frame output automatically when an expanded node's child finishes. */
+  auto?: boolean;
   form?: Values;
   title?: string;
   ports: (config: Values) => Shape;
@@ -60,6 +63,7 @@ export const kinds: Kind[] = [
   'agent',
   'tool',
   'module',
+  'call',
   'condition',
   'subgraph',
   'input',

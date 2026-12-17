@@ -348,10 +348,10 @@ export function createWorkflow(opts: Options) {
           if (s.status === 'expanded' && s.child) {
             changed = schedule(s.child) || changed;
             if (s.child.status === 'running' || slots(s.child).some((c) => active.has(c.id))) continue;
-            if (n.type === 'subgraph') {
+            if (n.type === 'subgraph' || handlers(n).auto === true) {
               if (s.child.status === 'completed') publish(run, f, n, s, s.child.output!);
               else fail(run, f, s, s.child.reason ?? 'CHILD_FAILED', s.child.status === 'blocked');
-              checkpoint(run, 'subgraph.' + s.status, s);
+              checkpoint(run, (n.type === 'subgraph' ? 'subgraph.' : 'node.') + s.status, s);
               changed = true;
               continue;
             }

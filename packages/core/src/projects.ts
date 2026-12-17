@@ -4,7 +4,7 @@ import { join, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { validateAgentDefinition, type AgentDefinition } from '@weave/agent-node';
 import { Conflict, type Database, type Versioned } from '@weave/dao';
-import { json, runInputs, terminal, type Graph } from '@weave/workflow';
+import { endpoints, json, runInputs, terminal, type Graph, type Ports } from '@weave/workflow';
 import { builtins, defaultGrants, type Library } from './catalog';
 import { handlers, type Extensions } from './handlers';
 import type {
@@ -50,6 +50,7 @@ import {
   syncWarning,
   validateWorkflowContexts,
 } from './contexts';
+import { modulePortsOf } from './calls';
 import {
   atomicWrite,
   copyWeaveDirectory,
@@ -95,6 +96,8 @@ export type WorkflowCreate = { value: Workflow; id?: string; note?: string };
 export type WorkflowUpdate = { value: Workflow; expectedVersion: number; note?: string };
 export type AgentCreate = { value: AgentDefinition; id?: string; note?: string };
 export type AgentUpdate = { value: AgentDefinition; expectedVersion: number; note?: string };
+export type ModuleCreate = { value: ProjectModule; id?: string; note?: string };
+export type ModuleUpdate = { value: ProjectModule; expectedVersion: number; note?: string };
 
 type Role = { id: string; version: number; value: AgentDefinition; project: boolean };
 
@@ -238,6 +241,15 @@ export class Projects {
       return { id: file.id, version: latest.version, value: latest.value };
     });
   }
+  private resourceHistory<T>(path: string, kind: ResourceKind): Resource<T>[] {
+    return listResourceFiles<T>(path, kind).flatMap((file) =>
+      file.versions.map((entry) => ({
+        id: file.id,
+        version: entry.version,
+        value: entry.value,
+      })),
+    );
+  }
 
   info(projectId: string): ProjectInfo {
     const { path, manifest } = this.locate(projectId);
@@ -252,8 +264,10 @@ export class Projects {
       ...(manifest.template ? { template: manifest.template } : {}),
       handoffs: manifest.handoffs,
       workflows: this.resources<Workflow>(path, 'workflow'),
+      workflowHistory: this.resourceHistory<Workflow>(path, 'workflow'),
       agents: this.resources<AgentDefinition>(path, 'agent'),
       modules: this.resources<ProjectModule>(path, 'module'),
+      moduleHistory: this.resourceHistory<ProjectModule>(path, 'module'),
       contexts: this.contexts(projectId),
       runs: this.runsAt(projectId, path),
       missing: this.missing(manifest, path),
@@ -824,6 +838,58 @@ export class Projects {
   }
 
   // ---------------------------------------------------------------------------
+  // Project modules: reusable subgraphs with public start/end ports
+  // ---------------------------------------------------------------------------
+
+  modules(projectId: string): Resource<ProjectModule>[] {
+    const { path } = this.locate(projectId);
+    return this.resources<ProjectModule>(path, 'module');
+  }
+
+  module(projectId: string, moduleId: string, version?: number): Resource<ProjectModule> {
+    const { path } = this.locate(projectId);
+    const id = safeId(moduleId);
+    const file = readResourceFile<ProjectModule>(path, 'module', id);
+    if (!file) throw Error('RESOURCE_NOT_FOUND module/' + id);
+    if (version !== undefined) {
+      this.versionNumber(version);
+      const found = file.versions.find((entry) => entry.version === version);
+      if (!found) throw Error('VERSION_UNAVAILABLE module/' + id + '@' + version);
+      return { id: file.id, version: found.version, value: found.value };
+    }
+    const latest = latestVersion(file);
+    return { id: file.id, version: latest.version, value: latest.value };
+  }
+
+  createModule(projectId: string, input: ModuleCreate): Resource<ProjectModule> {
+    const { path } = this.locate(projectId);
+    const value = this.moduleValue(projectId, input?.value);
+    return this.saveResource<ProjectModule>(path, 'module', {
+      id: input?.id,
+      value,
+      note: input?.note,
+    });
+  }
+
+  updateModule(projectId: string, moduleId: string, input: ModuleUpdate): Resource<ProjectModule> {
+    const { path } = this.locate(projectId);
+    const value = this.moduleValue(projectId, input?.value);
+    this.versionNumber(input?.expectedVersion);
+    return this.saveResource<ProjectModule>(path, 'module', {
+      id: safeId(moduleId),
+      value,
+      expectedVersion: input.expectedVersion,
+      note: input?.note,
+    });
+  }
+
+  deleteModule(projectId: string, moduleId: string, expectedVersion?: number) {
+    const { path } = this.locate(projectId);
+    if (expectedVersion !== undefined) this.versionNumber(expectedVersion);
+    return this.deleteResource(path, 'module', moduleId, expectedVersion);
+  }
+
+  // ---------------------------------------------------------------------------
   // Context pools: project resources, entries, preview and clearing
   // ---------------------------------------------------------------------------
 
@@ -1242,24 +1308,42 @@ export class Projects {
     const modules: LibraryModule[] = [];
     const addProject = (file: ProjectResourceFile<ProjectModule>) => {
       const latest = latestVersion(file);
+      const ports = modulePortsOf(latest.value);
       modules.push({
         id: file.id,
         name: typeof latest.value?.name === 'string' && latest.value.name ? latest.value.name : file.id,
         scope: 'project',
         version: latest.version,
+        versions: file.versions.map((entry) => entry.version).sort((a, b) => a - b),
+        ...(ports ? { inputs: ports.inputs, outputs: ports.outputs } : {}),
+        editable: true,
         references: references.get(file.id) ?? [],
       });
     };
     for (const [id, handler] of Object.entries(this.deps.extensions?.modules?.() ?? {}) as [
       string,
-      { title?: string; version: number },
+      {
+        title?: string;
+        version: number;
+        ports?: (config: Record<string, unknown>) => { inputs: Ports; outputs: Ports };
+      },
     ][]) {
       const project = projectById.get(id);
+      let ports: { inputs: Ports; outputs: Ports } | undefined;
+      try {
+        ports = handler.ports ? handler.ports({}) : undefined;
+      } catch {
+        ports = undefined;
+      }
+      const version = Number.isSafeInteger(handler.version) ? handler.version : 1;
       modules.push({
         id,
         name: typeof handler.title === 'string' && handler.title ? handler.title : id,
         scope: 'builtin',
-        version: Number.isSafeInteger(handler.version) ? handler.version : 1,
+        version,
+        versions: [version],
+        ...(ports ? { inputs: ports.inputs, outputs: ports.outputs } : {}),
+        editable: false,
         references: project ? [] : (references.get(id) ?? []),
       });
     }
@@ -1283,7 +1367,7 @@ export class Projects {
     } catch (error) {
       const message = error instanceof Error ? error.message : String(error);
       if (
-        /RESOURCE_NOT_FOUND|MISSING_AGENT|VERSION_UNAVAILABLE|UNKNOWN_HANDLER|TOOLS_NOT_SUPPORTED|INVALID_TEMPLATE|MODEL_NOT_FOUND|PROVIDER_NOT_FOUND|MISSING_CREDENTIAL/.test(
+        /RESOURCE_NOT_FOUND|MISSING_AGENT|VERSION_UNAVAILABLE|UNKNOWN_HANDLER|INVALID_WORKFLOW|TOOLS_NOT_SUPPORTED|INVALID_TEMPLATE|MODEL_NOT_FOUND|PROVIDER_NOT_FOUND|MISSING_CREDENTIAL/.test(
           message,
         )
       )
@@ -1294,7 +1378,7 @@ export class Projects {
 
   private saveResource<T extends { name: string }>(
     path: string,
-    kind: 'workflow' | 'agent',
+    kind: 'workflow' | 'agent' | 'module',
     options: { id?: string; value: T; expectedVersion?: number; note?: string },
   ): Resource<T> {
     ensureWritable(weaveDir(path));
@@ -1332,7 +1416,7 @@ export class Projects {
 
   private deleteResource(
     path: string,
-    kind: 'workflow' | 'agent',
+    kind: 'workflow' | 'agent' | 'module',
     idInput: string,
     expectedVersion?: number,
   ) {
@@ -1374,6 +1458,51 @@ export class Projects {
       graph: raw.graph,
       ...(layout != null ? { layout } : {}),
     }) as Workflow;
+  }
+
+  private moduleValue(projectId: string, value: unknown): ProjectModule {
+    if (!value || typeof value !== 'object' || Array.isArray(value)) throw Error('INVALID_RESOURCE');
+    const raw = value as Record<string, unknown>;
+    if (typeof raw.name !== 'string' || !raw.name.trim()) throw Error('INVALID_RESOURCE');
+    if (raw.description !== undefined && typeof raw.description !== 'string')
+      throw Error('INVALID_RESOURCE');
+    for (const key of Object.keys(raw))
+      if (!['name', 'description', 'graph', 'layout'].includes(key))
+        throw Error('INVALID_MODULE_FIELD ' + key);
+    const graph = raw.graph;
+    if (!graph || typeof graph !== 'object' || Array.isArray(graph))
+      throw Error('INVALID_MODULE_GRAPH');
+    const g = graph as Graph;
+    if (!Array.isArray(g.nodes) || !Array.isArray(g.edges)) throw Error('INVALID_MODULE_GRAPH');
+    if (
+      g.nodes.filter((node) => node?.type === 'start').length !== 1 ||
+      !g.nodes.some((node) => node?.type === 'end')
+    )
+      throw Error('INVALID_MODULE_GRAPH');
+    try {
+      endpoints(g);
+    } catch {
+      throw Error('INVALID_MODULE_GRAPH');
+    }
+    const layout = raw.layout;
+    if (
+      layout != null &&
+      (typeof layout !== 'object' ||
+        Array.isArray(layout) ||
+        Object.values(layout as Record<string, unknown>).some((point) => {
+          const p = point as Record<string, unknown> | null;
+          return !p || !Number.isFinite(p.x) || !Number.isFinite(p.y);
+        }))
+    )
+      throw Error('INVALID_LAYOUT');
+    json(value);
+    this.validateDraft(projectId, g);
+    return structuredClone({
+      name: raw.name,
+      ...(typeof raw.description === 'string' ? { description: raw.description } : {}),
+      graph: g,
+      ...(layout != null ? { layout } : {}),
+    }) as ProjectModule;
   }
 
   private agentValue(value: unknown): AgentDefinition {
@@ -1438,6 +1567,8 @@ export class Projects {
     const { path, manifest } = this.locate(projectId);
     const base = this.deps.library.catalog();
     const workflows = this.resources<Workflow>(path, 'workflow');
+    const workflowHistory = this.resourceHistory<Workflow>(path, 'workflow');
+    const moduleHistory = this.resourceHistory<ProjectModule>(path, 'module');
     const agentFiles = listResourceFiles<AgentDefinition>(path, 'agent');
     const projectWorkflowIds = new Set(workflows.map((row) => row.id));
     const projectAgentIds = new Set(agentFiles.map((file) => file.id));
@@ -1458,6 +1589,8 @@ export class Projects {
         ...base['agent-templates'].filter((row) => !projectAgentIds.has(row.id)),
       ],
       workflows: [...workflows, ...base.workflows.filter((row) => !projectWorkflowIds.has(row.id))],
+      projectWorkflows: workflowHistory,
+      projectModules: moduleHistory,
     };
   }
 

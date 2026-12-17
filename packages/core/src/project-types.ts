@@ -1,5 +1,5 @@
 import type { AgentDefinition } from '@weave/agent-node';
-import type { Graph, Values } from '@weave/workflow';
+import type { Graph, Ports, Values } from '@weave/workflow';
 import type { Workflow, Summary, Resource, ModelResource } from './public';
 
 export const PROJECT_FORMAT = 'weave.project/1';
@@ -136,8 +136,10 @@ export type ProjectInfo = {
   template?: ProjectTemplateRef;
   handoffs: ProjectHandoff[];
   workflows: Resource<Workflow>[];
+  workflowHistory?: Resource<Workflow>[];
   agents: Resource<AgentDefinition>[];
   modules: Resource<ProjectModule>[];
+  moduleHistory?: Resource<ProjectModule>[];
   contexts: Resource<ProjectContext>[];
   runs: ProjectRun[];
   missing: MissingDependency[];
@@ -201,6 +203,10 @@ export type LibraryModule = {
   name: string;
   scope: 'builtin' | 'project';
   version: number;
+  versions: number[];
+  inputs?: Ports;
+  outputs?: Ports;
+  editable: boolean;
   references: LibraryReference[];
 };
 

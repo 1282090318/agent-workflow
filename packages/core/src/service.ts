@@ -46,6 +46,7 @@ import { LocalState } from './local-state';
 import { Projects } from './projects';
 import { applyAttachments } from './attachments';
 import { agentTask } from './agent-helpers';
+import { checkWorkflowRecursion } from './calls';
 import {
   applyCompression,
   compressionPrompt,
@@ -377,6 +378,12 @@ export class Service {
     if (input.version != null && input.version !== workflow.version)
       throw new Conflict('VERSION_CONFLICT', workflow.version);
     const graph = prepared?.graph ?? workflow.value.graph;
+    checkWorkflowRecursion(catalog, {
+      id: input.workflowId,
+      name: workflow.value.name,
+      version: workflow.version,
+      graph,
+    });
     const now = new Date().toISOString();
     const titleInputs = prepared ? prepared.resolved : input.inputs;
     const title = String(input.title || titleInputs?.task || titleInputs?.brief || workflow.value.name)
@@ -514,10 +521,27 @@ export class Service {
     checkGraphMode(target, graph, this.ext, undefined, mode);
     return { valid: true };
   }
-  validateProject(projectId: string, graph: Graph, mode: 'run' | 'draft' = 'run') {
+  validateProject(
+    projectId: string,
+    graph: Graph,
+    mode: 'run' | 'draft' = 'run',
+    workflowId?: string,
+  ) {
     const catalog = this.projects.catalog(projectId);
     this.library.pinRoles(catalog, graph, this.projects.roleIds(projectId));
     checkGraphMode(catalog, graph, this.ext, undefined, mode);
+    if (mode === 'run' && typeof workflowId === 'string' && workflowId.trim()) {
+      const id = workflowId.trim();
+      const root = (catalog.projectWorkflows ?? [])
+        .filter((row) => row.id === id)
+        .sort((a, b) => b.version - a.version)[0];
+      checkWorkflowRecursion(catalog, {
+        id,
+        name: root?.value?.name ?? id,
+        ...(root ? { version: root.version } : {}),
+        graph,
+      });
+    }
     return { valid: true };
   }
   async testProvider(id: string, input: ProviderTest = {}): Promise<ProviderTestResult> {

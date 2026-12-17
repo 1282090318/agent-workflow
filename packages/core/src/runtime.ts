@@ -381,6 +381,10 @@ export class Runtime {
     const path = this.contextProjectPath();
     const existing = path ? readContextAt(path, poolId) : undefined;
     const scope: ContextScope = existing?.value.scope ?? config.scope;
+    const runtimeKey =
+      scope === 'run' && ctx.frame !== this.job.run.root
+        ? `${ctx.frame.id}:${poolId}`
+        : poolId;
     let value: ProjectContext;
     let persistent = false;
     if (scope === 'project' || scope === 'workflow') {
@@ -413,31 +417,31 @@ export class Runtime {
         : contextFromConfig({ ...config, scope }, this.job.workflowId);
     }
     const { pools, configs } = this.contextMaps();
-    const previous = configs[poolId];
+    const previous = configs[runtimeKey];
     const nextConfig = this.poolConfig(
       value,
-      poolId,
+      runtimeKey,
       persistent,
       scope === 'subgraph' ? ctx.frame.id : undefined,
     );
-    configs[poolId] = nextConfig;
+    configs[runtimeKey] = nextConfig;
     if (persistent) {
-      this.setJobPool(poolId, value);
+      this.setJobPool(runtimeKey, value);
     } else {
       const reset =
-        scope === 'subgraph' ? previous?.frameId !== ctx.frame.id : !pools[poolId];
-      if (reset) this.setJobPool(poolId, value);
+        scope === 'subgraph' ? previous?.frameId !== ctx.frame.id : !pools[runtimeKey];
+      if (reset) this.setJobPool(runtimeKey, value);
       else {
-        pools[poolId].name = value.name;
-        pools[poolId].capacity = value.capacity;
-        pools[poolId].scope = scope;
+        pools[runtimeKey].name = value.name;
+        pools[runtimeKey].capacity = value.capacity;
+        pools[runtimeKey].scope = scope;
       }
       if (scope === 'subgraph') nextConfig.frameId = ctx.frame.id;
     }
     return {
-      read: { pool: poolId, access: 'read', scope },
-      write: { pool: poolId, access: 'write', scope },
-      readwrite: { pool: poolId, access: 'readwrite', scope },
+      read: { pool: runtimeKey, access: 'read', scope },
+      write: { pool: runtimeKey, access: 'write', scope },
+      readwrite: { pool: runtimeKey, access: 'readwrite', scope },
     };
   }
   private contextBeforePrepare(agent: Instance, inv: Invocation, grants: ContextGrant[]) {

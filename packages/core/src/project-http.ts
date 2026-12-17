@@ -91,6 +91,43 @@ export function projectRoutes(api: Router, service: Service) {
     ),
   );
 
+  api.get('/projects/:id/modules', (req, res) =>
+    send(res, projects.modules(String(req.params.id))),
+  );
+  api.get('/projects/:id/modules/:moduleId', (req, res) =>
+    send(
+      res,
+      projects.module(
+        String(req.params.id),
+        String(req.params.moduleId),
+        optionalNumeric(req.query.version),
+      ),
+    ),
+  );
+  api.post('/projects/:id/modules', (req, res) =>
+    send(res, projects.createModule(String(req.params.id), req.body ?? {})),
+  );
+  api.put('/projects/:id/modules/:moduleId', (req, res) => {
+    const body = req.body ?? {};
+    send(
+      res,
+      projects.updateModule(String(req.params.id), String(req.params.moduleId), {
+        ...body,
+        expectedVersion: numeric(body.expectedVersion),
+      }),
+    );
+  });
+  api.delete('/projects/:id/modules/:moduleId', (req, res) =>
+    send(
+      res,
+      projects.deleteModule(
+        String(req.params.id),
+        String(req.params.moduleId),
+        optionalNumeric(req.query.expectedVersion),
+      ),
+    ),
+  );
+
   api.get('/projects/:id/agents', (req, res) => send(res, projects.agents(String(req.params.id))));
   api.post('/projects/:id/agents/test', async (req, res) => {
     const body = req.body ?? {};
@@ -224,9 +261,22 @@ export function projectRoutes(api: Router, service: Service) {
     send(res, await service.testProvider(String(req.params.id), req.body ?? {}));
   });
 
-  api.post('/projects/:id/validate', (req, res) =>
-    send(res, service.validateProject(String(req.params.id), req.body?.graph)),
-  );
+  api.post('/projects/:id/validate', (req, res) => {
+    const body = req.body ?? {};
+    send(
+      res,
+      service.validateProject(
+        String(req.params.id),
+        body.graph,
+        body.mode === 'draft' ? 'draft' : 'run',
+        typeof body.workflowId === 'string'
+          ? body.workflowId
+          : typeof req.query.workflowId === 'string'
+            ? req.query.workflowId
+            : undefined,
+      ),
+    );
+  });
 
   api.get('/projects/:id/runs', (req, res) => send(res, projects.runs(String(req.params.id))));
   api.post('/projects/:id/runs', (req, res) => {

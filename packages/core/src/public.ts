@@ -7,7 +7,7 @@ import type {
 } from '@weave/agent-node';
 import type { Interaction, Answer, Policy } from '@weave/tool';
 import type { Model } from '@weave/llm-api';
-import type { ContextInjection, ContextRunPool } from './project-types';
+import type { ContextInjection, ContextRunPool, ProjectModule } from './project-types';
 export type {
   Graph,
   Values,
@@ -66,7 +66,11 @@ export type Resources = {
   workflows: Workflow;
 };
 export type Resource<T> = { id: string; version: number; value: T };
-export type Catalog = { [K in keyof Resources]: Resource<Resources[K]>[] };
+export type Catalog = { [K in keyof Resources]: Resource<Resources[K]>[] } & {
+  /** Project-local history snapshots injected by Projects.catalog; never DB collections. */
+  projectWorkflows?: Resource<Workflow>[];
+  projectModules?: Resource<ProjectModule>[];
+};
 export type NodeType = {
   type: Kind;
   name: string;

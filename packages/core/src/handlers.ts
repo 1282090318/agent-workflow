@@ -12,6 +12,7 @@ import {
   type Graph,
   validate,
   kinds,
+  endpoints,
 } from '@weave/workflow';
 import type { Catalog, NodeType } from './public';
 import { definition, modelFor, type Runtime } from './runtime';
@@ -19,6 +20,7 @@ import { builtins } from './catalog';
 import { baseHandler } from './base-nodes';
 import { agentTask } from './agent-helpers';
 import { contextGrants, normalizeContextNodeConfig } from './contexts';
+import { resolveProjectModule, resolveProjectWorkflow } from './calls';
 
 export type Extensions = {
   strictForms?: boolean;
@@ -38,7 +40,7 @@ const toolRegistry = new Registry([
 export function handlers(c: Catalog, ext: Extensions = {}, rt?: Runtime) {
   const modules = ext.modules?.(rt) ?? {};
   const handler = (node: Node): Handler => {
-    if (rt?.job.run && ext.stages) {
+    if (rt?.job.run && ext.stages && node.config.projectModule !== true) {
       const stages = ext.stages(rt);
       const key =
         node.type === 'agent' && node.config.execution
@@ -51,6 +53,7 @@ export function handlers(c: Catalog, ext: Extensions = {}, rt?: Runtime) {
     if (
       node.config.execution !== undefined ||
       (node.type === 'module' &&
+        node.config.projectModule !== true &&
         ['task-prepare', 'task-collect', 'task-agent'].includes(String(node.config.name)))
     )
       throw Error('INTERNAL_STAGE');
@@ -113,6 +116,53 @@ export function handlers(c: Catalog, ext: Extensions = {}, rt?: Runtime) {
           return { status: 'completed', output: rt.contextNode(ctx, node) };
         },
       };
+    if (node.type === 'call') {
+      const target = resolveProjectWorkflow(c, node.config?.workflowId, node.config?.version);
+      const graph = target.value?.graph as Graph;
+      if (
+        !graph ||
+        typeof graph !== 'object' ||
+        !Array.isArray(graph.nodes) ||
+        !Array.isArray(graph.edges)
+      )
+        throw Error('INVALID_WORKFLOW_GRAPH ' + target.id);
+      let ports: { inputs: Ports; outputs: Ports };
+      try {
+        ports = endpoints(graph);
+      } catch {
+        throw Error('INVALID_WORKFLOW_GRAPH ' + target.id);
+      }
+      return {
+        version: target.version,
+        title: target.value.name || target.id,
+        auto: true,
+        ports: () => ports,
+        validate(config) {
+          for (const key of Object.keys(config))
+            if (!['workflowId', 'version', 'constants'].includes(key))
+              throw Error('INVALID_CALL_FIELD ' + key);
+          if (typeof config.workflowId !== 'string' || !config.workflowId.trim())
+            throw Error('INVALID_WORKFLOW');
+          if (config.version !== undefined && config.version !== target.version)
+            throw Error(
+              'VERSION_UNAVAILABLE workflow/' + target.id + '@' + String(config.version),
+            );
+          if (
+            config.constants !== undefined &&
+            (!config.constants ||
+              typeof config.constants !== 'object' ||
+              Array.isArray(config.constants))
+          )
+            throw Error('INVALID_CONSTANTS');
+        },
+        execute: (ctx) => ({
+          status: 'expand',
+          graph,
+          input: ctx.input,
+          version: target.version,
+        }),
+      };
+    }
     if (node.type === 'tool')
       return {
         version: 1,
@@ -139,6 +189,57 @@ export function handlers(c: Catalog, ext: Extensions = {}, rt?: Runtime) {
         },
         execute: (ctx) => rt!.independent(ctx),
       };
+    if (node.type === 'module') {
+      const projectModule = resolveProjectModule(
+        c,
+        node.config?.name,
+        node.config?.implementation,
+      );
+      if (projectModule) {
+        const graph = projectModule.graph;
+        let ports: { inputs: Ports; outputs: Ports };
+        try {
+          ports = endpoints(graph);
+        } catch {
+          throw Error('INVALID_MODULE_GRAPH ' + projectModule.id);
+        }
+        return {
+          version: projectModule.version,
+          title: projectModule.value.name || projectModule.id,
+          auto: true,
+          ports: () => ports,
+          validate(config) {
+            for (const key of Object.keys(config))
+              if (!['name', 'implementation', 'projectModule', 'constants'].includes(key))
+                throw Error('INVALID_MODULE_FIELD ' + key);
+            if (typeof config.name !== 'string' || config.name.trim() !== projectModule.id)
+              throw Error('INVALID_MODULE_FIELD name');
+            if (config.projectModule !== undefined && typeof config.projectModule !== 'boolean')
+              throw Error('INVALID_MODULE_FIELD projectModule');
+            if (
+              config.implementation !== undefined &&
+              config.implementation !== projectModule.version
+            )
+              throw Error(
+                'VERSION_UNAVAILABLE ' + projectModule.id + '@' + String(config.implementation),
+              );
+            if (
+              config.constants !== undefined &&
+              (!config.constants ||
+                typeof config.constants !== 'object' ||
+                Array.isArray(config.constants))
+            )
+              throw Error('INVALID_CONSTANTS');
+          },
+          execute: (ctx) => ({
+            status: 'expand',
+            graph,
+            input: ctx.input,
+            version: projectModule.version,
+          }),
+        };
+      }
+    }
     if (node.type === 'module' && Object.hasOwn(modules, String(node.config.name))) {
       const handler = modules[String(node.config.name)];
       if (!ext.strictForms) return handler;
@@ -446,6 +547,15 @@ export function types(ext: Extensions): NodeType[] {
           readwrite: { description: '读写接口：同时具备读取与写入能力' },
         },
       },
+    },
+    {
+      type: 'call',
+      name: 'call',
+      title: '工作流调用',
+      version: 1,
+      inputs: {},
+      outputs: {},
+      defaults: { workflowId: '' },
     },
   ];
   const result: NodeType[] = kinds
