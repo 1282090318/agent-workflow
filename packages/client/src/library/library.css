@@ -407,6 +407,28 @@
 .lib-form-row .proj-field {
   flex: 1 1 240px;
 }
+.lib-grant-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(170px, 1fr));
+  gap: 10px 14px;
+  margin-bottom: 12px;
+}
+.lib-grant-roots {
+  margin: 10px 0;
+  padding: 9px 11px;
+  border: 1px solid var(--line);
+  border-radius: 9px;
+  background: var(--surface-soft);
+  font-size: 12.5px;
+}
+.lib-grant-roots summary {
+  cursor: pointer;
+  color: var(--ink-2);
+  font-weight: 600;
+}
+.lib-grant-roots .proj-field {
+  margin-top: 8px;
+}
 .lib-default-row {
   display: flex;
   flex-wrap: wrap;

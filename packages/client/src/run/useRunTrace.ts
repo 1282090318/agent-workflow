@@ -1,15 +1,14 @@
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import type { Trace } from '@weave/core/public';
 import { projects } from '../api/projects';
 import { simpleError } from '../projects/logic';
+import { loadTraceMore, loadTraceRefresh, type TracePageFetcher } from './runLogic';
 import type { TraceQuery } from './types';
 
-const PAGE = 100;
-const MAX = 500;
-
 /**
- * Fetch project run trace rows with the given filter. Live runs pass a changing refresh key so
- * appended rows show up; history runs keep a fixed key and read the run file once.
+ * Fetch project run trace rows in pages. A reset (filter/run change or explicit refresh) starts
+ * from the first page; live refresh keys reload the already loaded window so pagination progress
+ * and newly appended rows are preserved. Explicit loadMore appends the next server page.
  */
 export function useRunTrace(
   projectId: string,
@@ -21,59 +20,139 @@ export function useRunTrace(
   const [entries, setEntries] = useState<Trace[]>([]);
   const [more, setMore] = useState(false);
   const [loading, setLoading] = useState(false);
+  const [loadingMore, setLoadingMore] = useState(false);
   const [error, setError] = useState('');
-  const [windowSize, setWindowSize] = useState(PAGE);
   const [reloadToken, bump] = useState(0);
+  const entriesRef = useRef<Trace[]>([]);
+  const moreRef = useRef(false);
+  const cursorRef = useRef(0);
+  const requestRef = useRef(0);
+  const loadingRef = useRef(false);
+  const loadingMoreRef = useRef(false);
+  const resetKeyRef = useRef('');
+  const aliveRef = useRef(true);
+  const queryRef = useRef(query);
+  queryRef.current = query;
   const filterKey = [query.node ?? '', query.invocation ?? '', query.evidence ?? ''].join('\u0000');
 
   useEffect(() => {
-    setWindowSize(PAGE);
-    setEntries([]);
-    setMore(false);
-    setError('');
-  }, [projectId, runId, filterKey]);
+    aliveRef.current = true;
+    return () => {
+      aliveRef.current = false;
+    };
+  }, []);
 
   useEffect(() => {
     if (!enabled) return;
+    const resetKey = [projectId, runId, filterKey, reloadToken].join('\u0001');
+    const isReset = resetKeyRef.current !== resetKey;
+    resetKeyRef.current = resetKey;
+    const token = ++requestRef.current;
     const controller = new AbortController();
-    let active = true;
+    if (isReset) {
+      entriesRef.current = [];
+      moreRef.current = false;
+      cursorRef.current = 0;
+      loadingMoreRef.current = false;
+      setEntries([]);
+      setMore(false);
+      setLoadingMore(false);
+      setError('');
+    }
+    loadingRef.current = true;
     setLoading(true);
     setError('');
-    projects
-      .trace(
+    const latestQuery = queryRef.current;
+    const fetchPage: TracePageFetcher = (after, limit, signal) =>
+      projects.trace(
         projectId,
         runId,
         {
-          ...(query.node ? { node: query.node } : {}),
-          ...(query.invocation ? { invocation: query.invocation } : {}),
-          ...(query.evidence ? { evidence: query.evidence } : {}),
-          after: 0,
-          limit: Math.min(MAX, windowSize),
+          ...(latestQuery.node ? { node: latestQuery.node } : {}),
+          ...(latestQuery.invocation ? { invocation: latestQuery.invocation } : {}),
+          ...(latestQuery.evidence ? { evidence: latestQuery.evidence } : {}),
+          after,
+          limit,
         },
-        controller.signal,
-      )
-      .then((page) => {
-        if (!active) return;
-        setEntries(page.entries);
-        // The project trace endpoint caps a page at 500 rows; stop offering "load more" there.
-        setMore(page.more && windowSize < MAX);
-      })
-      .catch((failure) => {
-        if (!active || controller.signal.aborted) return;
+        signal,
+      );
+    const loaded = isReset ? 0 : entriesRef.current.length;
+    const wasComplete = isReset ? false : !moreRef.current;
+    void (async () => {
+      try {
+        const slice = await loadTraceRefresh(fetchPage, loaded, wasComplete, controller.signal);
+        if (!aliveRef.current || token !== requestRef.current) return;
+        entriesRef.current = slice.entries;
+        moreRef.current = slice.more;
+        cursorRef.current = slice.next;
+        setEntries(slice.entries);
+        setMore(slice.more);
+        setError('');
+      } catch (failure) {
+        if (!aliveRef.current || token !== requestRef.current || controller.signal.aborted) return;
         setError(simpleError(failure, '无法读取调用记录，请重试。'));
-      })
-      .finally(() => {
-        if (active) setLoading(false);
-      });
+      } finally {
+        if (aliveRef.current && token === requestRef.current) {
+          loadingRef.current = false;
+          setLoading(false);
+        }
+      }
+    })();
     return () => {
-      active = false;
       controller.abort();
     };
-    // The three filter fields are represented by filterKey; refreshKey and reloadToken force a read.
+    // filterKey encodes the three filter fields; refreshKey refreshes the loaded window.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [projectId, runId, filterKey, windowSize, refreshKey, reloadToken, enabled]);
+  }, [projectId, runId, filterKey, refreshKey, reloadToken, enabled]);
 
-  const loadMore = useCallback(() => setWindowSize((size) => Math.min(MAX, size + PAGE)), []);
+  const loadMore = useCallback(async () => {
+    if (loadingRef.current || loadingMoreRef.current || !moreRef.current) return;
+    const token = ++requestRef.current;
+    loadingMoreRef.current = true;
+    setLoadingMore(true);
+    setError('');
+    const latestQuery = queryRef.current;
+    const fetchPage: TracePageFetcher = (after, limit, signal) =>
+      projects.trace(
+        projectId,
+        runId,
+        {
+          ...(latestQuery.node ? { node: latestQuery.node } : {}),
+          ...(latestQuery.invocation ? { invocation: latestQuery.invocation } : {}),
+          ...(latestQuery.evidence ? { evidence: latestQuery.evidence } : {}),
+          after,
+          limit,
+        },
+        signal,
+      );
+    try {
+      const slice = await loadTraceMore(fetchPage, {
+        entries: entriesRef.current,
+        next: cursorRef.current,
+      });
+      if (!aliveRef.current || token !== requestRef.current) return;
+      entriesRef.current = slice.entries;
+      moreRef.current = slice.more;
+      cursorRef.current = slice.next;
+      setEntries(slice.entries);
+      setMore(slice.more);
+    } catch (failure) {
+      if (!aliveRef.current || token !== requestRef.current) return;
+      setError(simpleError(failure, '无法读取更多调用记录，请重试。'));
+    } finally {
+      loadingMoreRef.current = false;
+      if (aliveRef.current) setLoadingMore(false);
+    }
+  }, [projectId, runId, filterKey]);
+
   const reload = useCallback(() => bump((token) => token + 1), []);
-  return { entries, more, loading, error, loadMore, reload };
+  return {
+    entries,
+    more,
+    loading,
+    loadingMore,
+    error,
+    loadMore,
+    reload,
+  };
 }

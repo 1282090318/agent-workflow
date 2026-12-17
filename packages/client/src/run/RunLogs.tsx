@@ -4,7 +4,7 @@ import { projects } from '../api/projects';
 import { status } from '../api/index';
 import type { Live } from '../conversation/discussionRows';
 import { nodeRefs } from '../projects/bottomLogic';
-import { shortRunId, traceLevel, type TraceLevel } from './runLogic';
+import { shortRunId, traceFooterText, traceLevel, type TraceLevel } from './runLogic';
 import { TraceEntry } from './RunTrace';
 import type { ProjectRun } from '@weave/core/public';
 import type { RunSnapshot } from './types';
@@ -38,7 +38,7 @@ export default function RunLogs({
   const [node, setNode] = useState('');
   const [level, setLevel] = useState<LevelFilter>('all');
   const [runs, setRuns] = useState<ProjectRun[]>();
-  const { entries, more, loading, error, loadMore, reload } = useRunTrace(
+  const { entries, more, loading, loadingMore, error, loadMore, reload } = useRunTrace(
     projectId,
     runId,
     { node: node || undefined },
@@ -115,7 +115,7 @@ export default function RunLogs({
             <h3>日志与轨迹</h3>
             <p className="run-hint">来自项目运行 trace；可按节点与级别筛选，点击“定位节点”回到画布。</p>
           </div>
-          <button type="button" className="proj-btn" disabled={loading} onClick={reload}>
+          <button type="button" className="proj-btn" disabled={loading || loadingMore} onClick={reload}>
             刷新
           </button>
         </header>
@@ -218,17 +218,27 @@ export default function RunLogs({
             ))}
           </ul>
         )}
-        <div className="run-log-foot">
-          <small>
-            已显示 {entries.length} 条{more ? '，还有更多记录' : ''}
-            {level !== 'all' ? '（按级别筛选后 ' + rows.length + ' 条）' : ''}
-          </small>
-          {more && (
-            <button type="button" className="proj-btn" disabled={loading} onClick={loadMore}>
-              {loading ? '正在读取…' : '加载更多'}
-            </button>
-          )}
-        </div>
+        {(entries.length > 0 || more || loadingMore) && (
+          <div className="run-log-foot">
+            <small role="status">
+              {loadingMore
+                ? '正在读取更多记录…'
+                : loading
+                  ? '正在刷新记录…'
+                  : traceFooterText(entries.length, more, rows.length, level !== 'all')}
+            </small>
+            {more && (
+              <button
+                type="button"
+                className="proj-btn"
+                disabled={loading || loadingMore}
+                onClick={() => void loadMore()}
+              >
+                {loadingMore ? '正在读取…' : '加载更多'}
+              </button>
+            )}
+          </div>
+        )}
       </div>
     </div>
   );

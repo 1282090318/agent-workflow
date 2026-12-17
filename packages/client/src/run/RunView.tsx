@@ -8,7 +8,7 @@ import {
 } from 'react';
 import type { ShellPolicy } from '@weave/core/public';
 import { request, status } from '../api/index';
-import type { RunStartResult } from '../api/projects';
+import { projects, type RunStartResult } from '../api/projects';
 import { ShellApproval } from '../approval/ShellApproval';
 import { Todo } from '../approval/Todo';
 import { Discussion } from '../conversation/Discussion';
@@ -186,6 +186,10 @@ export default function RunView({
     refresh();
     onRunChanged?.();
   }, [refresh, onRunChanged]);
+  const fetchDiscussionTrace = useCallback(
+    (node: string, invocation: string) => projects.trace(projectId, runId, { node, invocation }),
+    [projectId, runId],
+  );
 
   function selectTab(next: RunTab) {
     setTabChoice(next);
@@ -639,6 +643,7 @@ export default function RunView({
               live={fragments}
               phase={phase}
               running={view.status === 'running' && online}
+              fetchTrace={fetchDiscussionTrace}
             />
           </div>
         )}
@@ -683,6 +688,7 @@ export default function RunView({
           runId={runId}
           snapshot={view}
           target={rerunTarget}
+          nodes={nodes}
           onClose={() => setRerunTarget(undefined)}
           onStarted={(nextRunId) => {
             setRerunTarget(undefined);

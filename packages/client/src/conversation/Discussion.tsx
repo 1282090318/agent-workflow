@@ -15,16 +15,38 @@ const names: Record<string, string> = {
   'review.result': '独立审查',
 };
 
+export type DiscussionTraceFetcher = (
+  node: string,
+  invocation: string,
+) => Promise<{ entries: Trace[]; more: boolean }>;
+
+/**
+ * Load tool rows for one discussion speech. Project run views pass a project-trace fetcher so
+ * file-only historical runs work; legacy callers keep the global run trace call.
+ */
+export async function loadDiscussionTools(
+  id: string,
+  node: string,
+  invocation: string,
+  fetchTrace?: DiscussionTraceFetcher,
+): Promise<{ entries: Trace[]; more: boolean }> {
+  if (fetchTrace) return fetchTrace(node, invocation);
+  const page = await api.trace(id, 0, node, invocation);
+  return { entries: page.entries, more: page.more };
+}
+
 function Tools({
   id,
   node,
   invocation,
   open,
+  fetchTrace,
 }: {
   id: string;
   node: string;
   invocation: string;
   open: () => void;
+  fetchTrace?: DiscussionTraceFetcher;
 }) {
   const [tools, set] = useState<Values[]>();
   const [more, next] = useState(false);
@@ -38,7 +60,7 @@ function Tools({
         wait(true);
         fail('');
         try {
-          const result = await api.trace(id, 0, node, invocation);
+          const result = await loadDiscussionTools(id, node, invocation, fetchTrace);
           set(result.entries.flatMap((r) => (r.detail as { tools?: Values[] }).tools ?? []));
           next(result.more);
         } catch (e) {
@@ -71,6 +93,7 @@ export function Discussion({
   live,
   phase,
   running,
+  fetchTrace,
 }: {
   id: string;
   entries: Trace[];
@@ -79,6 +102,7 @@ export function Discussion({
   live: Live;
   phase: string;
   running: boolean;
+  fetchTrace?: DiscussionTraceFetcher;
 }) {
   const key = 'weave.discussion.' + id;
   const [memory] = useState<Reading>(() => {
@@ -192,7 +216,13 @@ export function Discussion({
                     ))}
                   {invocation &&
                     (row.type === 'discussion.speech' || row.type === 'discussion.summary') && (
-                      <Tools id={id} node={row.nodeInvocationId} invocation={invocation} open={report} />
+                      <Tools
+                        id={id}
+                        node={row.nodeInvocationId}
+                        invocation={invocation}
+                        open={report}
+                        fetchTrace={fetchTrace}
+                      />
                     )}
                 </article>
               );

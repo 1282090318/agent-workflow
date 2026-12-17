@@ -7,6 +7,7 @@ import { useModalDialog } from '../projects/useModalDialog';
 import {
   formatDuration,
   shortRunId,
+  traceFooterText,
   traceLabel,
   traceLevel,
   traceSummary,
@@ -289,7 +290,7 @@ export default function RunTraceDialog({
 }) {
   const dialog = useRef<HTMLDialogElement>(null);
   const onCancel = useModalDialog({ dialog, onClose });
-  const { entries, more, loading, error, loadMore, reload } = useRunTrace(
+  const { entries, more, loading, loadingMore, error, loadMore, reload } = useRunTrace(
     projectId,
     runId,
     filter,
@@ -337,11 +338,25 @@ export default function RunTraceDialog({
           ))}
         </ul>
       )}
-      {more && (
-        <div className="run-log-more">
-          <button type="button" className="proj-btn" disabled={loading} onClick={loadMore}>
-            {loading ? '正在读取…' : '加载更多'}
-          </button>
+      {(entries.length > 0 || more || loadingMore) && (
+        <div className="run-log-foot">
+          <small role="status">
+            {loadingMore
+              ? '正在读取更多记录…'
+              : loading
+                ? '正在刷新记录…'
+                : traceFooterText(entries.length, more)}
+          </small>
+          {more && (
+            <button
+              type="button"
+              className="proj-btn"
+              disabled={loading || loadingMore}
+              onClick={() => void loadMore()}
+            >
+              {loadingMore ? '正在读取…' : '加载更多'}
+            </button>
+          )}
         </div>
       )}
       {error && (

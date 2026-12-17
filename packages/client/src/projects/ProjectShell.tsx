@@ -1279,6 +1279,7 @@ export default function ProjectShell({ projectId, workflowId, view, runId, onNav
                   projectId={projectId}
                   project={project}
                   catalog={catalog}
+                  tools={nodeTypes?.tools}
                   onProjectUpdate={(next) => setProject(next)}
                   onReloadProject={reloadProject}
                   onReloadResources={reloadResources}

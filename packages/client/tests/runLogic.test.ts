@@ -14,13 +14,18 @@ import type { RerunPreview, RerunPreviewInput } from '@weave/core/public';
 import {
   RUN_POLL_MS,
   RUN_STREAM_EVENTS,
+  TRACE_PAGE_MAX,
+  TRACE_PAGE_SIZE,
   applyRerunJson,
   defaultRunTab,
   describeEdge,
   findSlot,
   formatDuration,
   frameTrail,
+  loadTraceMore,
+  loadTraceRefresh,
   mergeRerunInput,
+  mergeTraceEntries,
   nodeTraceSummary,
   parseRerunInputs,
   reconnectDelay,
@@ -28,12 +33,15 @@ import {
   rerunInputText,
   rerunIssueHints,
   rerunIssueText,
+  rerunSwitchDraft,
+  rerunUpstreamChoices,
   resolveRunFocus,
   runResultOutputs,
   runStreamPath,
   runTabs,
   shortRunId,
   toolBrief,
+  traceFooterText,
   traceLabel,
   traceLevel,
   traceQueryString,
@@ -495,9 +503,9 @@ test('Rerun 预览：可执行性、问题提示、输入格式化/合并与解�
       { code: 'UNKNOWN_CODE', message: '无提示' },
     ]),
     [
-      '可在下方填写缺失输入，或展开“输入 JSON”编辑后重新预览。',
-      '可改选上游节点重跑，或在下方覆盖文件/目录输入后重新预览。',
-      '请先在“交付”页核对这些外部操作，或改选上游节点重跑。',
+      '可在下方填写缺失输入，或展开“高级：编辑 inputs JSON”编辑后重新预览。',
+      '可在“改选目标节点”中改选上游节点重跑，或在下方覆盖文件/目录输入后重新预览。',
+      '请先在“交付”页核对这些外部操作，或在“改选目标节点”中改选上游节点重跑。',
     ],
   );
 
@@ -674,4 +682,136 @@ test('SSE 辅助：事件清单、流地址、重连延迟、轮询间隔与 tra
   assert.equal(formatDuration(65_000), '1 分 5 秒');
   assert.equal(shortRunId('1234567890'), '12345678');
   assert.equal(shortRunId('abc'), 'abc');
+});
+
+test('重跑弹窗上游切换：解析根帧槽、缺失槽禁用、保留 only 并清空输入', () => {
+  const rootSlots = [slot('slot-a', 'A', 'completed'), slot('slot-c', 'C', 'completed')];
+  const choices = rerunUpstreamChoices(
+    [
+      { node: 'A', label: '节点 A', status: 'completed' },
+      { node: 'B', label: '节点 B', status: 'completed' },
+      { node: 'C', status: 'skipped' },
+    ],
+    rootSlots,
+  );
+  assert.deepEqual(choices, [
+    {
+      node: 'A',
+      label: '节点 A',
+      status: 'completed',
+      slotId: 'slot-a',
+      disabled: false,
+    },
+    {
+      node: 'B',
+      label: '节点 B',
+      status: 'completed',
+      disabled: true,
+      reason: '根帧缺少该节点的活动槽位，无法从此节点重跑。',
+    },
+    { node: 'C', status: 'skipped', slotId: 'slot-c', disabled: false },
+  ]);
+
+  const switched = rerunSwitchDraft(choices[0], true);
+  if ('error' in switched) throw new Error(switched.error);
+  assert.deepEqual(switched, {
+    target: { slotId: 'slot-a', node: 'A', label: '节点 A', only: true },
+    request: { slotId: 'slot-a', only: true, inputs: {} },
+    values: {},
+    dirty: {},
+    jsonText: '',
+    overrides: {},
+  });
+  const switchedOff = rerunSwitchDraft(choices[2], false);
+  assert.ok(!('error' in switchedOff));
+  if (!('error' in switchedOff)) assert.equal(switchedOff.target.only, false);
+  assert.deepEqual(rerunSwitchDraft(choices[1], true), {
+    error: '根帧缺少该节点的活动槽位，无法从此节点重跑。',
+  });
+});
+
+test('trace 增量分页：after 递增，可加载超过 500 条且无重复', async () => {
+  assert.equal(TRACE_PAGE_SIZE, 100);
+  assert.equal(TRACE_PAGE_MAX, 500);
+  const total = 650;
+  const rows: Trace[] = Array.from({ length: total }, (_, index) => ({
+    id: 't-' + index,
+    nodeInvocationId: 'slot-a',
+    time: t0,
+    type: 'business',
+    detail: { text: 'row ' + index },
+  }));
+  const calls: { after: number; limit: number }[] = [];
+  const fetchPage = async (after: number, limit: number) => {
+    calls.push({ after, limit });
+    const entries = rows.slice(after, after + limit);
+    return { entries, more: after + entries.length < rows.length, next: after + entries.length };
+  };
+  let slice = await loadTraceRefresh(fetchPage, 0, false);
+  assert.equal(slice.entries.length, 100);
+  assert.equal(slice.more, true);
+  assert.equal(slice.next, 100);
+  while (slice.more) {
+    slice = await loadTraceMore(fetchPage, { entries: slice.entries, next: slice.next });
+  }
+  assert.equal(slice.entries.length, 650);
+  assert.equal(new Set(slice.entries.map((row) => row.id)).size, 650);
+  assert.equal(slice.more, false);
+  assert.equal(slice.next, 650);
+  assert.deepEqual(
+    calls.map((call) => call.after),
+    [0, 100, 200, 300, 400, 500, 600],
+  );
+  assert.ok(calls.every((call) => call.limit > 0 && call.limit <= TRACE_PAGE_MAX));
+  assert.deepEqual(
+    mergeTraceEntries([{ ...rows[0] }, { ...rows[1] }], [{ ...rows[1] }, { ...rows[2] }]).map(
+      (row) => row.id,
+    ),
+    ['t-0', 't-1', 't-2'],
+  );
+});
+
+test('trace 刷新保留已加载窗口；全部加载后自动追加新行', async () => {
+  const rows: Trace[] = Array.from({ length: 720 }, (_, index) => ({
+    id: 't-' + index,
+    nodeInvocationId: 'slot-a',
+    time: t0,
+    type: 'business',
+    detail: {},
+  }));
+  let calls: { after: number; limit: number }[] = [];
+  const fetchPage = async (after: number, limit: number) => {
+    calls.push({ after, limit });
+    const entries = rows.slice(after, after + limit);
+    return { entries, more: after + entries.length < rows.length, next: after + entries.length };
+  };
+
+  // 650 rows were loaded before a live refresh; they are reloaded in pages of at most 500.
+  let slice = await loadTraceRefresh(fetchPage, 650, false);
+  assert.deepEqual(calls, [
+    { after: 0, limit: 500 },
+    { after: 500, limit: 150 },
+  ]);
+  assert.equal(slice.entries.length, 650);
+  assert.equal(slice.more, true);
+  assert.equal(slice.next, 650);
+
+  // If all rows had been loaded, the refresh also fetches rows appended since then.
+  calls = [];
+  slice = await loadTraceRefresh(fetchPage, 650, true);
+  assert.deepEqual(calls, [
+    { after: 0, limit: 500 },
+    { after: 500, limit: 150 },
+    { after: 650, limit: 100 },
+  ]);
+  assert.equal(slice.entries.length, 720);
+  assert.equal(slice.more, false);
+  assert.equal(slice.next, 720);
+});
+
+test('trace 日志文案区分还有更多、全部加载与级别筛选', () => {
+  assert.equal(traceFooterText(100, true), '已显示 100 条，还有更多记录');
+  assert.equal(traceFooterText(700, false), '已显示 700 条，已全部加载');
+  assert.equal(traceFooterText(700, false, 12, true), '已显示 700 条，已全部加载（按级别筛选后 12 条）');
+  assert.equal(traceFooterText(0, false), '没有调用记录');
 });

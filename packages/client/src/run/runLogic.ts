@@ -6,6 +6,7 @@ import type {
   RerunPreview,
   RerunPreviewInput,
   RerunPreviewIssue,
+  RerunPreviewNode,
   Snapshot,
   Trace,
   Values,
@@ -15,7 +16,7 @@ import { portBaseType } from '../library/agentLogic';
 import { nodeLabel, traceLabel, traceLevel, traceSummary, type BottomLevel } from '../projects/bottomLogic';
 import { all as allFrames } from '../shared/frames';
 import { runFrameTitle } from './frameLogic';
-import type { RunFocus, RunTab, TraceQuery } from './types';
+import type { RunFocus, RunTab, TracePage, TraceQuery } from './types';
 
 /** Re-exported so the run view and the bottom panel classify trace rows identically. */
 export { traceLabel, traceLevel, traceSummary };
@@ -682,10 +683,10 @@ const rerunIssueTexts: Record<string, string> = {
 };
 
 const rerunIssueHintTexts: Record<string, string> = {
-  MISSING_INPUT: '可在下方填写缺失输入，或展开“输入 JSON”编辑后重新预览。',
+  MISSING_INPUT: '可在下方填写缺失输入，或展开“高级：编辑 inputs JSON”编辑后重新预览。',
   INVALID_INPUTS: '请按端口类型修正输入值后重新预览。',
-  MISSING_FILE: '可改选上游节点重跑，或在下方覆盖文件/目录输入后重新预览。',
-  UNRESOLVED_OPERATION: '请先在“交付”页核对这些外部操作，或改选上游节点重跑。',
+  MISSING_FILE: '可在“改选目标节点”中改选上游节点重跑，或在下方覆盖文件/目录输入后重新预览。',
+  UNRESOLVED_OPERATION: '请先在“交付”页核对这些外部操作，或在“改选目标节点”中改选上游节点重跑。',
   FEEDBACK_PARTIAL_RERUN: '反馈环需要连同环上的上游节点一起重跑。',
   RUN_ACTIVE: '原运行仍有进行中的节点，请等待结束或暂停后再试。',
   WORKSPACE_REVOKED: '请先在工程设置中重新授权工作区。',
@@ -720,6 +721,81 @@ export function rerunIssueHints(issues: RerunPreviewIssue[]): string[] {
     if (hint && !hints.includes(hint)) hints.push(hint);
   }
   return hints;
+}
+
+export type RerunUpstreamChoice = {
+  node: string;
+  label?: string;
+  status?: string;
+  slotId?: string;
+  disabled: boolean;
+  reason?: string;
+};
+
+/**
+ * Resolve each upstream preview entry to its root-frame slot. Entries without a current root
+ * slot cannot become a rerun target and are returned disabled with a reason.
+ */
+export function rerunUpstreamChoices(
+  upstream: readonly RerunPreviewNode[],
+  rootSlots: readonly PublicSlot[],
+): RerunUpstreamChoice[] {
+  const slots = new Map(rootSlots.map((slot) => [slot.node, slot]));
+  return upstream.map((item) => {
+    const slot = slots.get(item.node);
+    if (!slot) {
+      return {
+        node: item.node,
+        ...(item.label ? { label: item.label } : {}),
+        ...(item.status ? { status: item.status } : {}),
+        disabled: true,
+        reason: '根帧缺少该节点的活动槽位，无法从此节点重跑。',
+      };
+    }
+    return {
+      node: item.node,
+      ...(item.label ? { label: item.label } : {}),
+      ...(item.status ? { status: item.status } : {}),
+      slotId: slot.id,
+      disabled: false,
+    };
+  });
+}
+
+export type RerunSwitchDraft = {
+  target: { slotId: string; node: string; label?: string; only: boolean };
+  /** Request body for recomputing the preview of the new target. */
+  request: { slotId: string; only: boolean; inputs: Values };
+  values: Record<string, string>;
+  dirty: Record<string, boolean>;
+  jsonText: string;
+  overrides: Values;
+};
+
+/**
+ * Plan a target switch: keep the current `only` choice, clear inputs that belonged to the old
+ * target, and drop overrides so the next preview recomputes from scratch.
+ */
+export function rerunSwitchDraft(
+  choice: RerunUpstreamChoice,
+  only: boolean,
+): RerunSwitchDraft | { error: string } {
+  if (choice.disabled || !choice.slotId) {
+    return { error: choice.reason ?? '根帧缺少该节点的活动槽位，无法从此节点重跑。' };
+  }
+  return {
+    target: {
+      slotId: choice.slotId,
+      node: choice.node,
+      ...(choice.label ? { label: choice.label } : {}),
+      only,
+    },
+    request: { slotId: choice.slotId, only, inputs: {} },
+    values: {},
+    dirty: {},
+    jsonText: '',
+    overrides: {},
+  };
 }
 
 /** A preview is runnable only when it reports no blocking issue. */
@@ -983,4 +1059,102 @@ export function traceQueryString(params: TraceQuery): string {
   if (params.invocation) query.set('invocation', params.invocation);
   if (params.evidence) query.set('evidence', params.evidence);
   return query.toString();
+}
+
+/* ----------------------------------------------------- trace pagination */
+
+export const TRACE_PAGE_SIZE = 100;
+export const TRACE_PAGE_MAX = 500;
+
+export type TracePageFetcher = (after: number, limit: number, signal?: AbortSignal) => Promise<TracePage>;
+
+export type TraceSlice = { entries: Trace[]; more: boolean; next: number };
+
+/** Append trace rows in order, dropping ids that were already loaded. */
+export function mergeTraceEntries(previous: readonly Trace[], incoming: readonly Trace[]): Trace[] {
+  const seen = new Set(previous.map((row) => row.id));
+  const out = [...previous];
+  for (const row of incoming) {
+    if (seen.has(row.id)) continue;
+    seen.add(row.id);
+    out.push(row);
+  }
+  return out;
+}
+
+function traceNext(page: TracePage, after: number): number {
+  const next = Number(page.next);
+  return Number.isFinite(next) && next >= after ? next : after + page.entries.length;
+}
+
+/**
+ * Refresh the already loaded window without losing pagination progress. When every row had been
+ * loaded before (`wasComplete`), newly appended rows are fetched until the server says more=false.
+ */
+export async function loadTraceRefresh(
+  fetchPage: TracePageFetcher,
+  loaded: number,
+  wasComplete: boolean,
+  signal?: AbortSignal,
+): Promise<TraceSlice> {
+  if (loaded <= 0) {
+    const page = await fetchPage(0, TRACE_PAGE_SIZE, signal);
+    return {
+      entries: mergeTraceEntries([], page.entries),
+      more: page.more,
+      next: traceNext(page, 0),
+    };
+  }
+  let entries: Trace[] = [];
+  let after = 0;
+  let next = 0;
+  let remaining = loaded;
+  let more = false;
+  while (remaining > 0) {
+    const limit = Math.min(TRACE_PAGE_MAX, remaining);
+    const page = await fetchPage(after, limit, signal);
+    entries = mergeTraceEntries(entries, page.entries);
+    next = traceNext(page, after);
+    after = next;
+    more = page.more;
+    remaining -= page.entries.length;
+    if (!page.more || !page.entries.length) break;
+  }
+  if (wasComplete && more) {
+    while (more) {
+      const page = await fetchPage(after, TRACE_PAGE_SIZE, signal);
+      entries = mergeTraceEntries(entries, page.entries);
+      next = traceNext(page, after);
+      after = next;
+      more = page.more;
+      if (!page.entries.length) break;
+    }
+  }
+  return { entries, more, next };
+}
+
+/** Append the next page using the last server cursor (or the loaded row count as fallback). */
+export async function loadTraceMore(
+  fetchPage: TracePageFetcher,
+  current: { entries: readonly Trace[]; next: number },
+  signal?: AbortSignal,
+): Promise<TraceSlice> {
+  const after = Number.isFinite(current.next) && current.next >= 0 ? current.next : current.entries.length;
+  const page = await fetchPage(after, TRACE_PAGE_SIZE, signal);
+  return {
+    entries: mergeTraceEntries(current.entries, page.entries),
+    more: page.more,
+    next: traceNext(page, after),
+  };
+}
+
+/** Footer text for the logs tab and trace dialog. */
+export function traceFooterText(
+  shown: number,
+  more: boolean,
+  filtered?: number,
+  levelActive = false,
+): string {
+  const base = shown > 0 ? `已显示 ${shown} 条${more ? '，还有更多记录' : '，已全部加载'}` : '没有调用记录';
+  return levelActive && filtered !== undefined ? `${base}（按级别筛选后 ${filtered} 条）` : base;
 }

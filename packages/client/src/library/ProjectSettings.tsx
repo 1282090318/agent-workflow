@@ -1,7 +1,9 @@
 import { useEffect, useRef, useState, type FormEvent } from 'react';
 import type { Catalog, MovePreview, ProjectInfo } from '@weave/core/public';
+import { request } from '../api/index';
 import { projects } from '../api/projects';
 import Icon from '../primitives/Icon';
+import { JsonField } from '../primitives/JsonField';
 import DirectoryDialog from '../projects/DirectoryDialog';
 import {
   cleanErrorMessage,
@@ -18,6 +20,7 @@ type Props = {
   projectId: string;
   project: ProjectInfo;
   catalog?: Catalog;
+  tools?: string[];
   onProjectUpdate: (project: ProjectInfo) => void;
   onReloadProject: () => Promise<ProjectInfo>;
   onReloadResources: () => Promise<void> | void;
@@ -43,6 +46,7 @@ export default function ProjectSettings({
   projectId,
   project,
   catalog,
+  tools,
   onProjectUpdate,
   onReloadProject,
   onReloadResources,
@@ -65,10 +69,34 @@ export default function ProjectSettings({
   const [moveBusy, setMoveBusy] = useState(false);
   const [moveNotice, setMoveNotice] = useState('');
   const [moveError, setMoveError] = useState('');
+  const workspace = catalog?.workspaces.find((row) => row.id === projectId);
+  const [grants, setGrants] = useState<Record<string, string>>(() => ({
+    ...(workspace?.value.grants ?? {}),
+  }));
+  const [workspaceWrite, setWorkspaceWrite] = useState(() => workspace?.value.write !== false);
+  const [roots, setRoots] = useState<unknown[]>(() =>
+    Array.isArray(workspace?.value.roots) ? workspace.value.roots : [],
+  );
+  const [grantsBusy, setGrantsBusy] = useState(false);
+  const [grantsNotice, setGrantsNotice] = useState('');
+  const [grantsError, setGrantsError] = useState('');
 
   useEffect(() => {
     setName(project.name);
   }, [project.name]);
+
+  useEffect(() => {
+    if (!workspace) return;
+    setGrants({ ...(workspace.value.grants ?? {}) });
+    setWorkspaceWrite(workspace.value.write !== false);
+    setRoots(Array.isArray(workspace.value.roots) ? workspace.value.roots : []);
+    setGrantsError('');
+  }, [workspace?.id, workspace?.version]);
+
+  useEffect(() => {
+    setGrantsNotice('');
+    setGrantsError('');
+  }, [projectId]);
 
   async function rename(event: FormEvent) {
     event.preventDefault();
@@ -123,6 +151,27 @@ export default function ProjectSettings({
       setRecheckError(describeProjectError(failure, 'library'));
     } finally {
       setRecheckBusy(false);
+    }
+  }
+
+  async function saveGrants(event: FormEvent) {
+    event.preventDefault();
+    if (grantsBusy || !workspace) return;
+    setGrantsBusy(true);
+    setGrantsNotice('');
+    setGrantsError('');
+    try {
+      await request('workspaces', {
+        id: projectId,
+        value: { ...workspace.value, grants, write: workspaceWrite, roots },
+        expectedVersion: workspace.version,
+      });
+      await onReloadResources();
+      setGrantsNotice('工具授权已保存；新请求按当前授权检查，已提交的等待仍需再次核对。');
+    } catch (failure) {
+      setGrantsError(describeProjectError(failure, 'save'));
+    } finally {
+      setGrantsBusy(false);
     }
   }
 
@@ -190,7 +239,9 @@ export default function ProjectSettings({
         <div>
           <p className="lib-eyebrow">工程</p>
           <h1>工程设置</h1>
-          <p>查看工程名称、路径、模板来源与默认模型；检查缺失依赖、重命名工程或迁移工程目录。</p>
+          <p>
+            查看工程名称、路径、模板来源与默认模型；检查缺失依赖、调整工具授权、重命名工程或迁移工程目录。
+          </p>
         </div>
         <div className="lib-head-actions">
           <button
@@ -373,6 +424,86 @@ export default function ProjectSettings({
           )}
         </section>
       </div>
+
+      <section className="lib-card">
+        <header className="lib-card-head">
+          <div>
+            <h2>工具与授权</h2>
+            <p>
+              授权保存在本机工作区，按当前工程目录生效；目录迁移后需要重新确认。Shell
+              直接在本机运行，自动执行前请评估风险。
+            </p>
+          </div>
+        </header>
+        {!workspace ? (
+          <p className="lib-hint" role="status">
+            正在读取工作区授权…
+          </p>
+        ) : (
+          <form onSubmit={(event) => void saveGrants(event)} noValidate>
+            <div className="lib-grant-grid">
+              {(tools ?? Object.keys(grants)).map((name) => (
+                <label key={name} className="proj-field">
+                  <span className="proj-label">{name}</span>
+                  <select
+                    aria-label={`工具授权：${name}`}
+                    className="lib-inline-select"
+                    value={grants[name] ?? (name === 'shell' ? 'ask' : 'allow')}
+                    disabled={grantsBusy}
+                    onChange={(event) => {
+                      setGrants((current) => ({ ...current, [name]: event.target.value }));
+                      if (grantsError) setGrantsError('');
+                    }}
+                  >
+                    <option value="allow">自动执行</option>
+                    <option value="ask">每次询问</option>
+                    <option value="deny">禁止</option>
+                  </select>
+                </label>
+              ))}
+            </div>
+            <label className="choice">
+              <input
+                type="checkbox"
+                checked={workspaceWrite}
+                disabled={grantsBusy}
+                onChange={(event) => {
+                  setWorkspaceWrite(event.target.checked);
+                  if (grantsError) setGrantsError('');
+                }}
+              />
+              允许文件写入（关闭后文件写入、补丁与 Shell 请求按只读处理）
+            </label>
+            <details className="lib-grant-roots">
+              <summary>附加目录授权（{Array.isArray(roots) ? roots.length : 0}）</summary>
+              <JsonField
+                label="附加目录"
+                value={roots}
+                change={(value) => {
+                  setRoots(Array.isArray(value) ? value : []);
+                  if (grantsError) setGrantsError('');
+                }}
+              />
+              <small>每项包含目录路径与是否允许写入；目录必须已存在。留空表示只允许工程目录。</small>
+            </details>
+            {grantsNotice && (
+              <p className="proj-notice" role="status">
+                <Icon name="check-lg" size={13} /> {grantsNotice}
+              </p>
+            )}
+            {grantsError && (
+              <p className="proj-alert" role="alert">
+                {grantsError}
+              </p>
+            )}
+            <div className="lib-move-actions">
+              <button type="submit" className="proj-btn primary" disabled={grantsBusy}>
+                {grantsBusy ? '正在保存…' : '保存授权'}
+              </button>
+            </div>
+          </form>
+        )}
+      </section>
 
       <section className="lib-card">
         <header className="lib-card-head">

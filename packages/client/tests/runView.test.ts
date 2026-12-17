@@ -4,6 +4,7 @@ import { createElement } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import type { Edge, Graph, Node, PublicFrame, PublicSlot, Snapshot, Trace } from '@weave/core/public';
 import type { RunSnapshot } from '../src/run/types';
+import { RerunUpstreamList } from '../src/run/RerunDialog';
 import { TraceEntry } from '../src/run/RunTrace';
 import RunFrames from '../src/run/RunFrames';
 import RunInspector from '../src/run/RunInspector';
@@ -320,4 +321,32 @@ test('日志 tab 渲染运行选择、节点与级别过滤、空状态和实时
   assert.match(html, /实时片段/);
   assert.match(html, /正在生成正文/);
   assert.match(html, /这次运行还没有调用记录/);
+});
+
+test('重跑弹窗上游列表：可用项可切换，缺失根帧槽的项禁用并给出原因', () => {
+  const html = renderToStaticMarkup(
+    createElement(RerunUpstreamList, {
+      choices: [
+        { node: 'A', label: '节点 A', status: 'completed', slotId: 'slot-a', disabled: false },
+        {
+          node: 'B',
+          label: '节点 B',
+          status: 'completed',
+          disabled: true,
+          reason: '根帧缺少该节点的活动槽位，无法从此节点重跑。',
+        },
+      ],
+      onSwitch: () => {},
+    }),
+  );
+  assert.match(html, /节点 A/);
+  assert.match(html, /已完成/);
+  assert.match(html, /改从此节点重跑/);
+  assert.match(html, /节点 B/);
+  assert.match(html, /根帧缺少该节点的活动槽位，无法从此节点重跑/);
+  assert.equal((html.match(/改从此节点重跑/g) ?? []).length, 1);
+  assert.match(
+    renderToStaticMarkup(createElement(RerunUpstreamList, { choices: [], onSwitch: () => {} })),
+    /当前目标没有上游节点/,
+  );
 });

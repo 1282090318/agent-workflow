@@ -1,10 +1,11 @@
 import { useEffect, useRef, useState, type FormEvent } from 'react';
 import type { RerunPreview, RerunPreviewNode, Values } from '@weave/core/public';
-import { status } from '../api/index';
+import { status, type NodeCatalog } from '../api/index';
 import { projects } from '../api/projects';
 import { portBaseType } from '../library/agentLogic';
 import { simpleError } from '../projects/logic';
 import { useModalDialog } from '../projects/useModalDialog';
+import { runFrameTitle } from './frameLogic';
 import {
   applyRerunJson,
   mergeRerunInput,
@@ -13,7 +14,10 @@ import {
   rerunInputText,
   rerunIssueHints,
   rerunIssueText,
+  rerunSwitchDraft,
+  rerunUpstreamChoices,
   shortRunId,
+  type RerunUpstreamChoice,
 } from './runLogic';
 import type { RunSnapshot } from './types';
 
@@ -43,25 +47,69 @@ function NodeGroup({ title, items }: { title: string; items: RerunPreviewNode[] 
   );
 }
 
+/** Upstream node rows with a switch button; entries without a root slot are disabled with a reason. */
+export function RerunUpstreamList({
+  choices,
+  disabled = false,
+  onSwitch,
+}: {
+  choices: RerunUpstreamChoice[];
+  disabled?: boolean;
+  onSwitch: (choice: RerunUpstreamChoice) => void;
+}) {
+  if (!choices.length) return <p className="run-hint">当前目标没有上游节点。</p>;
+  return (
+    <ul className="run-rerun-upstream-list">
+      {choices.map((choice) => (
+        <li key={choice.node} className={choice.disabled ? 'is-disabled' : undefined}>
+          <span>
+            {choice.label || choice.node}
+            {choice.status && <small> · {status(choice.status)}</small>}
+          </span>
+          {choice.disabled ? (
+            <small className="run-rerun-upstream-reason" role="status">
+              {choice.reason ?? '根帧缺少该节点的活动槽位，无法从此节点重跑。'}
+            </small>
+          ) : (
+            <button type="button" className="proj-btn" disabled={disabled} onClick={() => onSwitch(choice)}>
+              改从此节点重跑
+            </button>
+          )}
+        </li>
+      ))}
+    </ul>
+  );
+}
+
 /** Preview and start a partial rerun (or single-node trial) from a root-frame slot. */
 export default function RerunDialog({
   projectId,
   runId,
   snapshot,
   target,
+  nodes,
   onClose,
   onStarted,
+  onTargetChange,
 }: {
   projectId: string;
   runId: string;
   snapshot: RunSnapshot;
   target: RerunDialogTarget;
+  nodes?: NodeCatalog;
   onClose: () => void;
   onStarted: (runId: string) => void;
+  /** Optional: inform the caller when another root-frame node becomes the target. */
+  onTargetChange?: (target: RerunDialogTarget) => void;
 }) {
   const dialog = useRef<HTMLDialogElement>(null);
   const onCancel = useModalDialog({ dialog, onClose });
   const [only, setOnly] = useState(target.only);
+  const [current, setCurrent] = useState<{ slotId: string; node: string; label?: string }>(() => ({
+    slotId: target.slotId,
+    node: target.node,
+    ...(target.label ? { label: target.label } : {}),
+  }));
   const [preview, setPreview] = useState<RerunPreview>();
   const [values, setValues] = useState<Record<string, string>>({});
   const [dirty, setDirty] = useState<Record<string, boolean>>({});
@@ -119,6 +167,8 @@ export default function RerunDialog({
   }
 
   async function requestPreview(
+    slotId: string,
+    onlyValue: boolean,
     overrides: Values,
     resetValues: boolean,
   ): Promise<RerunPreview | undefined> {
@@ -127,8 +177,8 @@ export default function RerunDialog({
     setProblem('');
     try {
       const next = await projects.rerunPreview(projectId, runId, {
-        slotId: target.slotId,
-        only,
+        slotId,
+        only: onlyValue,
         ...(Object.keys(overrides).length ? { inputs: overrides } : {}),
       });
       if (!alive.current || token !== previewToken.current) return undefined;
@@ -146,7 +196,7 @@ export default function RerunDialog({
   useEffect(() => {
     if (firstOnly.current) {
       firstOnly.current = false;
-      void requestPreview({}, true);
+      void requestPreview(current.slotId, only, {}, true);
       return;
     }
     const build = buildOverrides(preview);
@@ -155,7 +205,7 @@ export default function RerunDialog({
       return;
     }
     setPreview(undefined);
-    void requestPreview(build.values, false);
+    void requestPreview(current.slotId, only, build.values, false);
     // The preview request reads the latest only/values refs; only toggles trigger a new read.
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [only]);
@@ -166,7 +216,7 @@ export default function RerunDialog({
       setProblem(build.errors.join(' '));
       return;
     }
-    void requestPreview(build.values, false);
+    void requestPreview(current.slotId, only, build.values, false);
   }
 
   function fillJson() {
@@ -192,7 +242,51 @@ export default function RerunDialog({
     }
     setJsonError('');
     setProblem('');
-    void requestPreview(draft.overrides, false);
+    void requestPreview(current.slotId, only, draft.overrides, false);
+  }
+
+  function switchToChoice(choice: RerunUpstreamChoice) {
+    if (loading) return;
+    if (choice.slotId && choice.slotId === current.slotId) return;
+    const draft = rerunSwitchDraft(choice, only);
+    if ('error' in draft) {
+      setProblem(draft.error);
+      return;
+    }
+    previewToken.current += 1;
+    const next = {
+      slotId: draft.target.slotId,
+      node: draft.target.node,
+      ...(draft.target.label ? { label: draft.target.label } : {}),
+    };
+    setCurrent(next);
+    valuesRef.current = draft.values;
+    dirtyRef.current = draft.dirty;
+    setValues(draft.values);
+    setDirty(draft.dirty);
+    setJsonText(draft.jsonText);
+    setJsonError('');
+    setPreview(undefined);
+    setProblem('');
+    onTargetChange?.(draft.target);
+    void requestPreview(draft.request.slotId, draft.request.only, draft.request.inputs, true);
+  }
+
+  function switchBySlot(slotId: string) {
+    if (loading || slotId === current.slotId) return;
+    const slot = snapshot.graph.slots.find((item) => item.id === slotId);
+    if (!slot) {
+      setProblem('根帧缺少该节点的活动槽位，无法切换目标。');
+      return;
+    }
+    const node = snapshot.graph.graph.nodes.find((item) => item.id === slot.node);
+    switchToChoice({
+      node: slot.node,
+      label: runFrameTitle(node, slot.node, nodes),
+      status: slot.status,
+      slotId: slot.id,
+      disabled: false,
+    });
   }
 
   async function execute(event?: FormEvent) {
@@ -206,12 +300,12 @@ export default function RerunDialog({
     const overrides = build.values;
     const hasOverrides = Object.keys(overrides).length > 0;
     const changed = Object.values(dirtyRef.current).some(Boolean);
-    let current = preview;
-    if (!current || changed || !rerunExecutable(current)) {
-      current = await requestPreview(overrides, false);
-      if (!current) return;
+    let nextPreview = preview;
+    if (!nextPreview || changed || !rerunExecutable(nextPreview)) {
+      nextPreview = await requestPreview(current.slotId, only, overrides, false);
+      if (!nextPreview) return;
     }
-    if (!rerunExecutable(current)) {
+    if (!rerunExecutable(nextPreview)) {
       setProblem('存在阻塞项，暂时不能运行；请先补充输入或处理下方列出的问题。');
       return;
     }
@@ -219,7 +313,7 @@ export default function RerunDialog({
     setProblem('');
     try {
       const result = await projects.rerunFrom(projectId, runId, {
-        slotId: target.slotId,
+        slotId: current.slotId,
         only,
         ...(hasOverrides ? { inputs: overrides } : {}),
         expectedVersion: snapshot.version,
@@ -245,6 +339,8 @@ export default function RerunDialog({
   if (preview?.changes.workspace?.length)
     changeNotes.push('工作区设置变化：' + preview.changes.workspace.join('、'));
   if (preview?.changes.grants?.length) changeNotes.push('授权变化：' + preview.changes.grants.join('、'));
+  const upstreamChoices = preview ? rerunUpstreamChoices(preview.upstream, snapshot.graph.slots) : [];
+  const rootSlots = snapshot.graph.slots;
 
   return (
     <dialog
@@ -264,8 +360,8 @@ export default function RerunDialog({
           <div>
             <h2 id="run-rerun-title">{heading}</h2>
             <p>
-              {target.label || target.node} · 节点 <code>{target.node}</code> · 节点槽{' '}
-              <code title={target.slotId}>{shortRunId(target.slotId)}</code>
+              {current.label || current.node} · 节点 <code>{current.node}</code> · 节点槽{' '}
+              <code title={current.slotId}>{shortRunId(current.slotId)}</code>
             </p>
           </div>
           <button type="button" className="proj-btn" onClick={onClose} disabled={loading}>
@@ -344,8 +440,37 @@ export default function RerunDialog({
                 <NodeGroup title="复用节点" items={preview.reusable} />
                 <NodeGroup title="重置并重新执行" items={preview.reset} />
                 <NodeGroup title="跳过节点" items={preview.skipped} />
-                <NodeGroup title="上游节点" items={preview.upstream} />
               </div>
+              <section className="run-rerun-targets" aria-label="改选目标节点">
+                <h4>改选目标节点</h4>
+                <label className="run-field">
+                  <span className="run-field-label">根帧节点</span>
+                  <select
+                    aria-label="改选根帧节点"
+                    value={current.slotId}
+                    disabled={loading}
+                    onChange={(event) => switchBySlot(event.target.value)}
+                  >
+                    {!rootSlots.some((slot) => slot.id === current.slotId) && (
+                      <option value={current.slotId}>{current.label || current.node}（当前目标）</option>
+                    )}
+                    {rootSlots.map((slot) => {
+                      const rootNode = snapshot.graph.graph.nodes.find((item) => item.id === slot.node);
+                      return (
+                        <option key={slot.id} value={slot.id}>
+                          {runFrameTitle(rootNode, slot.node, nodes)} · {status(slot.status)} ·{' '}
+                          {shortRunId(slot.id)}
+                        </option>
+                      );
+                    })}
+                  </select>
+                </label>
+                <h5>上游节点（{preview.upstream.length}）</h5>
+                <RerunUpstreamList choices={upstreamChoices} disabled={loading} onSwitch={switchToChoice} />
+                <p className="run-hint">
+                  改选目标会保留当前“仅试跑此节点”选择，并清空已填写的输入后重新预览。
+                </p>
+              </section>
               <section className="run-rerun-inputs" aria-label="目标输入">
                 <h4>目标输入</h4>
                 {preview.inputs.length === 0 && <p className="run-hint">该节点没有输入端口。</p>}
