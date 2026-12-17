@@ -1,22 +1,19 @@
 import test, { type TestContext } from 'node:test';
 import assert from 'node:assert/strict';
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
 import { once } from 'node:events';
-import { fileURLToPath } from 'node:url';
 import { Service, createHttp, types } from '@weave/core';
 import type {
   AgentDefinition,
   ContextCompressResult,
   ContextPreview,
   Graph,
-  ProjectContext,
 } from '@weave/core/public';
-import type { Model, Reply, Request } from '@weave/llm-api';
+import type { Model, Request } from '@weave/llm-api';
 import { answer, call, model, scripted } from '../fixtures/model';
 
-const TEMPLATES = fileURLToPath(new URL('../../templates', import.meta.url));
 const defaults = {
   provider: { name: 'fixture', baseURL: model.baseURL, protocol: 'chat' as const },
   model: {
@@ -27,7 +24,6 @@ const defaults = {
     maxOutput: model.maxOutput,
   },
 };
-type Response = Reply | ((r: Request) => Reply);
 function setup(
   t: TestContext,
   options: {
@@ -431,7 +427,7 @@ test('范围：运行池每次重置、工程池跨运行保留、工作流池�
   );
 });
 
-test('子图范围池按子图帧隔离：同一 poolId 在第二个子图重新初始化，运行条目不写回资源', async (t) => {
+test('子图范围池按子图帧隔离：并行子图使用同一 poolId，运行条目不写回资源', async (t) => {
   const transport = scripted(answer('子图一结果'), answer('子图二结果'));
   const { service, project } = setup(t, {
     client: (m) => ({ ...transport.client, model: m }),
@@ -476,11 +472,12 @@ test('子图范围池按子图帧隔离：同一 poolId 在第二个子图重新
       { id: 'in', type: 'start', config: { outputs: { task: 'String' } } },
       { id: 'sub1', type: 'subgraph', config: { graph: child('子图代理一') } },
       { id: 'sub2', type: 'subgraph', config: { graph: child('子图代理二') } },
-      { id: 'out', type: 'end', config: { inputs: { text: 'String' } } },
+      { id: 'out', type: 'end', config: { inputs: { text: 'String', first: 'String' } } },
     ],
     edges: [
+      { kind: 'data', from: ['sub1', 'text'], to: ['out', 'first'] },
       { kind: 'data', from: ['in', 'task'], to: ['sub1', 'task'] },
-      { kind: 'data', from: ['sub1', 'text'], to: ['sub2', 'task'] },
+      { kind: 'data', from: ['in', 'task'], to: ['sub2', 'task'] },
       { kind: 'data', from: ['sub2', 'text'], to: ['out', 'text'] },
     ],
   };
@@ -493,9 +490,12 @@ test('子图范围池按子图帧隔离：同一 poolId 在第二个子图重新
   const secondInjections = secondInv.requests[0].injections ?? [];
   assert.ok(secondInjections.some((row) => row.text.includes('S0')));
   assert.equal(secondInjections.some((row) => row.text.includes('子图一结果')), false);
-  const pool = view.contexts!.find((row) => row.id === 'sub')!;
-  assert.equal(pool.entries.some((entry) => entry.text === '子图一结果'), false);
-  assert.ok(pool.entries.some((entry) => entry.text === '子图二结果'));
+  const pools = view.contexts!.filter((row) => row.id.endsWith(':sub'));
+  assert.equal(pools.length, 2);
+  assert.deepEqual(pools.map((p) => p.entries.map((entry) => entry.text).sort()).sort(), [
+    ['S0', '子图一结果'],
+    ['S0', '子图二结果'],
+  ]);
   const resource = service.context(project.id, 'sub').value;
   assert.equal(resource.scope, 'subgraph');
   assert.equal(resource.entries.some((entry) => entry.text === '子图二结果'), false);

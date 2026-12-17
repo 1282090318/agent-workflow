@@ -99,7 +99,7 @@ Agent 运行前，`beforePrepare` 按池的读取规则注入：`first` 只在�
 
 条目按字符数计容量，pinned 条目在压缩时保留。超容量时保留全部条目并置 `warning=OVER_CAPACITY`；`POST .../compress` 用配置的压缩模型和提示词把未固定条目压缩成一条 `summary` 条目，成功清除告警，失败保留原文并置 `warning=COMPRESSION_FAILED`。手动清空要求 `confirm: true` 且 `scope` 与池范围一致，确认后移除全部条目。API、注入、工具结果和快照输出都过滤已登记凭据。
 
-模块或子流程的非根帧内，`scope: 'run'` 的上下文池使用 `${frameId}:${poolId}` 作为运行内键，使同一模块的多个实例各自持有局部池；根帧的本次运行池按 poolId 共享。`project|workflow` 池和显式传入的上下文引用仍共享工程资源。局部池条目保留在本次 Job 与快照直到运行结束。
+模块或子流程的非根帧内，`scope: 'run'` 和 `scope: 'subgraph'` 的上下文池使用 `${frameId}:${poolId}` 作为运行内键，使同一模块的多个实例各自持有局部池；根帧的本次运行池按 poolId 共享。`project|workflow` 池和显式传入的上下文引用仍共享工程资源。局部池条目保留在本次 Job 与快照直到运行结束。
 
 ### 工程模块与工作流调用
 

@@ -2,7 +2,6 @@ import { randomUUID } from 'node:crypto';
 import { readFileSync, realpathSync } from 'node:fs';
 import {
   advance,
-  binding,
   cancel,
   createInstance,
   dispose,
@@ -504,7 +503,7 @@ export class Runtime {
     const existing = path ? readContextAt(path, poolId) : undefined;
     const scope: ContextScope = existing?.value.scope ?? config.scope;
     const runtimeKey =
-      scope === 'run' && ctx.frame !== this.job.run.root
+      (scope === 'run' || scope === 'subgraph') && ctx.frame !== this.job.run.root
         ? `${ctx.frame.id}:${poolId}`
         : poolId;
     let value: ProjectContext;
