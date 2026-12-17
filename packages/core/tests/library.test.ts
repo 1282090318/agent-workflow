@@ -637,6 +637,8 @@ test('模块库：内置模块、工程模块覆盖与引用位置', async (t) =
     modules.map((row) => row.id),
     [
       'multi-agent-debate',
+      'agent-execution',
+      'group-chat',
       'requirement-analysis',
       'design-spec',
       'task-planning',

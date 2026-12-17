@@ -5,7 +5,7 @@ const rules = {
   web: ['client'],
   client: ['core'],
   server: ['core'],
-  core: ['workflow', 'workflow-modules', 'llm-api', 'context', 'agent-node', 'tool', 'tool-file', 'tool-ask-user', 'tool-shell', 'dao', 'log'],
+  core: ['workflow', 'workflow-modules', 'llm-api', 'context', 'agent-node', 'tool', 'tool-file', 'tool-ask-user', 'tool-shell', 'tool-agent-manage', 'dao', 'log'],
   workflow: [],
   'workflow-modules': ['workflow', 'agent-node', 'tool', 'tool-file'],
   'agent-node': ['context', 'tool', 'llm-api'],

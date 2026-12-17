@@ -1,0 +1,65 @@
+import { define, fail, ok, schema, type Tool } from '@weave/tool';
+import type { Graph, GraphEditOperation, GraphEditRecord } from '@weave/workflow';
+
+export type GraphEditorView = {
+  frame: string;
+  graph: Graph;
+  editable: string[];
+  active: { node: string; status: string }[];
+};
+
+export type GraphToolHost = {
+  view: () => GraphEditorView;
+  edit: (operations: GraphEditOperation, reason?: string) => GraphEditRecord;
+};
+
+/**
+ * Tools for a SuperAgent granted `graphEdit`. The host owns authorization, atomic validation and
+ * history; these tools only describe the current subgraph and forward one edit batch.
+ */
+export function graphEditingTools(host: GraphToolHost): Tool[] {
+  return [
+    define(
+      'read_graph',
+      '读取当前子图：节点、连线、可编辑节点（未执行）和正在执行的节点。',
+      schema({}),
+      () => ok(host.view()),
+    ),
+    define<{
+      addNodes?: unknown[];
+      updateNodes?: unknown[];
+      removeNodes?: string[];
+      addEdges?: unknown[];
+      removeEdges?: unknown[];
+      reason?: string;
+    }>(
+      'edit_graph',
+      '原子修改当前子图：追加节点、修改未执行节点的配置、增删连线。整图校验失败时保持上一版不变；已完成节点不会重放。',
+      schema(
+        {
+          addNodes: { type: 'array', items: { type: 'object', additionalProperties: true } },
+          updateNodes: { type: 'array', items: { type: 'object', additionalProperties: true } },
+          removeNodes: { type: 'array', items: { type: 'string', minLength: 1 } },
+          addEdges: { type: 'array', items: { type: 'object', additionalProperties: true } },
+          removeEdges: { type: 'array', items: { type: 'object', additionalProperties: true } },
+          reason: { type: 'string' },
+        },
+        [],
+      ),
+      (input) => {
+        const { reason, ...operations } = input;
+        try {
+          const record = host.edit(operations as GraphEditOperation, reason);
+          return ok({ edit: record, graph: host.view().graph });
+        } catch (error) {
+          const message = error instanceof Error ? error.message : String(error);
+          const code =
+            /^([A-Z][A-Z0-9_]*)/.exec(message)?.[1] ??
+            /\b([A-Z][A-Z0-9_]{2,})\b/.exec(message)?.[1] ??
+            'INVALID_GRAPH_EDIT';
+          return fail(code, { message }, code + ' ' + message);
+        }
+      },
+    ),
+  ];
+}

@@ -4,7 +4,7 @@ import { define, fail, ok, schema, type Finished, type Tool, type Wait } from '@
 import type { Handler, Execution, Outcome, Values } from '@weave/workflow';
 import { count, nonempty as text, strings, readonlyRole, missing, type ModuleRuntime } from '../shared';
 export type Decision = { id: string; answerRef: string; text: string };
-type Topic = {
+export type Topic = {
   id: string;
   title: string;
   version: number;
@@ -14,7 +14,15 @@ type Topic = {
   arbitration?: string;
 };
 type Member = { id: string; role: string; agent: string; definition: AgentDefinition; cursor: number };
-type Speech = { topic: string; member: string; role: string; round: number; text: string; time: string };
+export type Speech = {
+  topic: string;
+  member: string;
+  role: string;
+  round: number;
+  text: string;
+  time: string;
+};
+export type SpeechRule = 'host' | 'round';
 export type Issue = { item: string; reason: string; blocking: boolean };
 export type Discussion = {
   topics: Topic[];
@@ -22,6 +30,15 @@ export type Discussion = {
   summary: string;
   issues: Issue[];
   speeches: Speech[];
+};
+type RoundSpeech = { speech: Speech; invocationId: string };
+type RoundRun = {
+  call: string;
+  topic: string;
+  question: string;
+  members: string[];
+  index: number;
+  speeches: RoundSpeech[];
 };
 type Debate = {
   id: string;
@@ -31,6 +48,8 @@ type Debate = {
   speeches: Speech[];
   decisions: Decision[];
   selection?: { id: string; member: string; topic: string; task: string };
+  preset?: boolean;
+  roundRun?: RoundRun;
   results: Record<string, Finished>;
 };
 type Session = {
@@ -40,12 +59,16 @@ type Session = {
   reuse?: string;
   preserve?: boolean;
   review?: boolean;
+  agenda?: string[];
+  speechRule?: SpeechRule;
+  arbitration?: boolean;
+  hostPrompt?: string;
   extra?: (inv: Invocation, decisions: Decision[]) => Tool[];
 };
 const limits = (c: Values) => ({
   rounds: count(c.rounds, 12),
   members: count(c.members, 8),
-  topics: count(c.topics, 20),
+  topics: count(c.maxTopics ?? c.topics, 20),
 });
 export const discussionForm = {
   rounds: { title: '每题发言上限', type: 'integer', default: 12 },
@@ -61,12 +84,66 @@ export function validateDebate(c: Values, rt?: ModuleRuntime) {
     for (const id of c.participants) rt?.role(id);
   }
 }
+function speakerTask(o: Session, d: Debate, t: Topic, p: Member, question: string, extra: Speech[] = []) {
+  return JSON.stringify({
+    material: o.material,
+    topic: t,
+    question,
+    decisions: d.decisions,
+    conclusions: d.topics.filter((x) => x.conclusion),
+    messages: [...d.speeches.slice(p.cursor).filter((m) => p.cursor > 0 || m.topic === t.id), ...extra],
+  });
+}
 function team(rt: ModuleRuntime, ctx: Execution, d: Debate, o: Session, inv: Invocation): Tool[] {
   const c = ctx.node.config,
     max = limits(c),
     current = () => d.topics.find((t) => !t.conclusion);
   const log = (type: string, detail: Values) =>
     rt.log(ctx.slot, 'discussion.' + type, { discussion: d.id, invocationId: inv.id, ...detail });
+  const speak: Tool =
+    o.speechRule === 'round'
+      ? define(
+          'run_round',
+          '让当前全部成员按顺序各发言一次，完整一轮后计一轮。',
+          schema({ topic: text, question: text }),
+          ({ topic, question }, call) => {
+            const t = current();
+            if (!t || t.id !== topic || t.arbitration || d.roundRun) return fail('INVALID_SELECTION');
+            if (t.round >= max.rounds) return fail('ROUND_LIMIT');
+            if (!d.members.length) return fail('NO_PARTICIPANTS');
+            d.roundRun = {
+              call: call.key,
+              topic,
+              question,
+              members: d.members.map((p) => p.id),
+              index: 0,
+              speeches: [],
+            };
+            log('selection', {
+              topic,
+              agent: d.members.map((p) => p.role).join('、'),
+              text: question,
+              rule: 'round',
+              round: t.round + 1,
+            });
+            return { status: 'waiting', wait: { kind: 'childInvocation', next: 'settle', id: call.key } };
+          },
+        )
+      : define(
+          'select_speaker',
+          '按顺序讨论尚未结束的第一题。点名一位成员并等待发言。',
+          schema({ topic: text, member: text, question: text }),
+          ({ topic, member, question }, call) => {
+            const t = current(),
+              p = d.members.find((p) => p.id === member);
+            if (!p || !t || t.id !== topic || t.arbitration) return fail('INVALID_SELECTION');
+            if (t.round >= max.rounds) return fail('ROUND_LIMIT');
+            const task = speakerTask(o, d, t, p, question);
+            d.selection = { id: call.key, member, topic, task };
+            log('selection', { topic, agent: p.role, text: question });
+            return { status: 'waiting', wait: { kind: 'childInvocation', next: 'settle', id: call.key } };
+          },
+        );
   const tools: Tool[] = [
     define('create_topic', '按顺序添加讨论议题，返回议题 ID。', schema({ title: text }), ({ title }) => {
       if (d.topics.length >= max.topics) return fail('TOPIC_LIMIT');
@@ -124,31 +201,12 @@ function team(rt: ModuleRuntime, ctx: Execution, d: Debate, o: Session, inv: Inv
     define('list_participants', '查看本组成员编号和角色。', schema({}), () =>
       ok(d.members.map(({ id, role }) => ({ id, role }))),
     ),
-    define(
-      'select_speaker',
-      '按顺序讨论尚未结束的第一题。点名一位成员并等待发言。',
-      schema({ topic: text, member: text, question: text }),
-      ({ topic, member, question }, call) => {
-        const t = current(),
-          p = d.members.find((p) => p.id === member);
-        if (!p || !t || t.id !== topic || t.arbitration) return fail('INVALID_SELECTION');
-        if (t.round >= max.rounds) return fail('ROUND_LIMIT');
-        const task = JSON.stringify({
-          material: o.material,
-          topic: t,
-          question,
-          decisions: d.decisions,
-          conclusions: d.topics.filter((t) => t.conclusion),
-          messages: d.speeches.slice(p.cursor).filter((m) => p.cursor > 0 || m.topic === topic),
-        });
-        d.selection = { id: call.key, member, topic, task };
-        log('selection', { topic, agent: p.role, text: question });
-        return { status: 'waiting', wait: { kind: 'childInvocation', next: 'settle', id: call.key } };
-      },
-    ),
+    speak,
     define(
       'finish_topic',
-      '提交本题总结。仅末轮仍有分歧时将 converged 设为 false 并在 conclusion 中列出影响，等待裁决。',
+      o.arbitration === false
+        ? '提交本题总结。末轮仍有分歧时将 converged 设为 false 并在 conclusion 中列出结论，模块直接采用该结论。'
+        : '提交本题总结。仅末轮仍有分歧时将 converged 设为 false 并在 conclusion 中列出影响，等待裁决。',
       schema(
         {
           topic: text,
@@ -164,6 +222,11 @@ function team(rt: ModuleRuntime, ctx: Execution, d: Debate, o: Session, inv: Inv
           return fail('TOPIC_NOT_READY');
         if (!converged && !t.decision) {
           if (t.round < max.rounds) return fail('CONTINUE_DISCUSSION');
+          if (o.arbitration === false) {
+            t.conclusion = conclusion;
+            log('conclusion', { topic, text: t.conclusion });
+            return ok(t);
+          }
           const id = [d.id, t.id, t.version, t.round].join('-');
           t.arbitration = id;
           return {
@@ -266,8 +329,74 @@ export async function discuss(
     }
     return ok(decision);
   }
+  async function round(): Promise<Outcome | undefined> {
+    const r = d.roundRun!;
+    const t = d.topics.find((x) => x.id === r.topic)!;
+    while (r.index < r.members.length) {
+      if (ctx.signal.aborted || ctx.paused()) return { status: 'paused' };
+      const p = d.members.find((x) => x.id === r.members[r.index])!;
+      const child = await rt.agent(ctx, {
+        key: 'speaker-' + r.call + '-' + p.id,
+        reuse: p.agent,
+        publicSpeaker:
+          p.definition.tools?.length || p.definition.optionalTools?.length
+            ? undefined
+            : { discussion: d.id, topic: t.id },
+        definition: p.definition,
+        task: speakerTask(
+          o,
+          d,
+          t,
+          p,
+          r.question,
+          r.speeches.map((x) => x.speech),
+        ),
+      });
+      if (child.outcome.status !== 'completed') return child.outcome;
+      if (ctx.signal.aborted) return { status: 'paused' };
+      const body = child.inv.output!.text;
+      if (!body.trim()) {
+        d.results[r.call] = fail('MISSING_REQUIRED_OUTPUT', { topic: t.id, member: p.id });
+        delete d.roundRun;
+        ctx.save('discussion.round');
+        return;
+      }
+      r.speeches.push({
+        speech: {
+          topic: t.id,
+          member: p.id,
+          role: p.role,
+          round: t.round + 1,
+          text: body,
+          time: new Date().toISOString(),
+        },
+        invocationId: child.inv.id,
+      });
+      r.index++;
+      ctx.save('discussion.round.progress');
+    }
+    t.round++;
+    for (const { speech, invocationId } of r.speeches) {
+      d.speeches.push(speech);
+      const p = d.members.find((x) => x.id === speech.member);
+      if (p) p.cursor = d.speeches.length;
+      rt.log(ctx.slot, 'discussion.speech', { discussion: d.id, invocationId, ...speech });
+    }
+    d.results[r.call] = ok({
+      topic: t.id,
+      round: t.round,
+      speeches: r.speeches.map((x) => x.speech),
+    });
+    delete d.roundRun;
+    ctx.save('discussion.round');
+  }
   for (;;) {
     if (ctx.signal.aborted || ctx.paused()) return { outcome: { status: 'paused' } };
+    if (d.roundRun) {
+      const outcome = await round();
+      if (outcome) return { outcome };
+      continue;
+    }
     if (d.selection) {
       const { id, member, topic, task } = d.selection;
       const p = d.members.find((p) => p.id === member)!,
@@ -303,21 +432,40 @@ export async function discuss(
       delete d.selection;
       ctx.save('discussion.spoken');
     }
+    if (o.agenda?.length && !d.preset) {
+      const max = limits(ctx.node.config);
+      if (d.topics.length) throw Error('AGENDA_CONFLICT');
+      if (o.agenda.length > max.topics) throw Error('TOPIC_LIMIT');
+      for (const title of o.agenda) {
+        const value = title.trim();
+        if (!value) throw Error('INVALID_AGENDA');
+        const topic = { id: 'T' + (d.topics.length + 1), title: value, version: 1, round: 0 };
+        d.topics.push(topic);
+        rt.log(ctx.slot, 'discussion.topic', { discussion: d.id, text: value, topic: topic.id });
+      }
+      d.preset = true;
+      ctx.save('discussion.agenda');
+    }
+    const definition = readonlyRole(rt.role(o.template));
+    if (o.hostPrompt?.trim()) definition.systemPrompt += '\n\n' + o.hostPrompt.trim();
     const { agent, inv, outcome } = await rt.agent(ctx, {
       key: o.key,
-      definition: readonlyRole(rt.role(o.template)),
+      definition,
       reuse: o.reuse,
       task: JSON.stringify({
         material: o.material,
         limits: limits(ctx.node.config),
         templates: ctx.node.config.participants ?? [],
+        ...(o.agenda?.length ? { agenda: o.agenda } : {}),
+        ...(o.speechRule && o.speechRule !== 'host' ? { speechRule: o.speechRule } : {}),
+        ...(o.arbitration === false ? { arbitration: false } : {}),
       }),
       extra: (_, i) => [...team(rt, ctx, d, o, i), ...(o.extra?.(i, d.decisions) ?? [])],
       settle,
     });
     d.host = agent.id;
     if (outcome.status === 'waiting' && waits(inv).some((w) => w.kind === 'childInvocation')) {
-      if (!d.selection) throw Error('MISSING_SPEAKER');
+      if (!d.selection && !d.roundRun) throw Error('MISSING_SPEAKER');
       continue;
     }
     if (outcome.status !== 'completed') return { outcome };

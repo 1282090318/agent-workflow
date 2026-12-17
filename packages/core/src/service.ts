@@ -26,8 +26,10 @@ import {
   terminal,
   frames,
   slots,
+  validate,
   type Graph,
   type Slot,
+  type Frame,
   type Values,
   checkValue,
 } from '@weave/workflow';
@@ -97,6 +99,23 @@ type Start = {
   title?: string;
 };
 const format = 'weave/1;engine/1;agent/1;tool/1;presenters/lines-v1,search-v1,shell-v1';
+function findInvocation(root: Frame, id: string): Slot | undefined {
+  const visit = (frame: Frame): Slot | undefined => {
+    for (const slot of [...slots(frame), ...frame.history]) {
+      if (slot.id === id) return slot;
+      if (slot.child) {
+        const found = visit(slot.child);
+        if (found) return found;
+      }
+      for (const past of slot.past ?? []) {
+        const found = visit(past);
+        if (found) return found;
+      }
+    }
+    return undefined;
+  };
+  return visit(root);
+}
 const providerMessages: Record<string, string> = {
   MISSING_CREDENTIAL: '缺少凭据',
   AUTH_FAILED: '认证失败',
@@ -288,8 +307,9 @@ export class Service {
   }
   private build(job: Job) {
     const rt = new Runtime(job, this.config);
+    const registry = handlers(job.catalog, this.ext, rt);
     const engine = createWorkflow({
-      handlers: handlers(job.catalog, this.ext, rt),
+      handlers: registry,
       records: this.ext.records,
       concurrency: this.options.nodes,
       feedbackLimit: this.options.feedbackLimit,
@@ -302,6 +322,11 @@ export class Service {
       },
     });
     rt.setSave(() => this.persist(job, 'agent.injection'));
+    rt.setGraphEditor((frame, operations, info) =>
+      engine.editGraph(job.run, frame.id, operations, info),
+    );
+    rt.setGraphValidator((graph) => validate(graph, registry, this.ext.records));
+    rt.setWake((id) => engine.wake(job.run, id));
     return { rt, job, engine };
   }
   private session(id: string) {
@@ -1266,6 +1291,46 @@ export class Service {
         if (terminal(job.run.status)) this.db.afterCommit(() => this.live.delete(id));
         return { ...next, canReconcile: canReconcile(job, next) };
       });
+  }
+  saveRunModule(
+    projectId: string,
+    runId: string,
+    input: { name?: unknown; description?: unknown; nodeInvocationId?: unknown },
+  ) {
+    if (!input || typeof input !== 'object' || Array.isArray(input)) throw Error('INVALID_REQUEST');
+    const name = typeof input.name === 'string' ? input.name.trim() : '';
+    if (!name) throw Error('INVALID_RESOURCE');
+    if (input.description !== undefined && typeof input.description !== 'string')
+      throw Error('INVALID_RESOURCE');
+    if (input.nodeInvocationId !== undefined && typeof input.nodeInvocationId !== 'string')
+      throw Error('INVALID_REQUEST');
+    this.projects.locate(projectId);
+    const row = this.db.load<Job>(runId);
+    let job: Job | undefined;
+    if (row && row.snapshot.workspaceId === projectId) job = row.snapshot;
+    else {
+      const file = this.projects.readRun(projectId, runId);
+      if (file && file.projectId === projectId) job = file.snapshot as Job;
+    }
+    if (!job) throw Error('RUN_NOT_FOUND');
+    const invocationId =
+      typeof input.nodeInvocationId === 'string' ? input.nodeInvocationId.trim() : '';
+    let graph: Graph;
+    if (invocationId) {
+      const slot = findInvocation(job.run.root, invocationId);
+      if (!slot) throw Error('NODE_INVOCATION_NOT_FOUND');
+      if (!slot.child) throw Error('NO_CHILD_FRAME');
+      graph = slot.child.graph;
+    } else graph = job.run.root.graph;
+    return this.filter.clean(
+      this.projects.createModule(projectId, {
+        value: {
+          name,
+          ...(typeof input.description === 'string' ? { description: input.description } : {}),
+          graph,
+        },
+      }),
+    );
   }
   remove(id: string, expected: number) {
     const job = this.load(id);

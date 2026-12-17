@@ -108,14 +108,14 @@ test('模板摘要与模板工程创建：结构、业务文件不变、复制�
   const summaries = service.projects.templatesSummary();
   assert.deepEqual(
     summaries.map((row) => row.id),
-    ['blank', 'requirement-analysis', 'software-development'],
+    ['agent-execution', 'blank', 'group-chat', 'requirement-analysis', 'software-development'],
   );
-  const blankSummary = summaries[0];
+  const blankSummary = summaries.find((row) => row.id === 'blank')!;
   assert.equal(blankSummary.defaultWorkflow, 'main');
   assert.deepEqual(blankSummary.workflows, [{ id: 'main', name: '主流程', nodes: 2 }]);
   assert.deepEqual(blankSummary.agents, []);
   assert.deepEqual(blankSummary.prerequisites, []);
-  const reqSummary = summaries[1];
+  const reqSummary = summaries.find((row) => row.id === 'requirement-analysis')!;
   assert.equal(reqSummary.defaultWorkflow, 'requirement-analysis');
   assert.deepEqual(reqSummary.prerequisites, ['model', 'credential']);
   assert.deepEqual(reqSummary.workflows, [{ id: 'requirement-analysis', name: '需求分析', nodes: 4 }]);
@@ -123,7 +123,7 @@ test('模板摘要与模板工程创建：结构、业务文件不变、复制�
     reqSummary.agents.map((row) => row.id),
     ['analyst', 'designer', 'requirements-reviewer', 'facilitator'],
   );
-  const swSummary = summaries[2];
+  const swSummary = summaries.find((row) => row.id === 'software-development')!;
   assert.deepEqual(swSummary.prerequisites, ['model', 'credential', 'git']);
   assert.deepEqual(
     swSummary.workflows.map((row) => row.id),

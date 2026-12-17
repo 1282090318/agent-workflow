@@ -22,6 +22,8 @@ export function graph(f: Frame): PublicFrame {
     slots: slots(f).map(project),
     history: f.history.map(project),
     reason: f.reason,
+    ...(f.policy ? { policy: structuredClone(f.policy) } : {}),
+    ...(f.edits?.length ? { edits: structuredClone(f.edits) } : {}),
   };
 }
 export function summary(j: Job): Summary {

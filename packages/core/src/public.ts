@@ -1,4 +1,15 @@
-import type { Graph, Values, Frame, Kind, Ports, NodeStatus, Run } from '@weave/workflow';
+import type {
+  Graph,
+  Values,
+  Frame,
+  Kind,
+  Ports,
+  NodeStatus,
+  Run,
+  GraphEditRecord,
+  GraphEditOperation,
+  FramePolicy,
+} from '@weave/workflow';
 import type {
   AgentContextField,
   AgentDefinition,
@@ -13,6 +24,9 @@ export type {
   Values,
   Kind,
   Ports,
+  GraphEditRecord,
+  GraphEditOperation,
+  FramePolicy,
   Answer,
   Interaction,
   AgentDefinition,
@@ -129,6 +143,8 @@ export type PublicFrame = {
   slots: PublicSlot[];
   history: PublicSlot[];
   reason?: string;
+  policy?: FramePolicy;
+  edits?: GraphEditRecord[];
 };
 export type Handoff = { workflowId: string; version: number; output: string; input: string };
 export type Snapshot = Summary & {

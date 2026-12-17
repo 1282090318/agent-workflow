@@ -114,7 +114,7 @@ test('HTTP：模板、工程创建更新、工作流与角色版本、校验、�
   }[];
   assert.deepEqual(
     templates.map((row) => row.id),
-    ['blank', 'requirement-analysis', 'software-development'],
+    ['agent-execution', 'blank', 'group-chat', 'requirement-analysis', 'software-development'],
   );
 
   const projectDir = dir('http-project');

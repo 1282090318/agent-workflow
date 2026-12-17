@@ -39,6 +39,45 @@ export type Edge =
       limit?: number;
     };
 export type Graph = { nodes: Node[]; edges: Edge[] };
+/** Limits attached to a frame for runtime member management and graph editing. */
+export type FramePolicy = {
+  /** Maximum members per management scope. */
+  members?: number;
+  /** Nested management depth; 0 disables management inside members. */
+  depth?: number;
+  /** Agent template ids that managers may invite; omitted means every project template. */
+  templates?: string[];
+  /** Model ids that members may use; omitted means the manager's model only. */
+  models?: string[];
+};
+export type GraphEditNodeSummary = { id: string; type: Kind; label?: string };
+export type GraphEditOperation = {
+  addNodes?: Node[];
+  updateNodes?: { id: string; label?: string; config?: Values }[];
+  removeNodes?: string[];
+  addEdges?: Edge[];
+  removeEdges?: Edge[];
+};
+export type GraphEditRecord = {
+  id: string;
+  at: string;
+  by: string;
+  nodeInvocationId: string;
+  reason?: string;
+  before: { nodes: number; edges: number };
+  after: { nodes: number; edges: number };
+  changes: {
+    addedNodes: GraphEditNodeSummary[];
+    updatedNodes: {
+      id: string;
+      before: { label?: string; config: Values };
+      after: { label?: string; config: Values };
+    }[];
+    removedNodes: GraphEditNodeSummary[];
+    addedEdges: Edge[];
+    removedEdges: Edge[];
+  };
+};
 export type Predicate =
   | { op: 'and' | 'or'; args: Predicate[] }
   | { op: 'not'; arg: Predicate }

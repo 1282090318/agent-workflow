@@ -10,10 +10,14 @@ import {
   publicInputs,
   type Predicate,
   type Graph,
+  type FramePolicy,
+  type GraphEditOperation,
+  type GraphEditRecord,
   type Description,
   type Node,
   type Values,
   type Edge,
+  type Kind,
 } from './graph';
 export * from './graph';
 export * from './inputs';
@@ -58,6 +62,8 @@ export type Frame = {
   output?: Values;
   reason?: string;
   limit?: number;
+  policy?: FramePolicy;
+  edits?: GraphEditRecord[];
 };
 export type Run = {
   id: string;
@@ -83,7 +89,14 @@ export type Outcome =
   | { status: 'cancelled' }
   | { status: 'failed' | 'blocked'; reason: string }
   | { status: 'drain'; nodes: string[] }
-  | { status: 'expand'; graph: Graph; input: Values; version: number; limit?: number };
+  | {
+      status: 'expand';
+      graph: Graph;
+      input: Values;
+      version: number;
+      limit?: number;
+      policy?: FramePolicy;
+    };
 export type Execution = {
   run: Run;
   frame: Frame;
@@ -111,6 +124,19 @@ export function memoryStore() {
 export const terminal = (status: string) =>
   ['cancelled', 'completed', 'failed', 'blocked', 'superseded'].includes(status);
 export const slots = (f: Frame) => Object.values(f.slots);
+function stable(value: unknown): string {
+  if (value === null || typeof value !== 'object') return JSON.stringify(value);
+  if (Array.isArray(value)) return '[' + value.map(stable).join(',') + ']';
+  const record = value as Values;
+  return (
+    '{' +
+    Object.keys(record)
+      .sort()
+      .map((key) => JSON.stringify(key) + ':' + stable(record[key]))
+      .join(',') +
+    '}'
+  );
+}
 export function* frames(f: Frame): Generator<Frame> {
   yield f;
   for (const s of slots(f)) if (s.child) yield* frames(s.child);
@@ -118,7 +144,7 @@ export function* frames(f: Frame): Generator<Frame> {
 function fresh(n: Node, round = 1): Slot {
   return { id: randomUUID(), node: n.id, status: 'pending', state: {}, revision: 0, round };
 }
-function frame(graph: Graph, input: Values, limit?: number): Frame {
+function frame(graph: Graph, input: Values, limit?: number, policy?: FramePolicy): Frame {
   const def = structuredClone(graph);
   return {
     id: randomUUID(),
@@ -129,6 +155,7 @@ function frame(graph: Graph, input: Values, limit?: number): Frame {
     status: 'running',
     iteration: 0,
     limit,
+    ...(policy ? { policy: structuredClone(policy) } : {}),
   };
 }
 type Options = {
@@ -254,7 +281,12 @@ export function createWorkflow(opts: Options) {
       feedback(f, back, output);
     }
   }
-  function expand(run: Run, s: Slot, result: Extract<Outcome, { status: 'expand' }>) {
+  function expand(
+    run: Run,
+    s: Slot,
+    result: Extract<Outcome, { status: 'expand' }>,
+    parentPolicy?: FramePolicy,
+  ) {
     if (s.version != null && s.version >= result.version) throw Error('STALE_VERSION');
     if (s.child?.status === 'running') throw Error('CHILD_STILL_RUNNING');
     if (result.limit !== undefined && (!Number.isSafeInteger(result.limit) || result.limit <= 0))
@@ -265,7 +297,7 @@ export function createWorkflow(opts: Options) {
       (s.past ??= []).push(s.child);
     }
     s.version = result.version;
-    s.child = frame(result.graph, result.input, result.limit);
+    s.child = frame(result.graph, result.input, result.limit, result.policy ?? parentPolicy);
     s.status = 'expanded';
   }
   async function perform(
@@ -311,7 +343,7 @@ export function createWorkflow(opts: Options) {
         s.child.draining = result.nodes;
         s.child.status = 'running';
         s.status = 'expanded';
-      } else if (result.status === 'expand') expand(run, s, result);
+      } else if (result.status === 'expand') expand(run, s, result, f.policy);
       else fail(run, f, s, result.reason, result.status === 'blocked');
     } catch (error) {
       if (signal.aborted) s.status = 'cancelled';
@@ -392,7 +424,12 @@ export function createWorkflow(opts: Options) {
               publish(run, f, n, s, { ...input, result: evaluate(n.config.predicate as Predicate, input) });
               break;
             case 'subgraph':
-              expand(run, s, { status: 'expand', graph: n.config.graph as Graph, input, version: 1 });
+              expand(
+                run,
+                s,
+                { status: 'expand', graph: n.config.graph as Graph, input, version: 1 },
+                f.policy,
+              );
               break;
             default: {
               s.status = 'running';
@@ -535,11 +572,152 @@ export function createWorkflow(opts: Options) {
     }
     persist(run, 'run.' + run.status);
   }
+  function editGraph(
+    run: Run,
+    frameId: string,
+    edit: GraphEditOperation,
+    info: { by: string; nodeInvocationId: string; reason?: string },
+  ): GraphEditRecord {
+    const f = [...frames(run.root)].find((item) => item.id === frameId);
+    if (!f) throw Error('FRAME_NOT_FOUND');
+    if (f.status !== 'running' || terminal(run.status)) throw Error('FRAME_NOT_RUNNING');
+    if (f.draining) throw Error('FRAME_DRAINING');
+    if (!edit || typeof edit !== 'object' || Array.isArray(edit)) throw Error('INVALID_GRAPH_EDIT');
+    for (const key of Object.keys(edit))
+      if (!['addNodes', 'updateNodes', 'removeNodes', 'addEdges', 'removeEdges'].includes(key))
+        throw Error('INVALID_GRAPH_EDIT ' + key);
+    const before = { nodes: f.graph.nodes.length, edges: f.graph.edges.length };
+    const next = structuredClone(f.graph);
+    const addedNodes: GraphEditRecord['changes']['addedNodes'] = [];
+    const updatedNodes: GraphEditRecord['changes']['updatedNodes'] = [];
+    const removedNodes: GraphEditRecord['changes']['removedNodes'] = [];
+    const addedEdges: Edge[] = [];
+    const removedEdges: Edge[] = [];
+    const summary = (n: Node): GraphEditRecord['changes']['addedNodes'][number] => ({
+      id: n.id,
+      type: n.type,
+      ...(n.label !== undefined ? { label: n.label } : {}),
+    });
+    const requireArray = (value: unknown, name: string): unknown[] => {
+      if (value === undefined) return [];
+      if (!Array.isArray(value)) throw Error('INVALID_GRAPH_EDIT ' + name);
+      return value;
+    };
+    const requirePending = (id: string) => {
+      const s = f.slots[id];
+      if (s && s.status !== 'pending') throw Error('NODE_NOT_PENDING ' + id + ' ' + s.status);
+    };
+    for (const raw of requireArray(edit.removeNodes, 'removeNodes')) {
+      if (typeof raw !== 'string') throw Error('INVALID_GRAPH_EDIT removeNodes');
+      const node = next.nodes.find((item) => item.id === raw);
+      if (!node) throw Error('NODE_NOT_FOUND ' + raw);
+      const s = f.slots[raw];
+      if (s && !['pending', 'skipped'].includes(s.status))
+        throw Error('NODE_NOT_PENDING ' + raw + ' ' + s.status);
+      next.nodes = next.nodes.filter((item) => item.id !== raw);
+      next.edges = next.edges.filter((edge) => {
+        if (source(edge) !== raw && target(edge) !== raw) return true;
+        removedEdges.push(edge);
+        return false;
+      });
+      removedNodes.push(summary(node));
+    }
+    for (const raw of requireArray(edit.updateNodes, 'updateNodes')) {
+      if (!raw || typeof raw !== 'object' || Array.isArray(raw))
+        throw Error('INVALID_GRAPH_EDIT updateNodes');
+      const patch = raw as {
+        id?: unknown;
+        label?: unknown;
+        config?: unknown;
+      };
+      for (const key of Object.keys(patch))
+        if (!['id', 'label', 'config'].includes(key))
+          throw Error('INVALID_GRAPH_EDIT updateNodes ' + key);
+      if (typeof patch.id !== 'string') throw Error('INVALID_GRAPH_EDIT updateNodes');
+      const node = next.nodes.find((item) => item.id === patch.id);
+      if (!node) throw Error('NODE_NOT_FOUND ' + patch.id);
+      requirePending(patch.id);
+      if (patch.label === undefined && patch.config === undefined)
+        throw Error('INVALID_GRAPH_EDIT updateNodes');
+      const prior = { ...(node.label !== undefined ? { label: node.label } : {}), config: structuredClone(node.config) };
+      if (patch.label !== undefined) {
+        if (patch.label === null) delete node.label;
+        else if (typeof patch.label === 'string') node.label = patch.label;
+        else throw Error('INVALID_GRAPH_EDIT label');
+      }
+      if (patch.config !== undefined) {
+        if (!patch.config || typeof patch.config !== 'object' || Array.isArray(patch.config))
+          throw Error('INVALID_GRAPH_EDIT config');
+        node.config = structuredClone(patch.config as Values);
+      }
+      updatedNodes.push({
+        id: patch.id,
+        before: prior,
+        after: { ...(node.label !== undefined ? { label: node.label } : {}), config: structuredClone(node.config) },
+      });
+    }
+    for (const raw of requireArray(edit.addNodes, 'addNodes')) {
+      if (!raw || typeof raw !== 'object' || Array.isArray(raw))
+        throw Error('INVALID_GRAPH_EDIT addNodes');
+      const node = structuredClone(raw as Node);
+      if (typeof node.id !== 'string' || !node.id) throw Error('INVALID_GRAPH_EDIT addNodes');
+      if (next.nodes.some((item) => item.id === node.id) || Object.hasOwn(f.slots, node.id))
+        throw Error('NODE_EXISTS ' + node.id);
+      next.nodes.push(node);
+      addedNodes.push(summary(node));
+    }
+    const match = (edge: Edge) => next.edges.find((item) => stable(item) === stable(edge));
+    for (const raw of requireArray(edit.removeEdges, 'removeEdges')) {
+      if (!raw || typeof raw !== 'object' || Array.isArray(raw))
+        throw Error('INVALID_GRAPH_EDIT removeEdges');
+      const edge = raw as Edge;
+      const found = match(edge);
+      if (!found) throw Error('EDGE_NOT_FOUND');
+      const to = target(found);
+      if (!addedNodes.some((item) => item.id === to)) requirePending(to);
+      next.edges = next.edges.filter((item) => item !== found);
+      removedEdges.push(found);
+    }
+    for (const raw of requireArray(edit.addEdges, 'addEdges')) {
+      if (!raw || typeof raw !== 'object' || Array.isArray(raw))
+        throw Error('INVALID_GRAPH_EDIT addEdges');
+      const edge = structuredClone(raw as Edge);
+      if (!edge.from || !edge.to) throw Error('INVALID_GRAPH_EDIT addEdges');
+      const from = source(edge);
+      const to = target(edge);
+      if (!next.nodes.some((item) => item.id === from) || !next.nodes.some((item) => item.id === to))
+        throw Error('NODE_NOT_FOUND ' + (next.nodes.some((item) => item.id === from) ? to : from));
+      if (!addedNodes.some((item) => item.id === to)) requirePending(to);
+      if (next.edges.some((item) => stable(item) === stable(edge))) throw Error('DUPLICATE_EDGE');
+      next.edges.push(edge);
+      addedEdges.push(edge);
+    }
+    validate(next, handlers, records);
+    f.graph = next;
+    for (const node of removedNodes) delete f.slots[node.id];
+    for (const node of addedNodes) {
+      const added = next.nodes.find((item) => item.id === node.id)!;
+      f.slots[node.id] = fresh(added);
+    }
+    const record: GraphEditRecord = {
+      id: randomUUID(),
+      at: new Date().toISOString(),
+      by: info.by,
+      nodeInvocationId: info.nodeInvocationId,
+      ...(info.reason ? { reason: info.reason } : {}),
+      before,
+      after: { nodes: next.nodes.length, edges: next.edges.length },
+      changes: { addedNodes, updatedNodes, removedNodes, addedEdges, removedEdges },
+    };
+    (f.edits ??= []).push(record);
+    return record;
+  }
   return {
     create,
     restore,
     pump,
     wake,
+    editGraph,
     command(run: Run, action: 'pause' | 'resume' | 'cancel') {
       control(run, action, save);
     },

@@ -253,6 +253,8 @@ test('HTTP：角色与模块库合并、复制、发布、引用与替换删除'
     body.modules.map((row: { id: string }) => row.id),
     [
       'multi-agent-debate',
+      'agent-execution',
+      'group-chat',
       'requirement-analysis',
       'design-spec',
       'task-planning',

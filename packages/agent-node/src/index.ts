@@ -75,6 +75,7 @@ export type AgentDefinition = {
   outputs?: AgentOutputField[];
   contexts?: AgentContextField[];
   agentManage?: boolean;
+  graphEdit?: boolean;
 };
 export type AgentSource =
   | { type: 'temporary'; definition: AgentDefinition }
@@ -267,6 +268,8 @@ export function validateAgentDefinition(def: AgentDefinition) {
     }
   }
   if (def.agentManage !== undefined && typeof def.agentManage !== 'boolean')
+    throw Error('INVALID_AGENT');
+  if (def.graphEdit !== undefined && typeof def.graphEdit !== 'boolean')
     throw Error('INVALID_AGENT');
 }
 export function agentPorts(def: AgentDefinition): {

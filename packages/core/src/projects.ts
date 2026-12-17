@@ -121,6 +121,7 @@ const agentDefinitionKeys = [
   'outputs',
   'contexts',
   'agentManage',
+  'graphEdit',
 ] as const;
 
 /** Keep only portable AgentDefinition fields; local bookkeeping never leaves a project. */

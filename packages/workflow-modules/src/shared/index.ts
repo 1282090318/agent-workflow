@@ -1,7 +1,16 @@
 import type { AgentDefinition, Instance, Invocation } from '@weave/agent-node';
 import type { Finished, Prompt, Wait, Tool } from '@weave/tool';
-import type { Execution, Outcome, Slot } from '@weave/workflow';
+import type { Execution, Graph, Outcome, Slot, FramePolicy } from '@weave/workflow';
 export type Partner = { agent: Instance; inv: Invocation; outcome: Outcome };
+export type TeamMemberView = {
+  id: string;
+  role: string;
+  template?: string;
+  status: 'idle' | 'running' | 'released';
+  tools: string[];
+  model?: string;
+  latest?: { id: string; task: string; status: string; text?: string; error?: string };
+};
 export type Effect = {
   kind: string;
   intent: Record<string, unknown>;
@@ -31,12 +40,21 @@ export interface ModuleRuntime {
       extra?: (agent: Instance, inv: Invocation) => Tool[];
       settle?: (wait: Wait) => Finished | undefined;
       blocked?: () => string | undefined;
+      /** Management scope for member tools; defaults to the current frame. */
+      scope?: string;
+      /** Limits used when the management scope is created. */
+      policy?: FramePolicy;
+      /** Set to false to withhold graph editing tools from this call. */
+      graph?: boolean;
     },
   ): Promise<Partner>;
   createRole(slot: Slot, definition: AgentDefinition): string;
   releaseRole(id: string, scope: string): Promise<void>;
   log(slot: Slot, type: string, detail: unknown): void;
   result(slot: Slot, id: string, prompt: Prompt): string[][] | undefined;
+  validateGraph(graph: Graph): void;
+  team(scope: string): TeamMemberView[];
+  teams(): Record<string, TeamMemberView[]>;
 }
 export const nonempty = { type: 'string', pattern: '\\S' };
 export const strings = { type: 'array', items: nonempty, uniqueItems: true };
