@@ -290,7 +290,15 @@ export class Service {
     this.events = new Events(this.db);
     this.repositories = new Repositories(
       this.library,
-      (id) => this.load(id),
+      (id) => {
+        try {
+          return this.load(id);
+        } catch (error) {
+          const file = this.projects?.readRunAnywhere(id);
+          if (file) return file.job;
+          throw error;
+        }
+      },
       (id) => this.events.publish({ runId: id, type: 'delivery.changed', payload: {} }),
     );
     this.config = {

@@ -1773,6 +1773,36 @@ export class Projects {
     return file;
   }
 
+  /**
+   * Find a run mirror in any known project workspace. The workspace path and its external
+   * manifest are the source of truth; project metadata inside the file is only checked against
+   * that manifest and never trusted on its own.
+   */
+  readRunAnywhere(runId: string): { projectId: string; job: Job } | undefined {
+    let workspaces: Resource<Workspace>[] = [];
+    try {
+      workspaces = this.deps.library.catalog().workspaces;
+    } catch {
+      return;
+    }
+    for (const workspace of workspaces) {
+      try {
+        const path = workspace.value?.path;
+        if (typeof path !== 'string' || !path) continue;
+        const manifest = tryManifestAt(path);
+        if (!manifest || manifest.id !== workspace.id) continue;
+        const file = readRunFileAt(path, runId);
+        if (!file || file.id !== runId || file.projectId !== manifest.id) continue;
+        const job = file.snapshot as Partial<Job> | null;
+        if (!job || typeof job !== 'object' || job.workspaceId !== manifest.id) continue;
+        return { projectId: manifest.id, job: job as Job };
+      } catch {
+        // Stale workspace paths and unreadable or malformed mirrors are not candidates.
+      }
+    }
+    return undefined;
+  }
+
   removeRunFile(projectId: string, runId: string) {
     try {
       const { path } = this.locate(projectId);
