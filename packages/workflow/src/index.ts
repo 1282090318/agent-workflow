@@ -7,6 +7,7 @@ import {
   shape,
   evaluate,
   endpoints,
+  publicInputs,
   type Predicate,
   type Graph,
   type Description,
@@ -15,6 +16,7 @@ import {
   type Edge,
 } from './graph';
 export * from './graph';
+export * from './inputs';
 
 export type NodeStatus =
   | 'pending'
@@ -141,24 +143,35 @@ type Options = {
   onCheckpointFailure?: (cause: Error) => void;
 };
 function dependencies(f: Frame, s: Slot) {
-  if (s.input || s.feedback) return s.input ?? s.feedback;
+  const node = f.graph.nodes.find((n) => n.id === s.node);
+  const declared = node?.config?.constants;
+  const base =
+    declared && typeof declared === 'object' && !Array.isArray(declared)
+      ? (structuredClone(declared) as Values)
+      : {};
+  if (s.input) return s.input;
+  if (s.feedback) return { ...base, ...s.feedback };
   const incoming = f.graph.edges.filter((e) => e.kind !== 'feedback' && target(e) === s.node);
   const values: Values = {};
   let enabled = false;
   for (const edge of incoming) {
     const parent = f.slots[source(edge)];
     if (!['completed', 'skipped'].includes(parent.status)) return;
+    const selected = (edge as { case?: string }).case;
     const skipped =
-      parent.status === 'skipped' || (edge.when !== undefined && parent.output?.result !== edge.when);
+      parent.status === 'skipped' ||
+      (edge.when !== undefined && parent.output?.result !== edge.when) ||
+      (selected !== undefined && parent.output?.result !== selected);
     if (skipped) {
       if (edge.kind === 'control' || edge.when !== undefined) return null;
+      if (selected !== undefined) return null;
       continue;
     }
     enabled = true;
     if (edge.kind === 'data' && Object.hasOwn(parent.output!, edge.from[1]))
       values[edge.to[1]] = parent.output![edge.from[1]];
   }
-  return !enabled && incoming.length ? null : structuredClone(values);
+  return !enabled && incoming.length ? null : { ...base, ...values };
 }
 function feedback(f: Frame, edge: Extract<Edge, { kind: 'feedback' }>, out: Values) {
   const reset = new Set([edge.to]);
@@ -189,8 +202,9 @@ export function createWorkflow(opts: Options) {
   };
   function check(g: Graph, input: Values) {
     validate(g, handlers, records);
-    const start = g.nodes.find((n) => n.type === 'start')!;
-    checkValues(shape(start, handlers).outputs, input, false, records);
+    const start = g.nodes.find((n) => n.type === 'start');
+    if (start && !g.nodes.some((n) => publicInputs.includes(n.type)))
+      checkValues(shape(start, handlers).outputs, input, false, records);
   }
   function create(graph: Graph, input: Values, id: string = randomUUID()): Run {
     check(graph, input);
@@ -231,7 +245,7 @@ export function createWorkflow(opts: Options) {
         e.kind === 'feedback' && e.from === n.id && e.when === output.result,
     );
     if (back) {
-      if (f.iteration >= run.feedbackLimit) {
+      if (f.iteration >= (back.limit ?? run.feedbackLimit)) {
         s.status = 'waiting';
         s.reason = 'feedback_limit';
         s.waits = [s.id];
@@ -401,13 +415,13 @@ export function createWorkflow(opts: Options) {
       }
       if (f.status === 'running' && slots(f).every((s) => ['completed', 'skipped'].includes(s.status))) {
         const ends = f.graph.nodes.filter((n) => n.type === 'end' && f.slots[n.id].status === 'completed');
-        if (ends.length !== 1) {
+        if (ends.length > 1) {
           f.status = 'failed';
           f.reason = 'INVALID_ACTIVE_EXITS';
           run.root.status = 'failed';
           run.root.reason = f.reason;
         } else {
-          f.output = f.slots[ends[0].id].output;
+          f.output = ends.length ? f.slots[ends[0].id].output : undefined;
           f.status = 'completed';
         }
         changed = true;
@@ -477,10 +491,19 @@ export function createWorkflow(opts: Options) {
           if (
             s.status !== 'waiting' ||
             !s.waits?.includes(id) ||
-            (f.draining && !f.draining.includes(s.node))
+              (f.draining && !f.draining.includes(s.node))
           )
             continue;
-          if (s.reason === 'feedback_limit') run.feedbackLimit += opts.feedbackLimit ?? 100;
+          if (s.reason === 'feedback_limit') {
+            const back = f.graph.edges.find(
+              (e): e is Extract<Edge, { kind: 'feedback' }> =>
+                e.kind === 'feedback' &&
+                e.from === s.node &&
+                e.when === (s.output?.result as boolean),
+            );
+            if (back?.limit !== undefined) back.limit += opts.feedbackLimit ?? 100;
+            else run.feedbackLimit += opts.feedbackLimit ?? 100;
+          }
           s.status = 'pending';
           if (run.status === 'waiting') run.status = 'running';
           save(run, 'node.ready', s);

@@ -5,6 +5,7 @@ import { createFileTools } from '@weave/tool-file';
 import { Registry } from '@weave/tool';
 import {
   type Handler,
+  type Kind,
   type Node,
   type Ports,
   type Values,
@@ -15,6 +16,7 @@ import {
 import type { Catalog, NodeType } from './public';
 import { definition, modelFor, type Runtime } from './runtime';
 import { builtins } from './catalog';
+import { baseHandler } from './base-nodes';
 
 export type Extensions = {
   strictForms?: boolean;
@@ -50,6 +52,8 @@ export function handlers(c: Catalog, ext: Extensions = {}, rt?: Runtime) {
         ['task-prepare', 'task-collect', 'task-agent'].includes(String(node.config.name)))
     )
       throw Error('INTERNAL_STAGE');
+    const base = baseHandler(node, rt);
+    if (base) return base;
     if (node.type === 'agent')
       return {
         version: 1,
@@ -139,17 +143,67 @@ export function handlers(c: Catalog, ext: Extensions = {}, rt?: Runtime) {
 export function checkGraph(c: Catalog, g: Graph, ext: Extensions, rt?: Runtime) {
   return validate(g, handlers(c, ext, rt), ext.records);
 }
+export function checkGraphMode(
+  c: Catalog,
+  g: Graph,
+  ext: Extensions,
+  rt?: Runtime,
+  mode: 'run' | 'draft' = 'run',
+) {
+  return validate(g, handlers(c, ext, rt), ext.records, 'root', mode);
+}
 export function types(ext: Extensions): NodeType[] {
+  const titles: Partial<Record<Kind, string>> = {
+    start: '入口',
+    end: '出口',
+    condition: '条件',
+    agent: 'Agent',
+    subgraph: '子图',
+    input: '用户输入',
+    file: '文件',
+    directory: '目录',
+    text: '文本',
+    template: '文本模板',
+    result: '结果展示',
+    concat: '文本拼接',
+    extract: 'JSON 提取',
+    branch: '分支',
+    merge: '合并',
+    wait: '等待',
+    loop: '循环',
+    question: '提问',
+    confirm: '人工确认',
+  };
+  const implemented: Kind[] = ['start', 'end', 'condition', 'agent', 'subgraph'];
+  const base: NodeType[] = [
+    { type: 'input', name: 'input', title: '用户输入', version: 1, inputs: {}, outputs: { value: 'String' } },
+    { type: 'file', name: 'file', title: '文件', version: 1, inputs: {}, outputs: { value: 'File' } },
+    { type: 'directory', name: 'directory', title: '目录', version: 1, inputs: {}, outputs: { value: 'Directory' } },
+    { type: 'text', name: 'text', title: '文本', version: 1, inputs: {}, outputs: { text: 'String' } },
+    { type: 'template', name: 'template', title: '文本模板', version: 1, inputs: {}, outputs: { text: 'String' } },
+    { type: 'result', name: 'result', title: '结果展示', version: 1, inputs: { text: 'String?', data: 'JSON?' }, outputs: {} },
+    { type: 'concat', name: 'concat', title: '文本拼接', version: 1, inputs: { a: 'String', b: 'String' }, outputs: { text: 'String' } },
+    { type: 'extract', name: 'extract', title: 'JSON 提取', version: 1, inputs: { value: 'JSON' }, outputs: { value: 'JSON', text: 'String' } },
+    { type: 'branch', name: 'branch', title: '分支', version: 1, inputs: { value: 'JSON' }, outputs: { value: 'JSON', result: 'String' } },
+    { type: 'merge', name: 'merge', title: '合并', version: 1, inputs: { a: 'String?', b: 'String?' }, outputs: { a: 'String?', b: 'String?' } },
+    { type: 'wait', name: 'wait', title: '等待', version: 1, inputs: { a: 'String?', b: 'String?' }, outputs: { a: 'String?', b: 'String?' } },
+    { type: 'loop', name: 'loop', title: '循环', version: 1, inputs: { a: 'String?', b: 'String?' }, outputs: { a: 'String?', b: 'String?' } },
+    { type: 'question', name: 'question', title: '提问', version: 1, inputs: {}, outputs: { answer: 'String' } },
+    { type: 'confirm', name: 'confirm', title: '人工确认', version: 1, inputs: {}, outputs: { confirmed: 'Boolean', answer: 'String' } },
+  ];
   const result: NodeType[] = kinds
-    .filter((type) => type !== 'tool' && type !== 'module')
+    .filter((type) => implemented.includes(type))
     .map((type) => ({
       type,
       name: type,
-      title: { start: '入口', end: '出口', condition: '条件', agent: 'Agent', subgraph: '子图' }[type],
+      title: titles[type]!,
       version: 1,
       inputs: type === 'agent' ? ({ task: 'String' } as Ports) : {},
       outputs: type === 'agent' ? ({ text: 'String', data: 'JSON' } as Ports) : {},
     }));
+  // The base-node handlers and engine support exist, but the editor still has to grow the
+  // node-specific forms, constant/edge switching and run form UI before exposing them here.
+  void base;
   for (const d of toolRegistry.definitions())
     if (d.name !== 'shell_stop')
       result.push({

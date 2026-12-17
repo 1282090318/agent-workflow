@@ -1,12 +1,40 @@
 export type Values = Record<string, unknown>;
 export type Ports = Record<string, string>;
 export type Shape = { inputs: Ports; outputs: Ports };
-export type Kind = 'start' | 'end' | 'agent' | 'tool' | 'module' | 'condition' | 'subgraph';
+export type Kind =
+  | 'start'
+  | 'end'
+  | 'agent'
+  | 'tool'
+  | 'module'
+  | 'condition'
+  | 'subgraph'
+  | 'input'
+  | 'file'
+  | 'directory'
+  | 'text'
+  | 'template'
+  | 'result'
+  | 'concat'
+  | 'extract'
+  | 'branch'
+  | 'merge'
+  | 'wait'
+  | 'loop'
+  | 'question'
+  | 'confirm';
 export type Node = { id: string; type: Kind; config: Values; label?: string };
 export type Edge =
-  | { kind: 'data'; from: [string, string]; to: [string, string]; when?: boolean }
-  | { kind: 'control'; from: string; to: string; when?: boolean }
-  | { kind: 'feedback'; from: string; to: string; when: boolean; map: Record<string, string> };
+  | { kind: 'data'; from: [string, string]; to: [string, string]; when?: boolean; case?: string }
+  | { kind: 'control'; from: string; to: string; when?: boolean; case?: string }
+  | {
+      kind: 'feedback';
+      from: string;
+      to: string;
+      when: boolean;
+      map: Record<string, string>;
+      limit?: number;
+    };
 export type Graph = { nodes: Node[]; edges: Edge[] };
 export type Predicate =
   | { op: 'and' | 'or'; args: Predicate[] }
@@ -24,7 +52,60 @@ export type Description = {
   validate?: (config: Values) => void;
 };
 export type Describe = (node: Node) => Description;
-export const kinds: Kind[] = ['start', 'end', 'agent', 'tool', 'module', 'condition', 'subgraph'];
+export const kinds: Kind[] = [
+  'start',
+  'end',
+  'agent',
+  'tool',
+  'module',
+  'condition',
+  'subgraph',
+  'input',
+  'file',
+  'directory',
+  'text',
+  'template',
+  'result',
+  'concat',
+  'extract',
+  'branch',
+  'merge',
+  'wait',
+  'loop',
+  'question',
+  'confirm',
+];
+export const publicInputs: Kind[] = ['input', 'file', 'directory'];
+export const builtinTypes = [
+  'String',
+  'Number',
+  'Boolean',
+  'JSON',
+  'File',
+  'Directory',
+  'Model',
+  'Tool',
+  'Agent',
+  'Context',
+  'Subgraph',
+  'GitWorktree',
+];
+const resource = (v: unknown) =>
+  typeof v === 'string' || (!!v && typeof v === 'object' && !Array.isArray(v));
+export const builtinRecords: Record<string, (v: unknown) => boolean> = {
+  File: (v) => typeof v === 'string' && v.length > 0,
+  Directory: (v) => typeof v === 'string' && v.length > 0,
+  Model: resource,
+  Tool: resource,
+  Agent: resource,
+  Context: resource,
+  Subgraph: resource,
+  GitWorktree: resource,
+};
+export const allRecords = (records: Record<string, (v: unknown) => boolean> = {}) => ({
+  ...builtinRecords,
+  ...records,
+});
 export const operators = ['eq', 'ne', 'lt', 'lte', 'gt', 'gte', 'contains', 'exists', 'and', 'or', 'not'];
 export const source = (edge: Edge) => (edge.kind === 'data' ? edge.from[0] : edge.from);
 export const target = (edge: Edge) => (edge.kind === 'data' ? edge.to[0] : edge.to);
@@ -81,7 +162,7 @@ export function evaluate(p: Predicate, input: Values): boolean {
       throw Error('INVALID_PREDICATE');
   }
 }
-function checkPredicate(p: Predicate, ports: Ports) {
+export function checkPredicate(p: Predicate, ports: Ports) {
   if (!p || !operators.includes(p.op)) throw Error('INVALID_PREDICATE');
   if ('args' in p) {
     if (!['and', 'or'].includes(p.op) || !Array.isArray(p.args) || !p.args.length)
@@ -94,6 +175,25 @@ function checkPredicate(p: Predicate, ports: Ports) {
     throw Error('INVALID_CONDITION_INPUT');
 }
 export const baseType = (v: string) => v.replace(/\?$/, '');
+export function checkValue(
+  key: string,
+  type: string,
+  value: unknown,
+  records: Record<string, (v: unknown) => boolean> = {},
+) {
+  json(value);
+  const known = allRecords(records),
+    t = baseType(type);
+  if (
+    t === 'JSON' ||
+    (t === 'String' && typeof value === 'string') ||
+    (t === 'Number' && typeof value === 'number') ||
+    (t === 'Boolean' && typeof value === 'boolean') ||
+    (Object.hasOwn(known, t) && known[t](value))
+  )
+    return;
+  throw Error('PORT_TYPE ' + key + ' ' + type);
+}
 export function checkValues(
   spec: Ports,
   data: Values,
@@ -107,17 +207,7 @@ export function checkValues(
       if (type.endsWith('?')) continue;
       throw Error((output ? 'MISSING_REQUIRED_OUTPUT ' : 'MISSING_REQUIRED_INPUT ') + key);
     }
-    json(v);
-    const t = baseType(type);
-    if (
-      t === 'JSON' ||
-      (t === 'String' && typeof v === 'string') ||
-      (t === 'Number' && typeof v === 'number') ||
-      (t === 'Boolean' && typeof v === 'boolean') ||
-      (Object.hasOwn(records, t) && records[t](v))
-    )
-      continue;
-    throw Error('PORT_TYPE ' + key + ' ' + type);
+    checkValue(key, type, v, records);
   }
   for (const k of Object.keys(data)) if (!Object.hasOwn(spec, k)) throw Error('UNDECLARED_PORT ' + k);
 }
@@ -165,6 +255,7 @@ export function validate(
   describe: Describe,
   records: Record<string, (v: unknown) => boolean> = {},
   path = 'root',
+  mode: 'run' | 'draft' = 'run',
 ) {
   const fail = (message: string): never => {
     throw Error(path + ' ' + message);
@@ -191,37 +282,52 @@ export function validate(
     )
       fail('INVALID_NODE ' + n?.id);
     nodes.set(n.id, n);
-    if (n.type === 'subgraph') validate(n.config.graph as Graph, describe, records, path + '/' + n.id);
+    if (n.type === 'subgraph')
+      validate(n.config.graph as Graph, describe, records, path + '/' + n.id, mode);
     try {
       const s = shape(n, describe);
+      const known = allRecords(records);
       for (const ports of [s.inputs, s.outputs]) {
         if (!ports || typeof ports !== 'object' || Array.isArray(ports)) throw Error('INVALID_PORTS');
         for (const [k, v] of Object.entries(ports)) {
           if (
             !valid(k) ||
             typeof v !== 'string' ||
-            (!['String', 'Boolean', 'Number', 'JSON'].includes(baseType(v)) &&
-              !Object.hasOwn(records, baseType(v)))
+            (!builtinTypes.includes(baseType(v)) && !Object.hasOwn(known, baseType(v)))
           )
             throw Error('INVALID_PORT ' + k);
         }
       }
       shapes.set(n.id, s);
+      const constants = n.config.constants;
+      if (constants !== undefined) {
+        if (!constants || typeof constants !== 'object' || Array.isArray(constants))
+          throw Error('INVALID_CONSTANTS');
+        for (const [key, value] of Object.entries(constants)) {
+          if (!Object.hasOwn(s.inputs, key)) throw Error('UNDECLARED_PORT ' + key);
+          checkValue(key, s.inputs[key], value, records);
+        }
+      }
     } catch (e) {
       fail(n.id + ' ' + (e as Error).message);
     }
   }
   const starts = graph.nodes.filter((n) => n.type === 'start');
-  if (starts.length !== 1 || !graph.nodes.some((n) => n.type === 'end')) fail('INVALID_ENDPOINTS');
+  if (starts.length > 1) fail('INVALID_ENDPOINTS');
   const connected = new Set<string>(),
-    adj = new Map<string, string[]>();
+    adj = new Map<string, string[]>(),
+    indeg = new Map<string, number>();
   const feedback = new Set<string>();
   for (const e of graph.edges) {
+    if (e && e.kind !== 'feedback' && e.when !== undefined && e.case !== undefined)
+      fail('INVALID_EDGE');
     if (
       !e ||
       !['data', 'control', 'feedback'].includes(e.kind) ||
       Object.keys(e).some(
-        (k) => !['kind', 'from', 'to', 'when'].includes(k) && !(e.kind === 'feedback' && k === 'map'),
+        (k) =>
+          !['kind', 'from', 'to', 'when', 'case'].includes(k) &&
+          !(e.kind === 'feedback' && ['map', 'limit'].includes(k)),
       ) ||
       (e.kind === 'data' &&
         (!Array.isArray(e.from) || e.from.length !== 2 || !Array.isArray(e.to) || e.to.length !== 2))
@@ -233,6 +339,12 @@ export function validate(
       to = nodes.get(b);
     if (!from || !to || from.type === 'end' || to.type === 'start') fail('INVALID_EDGE ' + a + ' ' + b);
     if (e.when !== undefined && (typeof e.when !== 'boolean' || from!.type !== 'condition'))
+      fail('INVALID_BRANCH ' + a);
+    if (
+      e.kind !== 'feedback' &&
+      e.case !== undefined &&
+      (typeof e.case !== 'string' || !e.case || from!.type !== 'branch')
+    )
       fail('INVALID_BRANCH ' + a);
     const outputs = shapes.get(a)!.outputs,
       inputs = shapes.get(b)!.inputs;
@@ -247,12 +359,19 @@ export function validate(
     if (e.kind === 'feedback') {
       if (from!.type !== 'condition' || typeof e.when !== 'boolean' || feedback.has(a) || !e.map)
         fail('INVALID_FEEDBACK ' + a);
+      if (
+        e.limit !== undefined &&
+        (!Number.isSafeInteger(e.limit) || (e.limit as number) < 1)
+      )
+        fail('INVALID_FEEDBACK ' + a);
       feedback.add(a);
       for (const [input, out] of Object.entries(e.map)) check(out, input);
-      for (const [k, t] of Object.entries(inputs))
-        if (!t.endsWith('?') && !Object.hasOwn(e.map, k)) fail('FEEDBACK_INPUT ' + b + '.' + k);
+      if (mode === 'run')
+        for (const [k, t] of Object.entries(inputs))
+          if (!t.endsWith('?') && !Object.hasOwn(e.map, k)) fail('FEEDBACK_INPUT ' + b + '.' + k);
     } else {
       adj.set(a, [...(adj.get(a) ?? []), b]);
+      indeg.set(b, (indeg.get(b) ?? 0) + 1);
       if (e.kind === 'data') {
         check(e.from[1], e.to[1]);
         const key = JSON.stringify(e.to);
@@ -261,28 +380,52 @@ export function validate(
       }
     }
   }
-  for (const [id, s] of shapes)
-    for (const [k, type] of Object.entries(s.inputs))
-      if (!type.endsWith('?') && !connected.has(JSON.stringify([id, k])))
-        fail('MISSING_REQUIRED_INPUT ' + id + '.' + k);
-  const seen = new Set<string>(),
-    visiting = new Set<string>();
+  if (mode === 'run')
+    for (const [id, s] of shapes)
+      for (const [k, type] of Object.entries(s.inputs))
+        if (
+          !type.endsWith('?') &&
+          !connected.has(JSON.stringify([id, k])) &&
+          !Object.hasOwn((nodes.get(id)!.config.constants as Values) ?? {}, k)
+        )
+          fail('MISSING_REQUIRED_INPUT ' + id + '.' + k);
+  const state = new Map<string, 1 | 2>();
   function visit(id: string) {
-    if (visiting.has(id)) fail('CYCLE ' + id);
-    if (seen.has(id)) return;
-    visiting.add(id);
-    seen.add(id);
+    const mark = state.get(id);
+    if (mark === 1) fail('CYCLE ' + id);
+    if (mark === 2) return;
+    state.set(id, 1);
     for (const child of adj.get(id) ?? []) visit(child);
-    visiting.delete(id);
+    state.set(id, 2);
   }
-  visit(starts[0].id);
-  for (const id of nodes.keys()) if (!seen.has(id)) fail('UNREACHABLE ' + id);
+  for (const id of nodes.keys()) visit(id);
+  const roots = graph.nodes.filter((n) => !indeg.get(n.id));
+  if (mode === 'run' && (!graph.nodes.length || !roots.length)) fail('INVALID_ENDPOINTS');
+  const seen = new Set<string>();
+  const stack = roots.map((n) => n.id);
+  while (stack.length) {
+    const id = stack.pop()!;
+    if (seen.has(id)) continue;
+    seen.add(id);
+    for (const child of adj.get(id) ?? []) stack.push(child);
+  }
+  if (mode === 'run') for (const id of nodes.keys()) if (!seen.has(id)) fail('UNREACHABLE ' + id);
+  function reaches(start: string, goal: string) {
+    const visited = new Set<string>(),
+      queue = [start];
+    while (queue.length) {
+      const id = queue.pop()!;
+      if (id === goal) return true;
+      if (visited.has(id)) continue;
+      visited.add(id);
+      for (const child of adj.get(id) ?? []) queue.push(child);
+    }
+    return false;
+  }
   for (const e of graph.edges)
     if (e.kind === 'feedback') {
-      seen.clear();
-      visit(e.to);
       if (
-        !seen.has(e.from) ||
+        !reaches(e.to, e.from) ||
         e.to === e.from ||
         graph.edges.some((other) => other !== e && source(other) === e.from && other.when !== !e.when)
       )
