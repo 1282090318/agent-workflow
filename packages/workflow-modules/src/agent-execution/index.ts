@@ -97,6 +97,8 @@ function checkGraph(rt: ModuleRuntime, graph: unknown): Graph {
     !candidate.nodes.some((node) => node?.type === 'end')
   )
     throw Error('INVALID_ENDPOINTS');
+  if (candidate.nodes.some((n) => !n?.config || typeof n.config !== 'object' || Array.isArray(n.config)))
+    throw Error('INVALID_NODE_CONFIG');
   endpoints(candidate);
   rt.validateGraph(candidate);
   return candidate;
@@ -260,11 +262,18 @@ async function run(rt: ModuleRuntime, ctx: Execution): Promise<Outcome> {
         task,
         context: ctx.input.context ?? null,
         graph: provided ?? state.graph ?? null,
+        graphExample: {
+          nodes: [
+            { id: 'in', type: 'start', config: { outputs: { task: 'String' } } },
+            { id: 'out', type: 'end', config: { inputs: { task: 'String' } } },
+          ],
+          edges: [{ kind: 'data', from: ['in', 'task'], to: ['out', 'task'] }],
+        } satisfies Graph,
         templates: policy.templates ?? [],
         limits: { members: policy.members, depth: policy.depth, models: policy.models ?? [] },
         members: rt.team(state.scope),
         instructions:
-          '用成员管理工具创建成员并分派/取回结果，用 deliver_task_document 交付任务文档，用 deliver_execution_plan 交付总结与可执行子图；图编辑只能作用于当前子图。',
+          '用成员管理工具创建成员并分派/取回结果，用 deliver_task_document 交付任务文档，用 deliver_execution_plan 交付总结与可执行子图；graphExample 只演示原样传递任务的最小格式，按任务需要补充执行节点。每个节点必须有 config，数据边端点为 [节点 ID, 端口名]。两个交付工具均成功后再结束。图编辑只能作用于当前子图。',
       }),
       definition: orchestrator,
       scope: state.scope,
