@@ -96,6 +96,9 @@ const groupedToolNames = new Set(AGENT_TOOL_GROUPS.flatMap((group) => group.tool
 /** Resource ports are connection-only and cannot be filled with literal constants. */
 export const RESOURCE_PORT_TYPES = new Set([
   'Context',
+  'ContextRead',
+  'ContextWrite',
+  'ContextReadWrite',
   'Model',
   'Tool',
   'Agent',
@@ -496,7 +499,9 @@ export function agentInputPorts(definition: AgentDefinition): Ports {
     ports[row.name] = type + (agentInputOptional(row) ? '?' : '');
   }
   for (const context of Array.isArray(definition.contexts) ? definition.contexts : []) {
-    ports[context.name] = 'Context?';
+    const access = context.access === 'read' ? 'read' : context.access === 'write' ? 'write' : 'readwrite';
+    ports[context.name] =
+      access === 'read' ? 'ContextRead?' : access === 'write' ? 'ContextWrite?' : 'ContextReadWrite?';
   }
   return ports;
 }

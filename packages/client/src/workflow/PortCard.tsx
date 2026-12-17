@@ -11,6 +11,7 @@ import { useEffect, useRef } from 'react';
 import Icon from '../primitives/Icon';
 import type { Shape, Ports, Kind } from '@weave/core/public';
 import { status } from '../api/index';
+import type { ContextNodeStats } from '../projects/contextLogic';
 
 export type Card = {
   id: string;
@@ -27,6 +28,7 @@ export type Card = {
   activeOutput?: string;
   disabled?: boolean;
   multi?: boolean;
+  contextStats?: ContextNodeStats;
   actions?: {
     edit?: () => void;
     duplicate?: () => void;
@@ -35,7 +37,7 @@ export type Card = {
   };
 };
 
-const categories: Record<Kind, string> = {
+const categories: Record<string, string> = {
   start: '输入',
   end: '结果',
   module: '业务模块',
@@ -58,6 +60,7 @@ const categories: Record<Kind, string> = {
   question: '提问',
   confirm: '确认',
   note: '注释',
+  context: '上下文池',
 };
 const icons = {
   start: 'play-fill',
@@ -82,6 +85,7 @@ const icons = {
   question: 'chat-square-text',
   confirm: 'check-lg',
   note: 'chat-square-text',
+  context: 'collection',
 } as const;
 export function portColor(type: string) {
   switch (String(type).replace(/\?$/, '')) {
@@ -101,6 +105,9 @@ export function portColor(type: string) {
     case 'Tool':
     case 'Agent':
     case 'Context':
+    case 'ContextRead':
+    case 'ContextWrite':
+    case 'ContextReadWrite':
     case 'Subgraph':
     case 'GitWorktree':
       return 'var(--port-resource)';
@@ -125,6 +132,7 @@ export function PortCard({ data }: NodeProps) {
     activeOutput,
     disabled,
     multi,
+    contextStats,
     actions,
   } = data as Card;
   const update = useUpdateNodeInternals();
@@ -136,8 +144,7 @@ export function PortCard({ data }: NodeProps) {
   const nodeY = (internal?.internals.positionAbsolute.y ?? 0) * transform[2] + transform[1];
   const nodeW = internal?.measured.width ?? 252;
   const nodeH = internal?.measured.height ?? 130;
-  const toolbarPosition =
-    nodeY < 56 && nodeY + nodeH < height - 56 ? Position.Bottom : Position.Top;
+  const toolbarPosition = nodeY < 56 && nodeY + nodeH < height - 56 ? Position.Bottom : Position.Top;
   const centerX = nodeX + nodeW / 2;
   const toolbarAlign: 'start' | 'center' | 'end' =
     centerX < 110 ? 'start' : centerX > width - 110 ? 'end' : 'center';
@@ -264,6 +271,20 @@ export function PortCard({ data }: NodeProps) {
         <small>{kind === 'subgraph' ? '双击进入' : '■ 控制'}</small>
       </header>
       <strong title={name}>{name}</strong>
+      {contextStats && (
+        <div className="node-context-stats">
+          <small>
+            {contextStats.scopeLabel} · {contextStats.entries} 条 · {contextStats.chars}/
+            {contextStats.capacity} 字
+          </small>
+          {contextStats.pending && <small className="node-context-pending">未保存到工程</small>}
+          {(contextStats.warning || contextStats.over) && (
+            <small className="node-context-warning" title={contextStats.warning || '当前内容已超出容量'}>
+              ⚠ {contextStats.warning || '超出容量'}
+            </small>
+          )}
+        </div>
+      )}
       {disabled && <small className="node-disabled">已禁用</small>}
       <div className="port-grid">
         {handles(shape.inputs, true)}

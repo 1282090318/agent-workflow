@@ -43,6 +43,11 @@ export function ports(n: Node, types: NodeCatalog): Shape {
     if (derived) return derived;
     return { inputs: { task: 'String' }, outputs: { text: 'String', data: 'JSON' } };
   }
+  if (String(n.type) === 'context')
+    return {
+      inputs: {},
+      outputs: { read: 'ContextRead', write: 'ContextWrite', readwrite: 'ContextReadWrite' },
+    };
   if (n.type === 'module' && config.name === 'task-prepare')
     return {
       inputs: {
@@ -271,10 +276,16 @@ export function nodeKind(n: Node, types: NodeCatalog) {
   );
   return meta
     ? titleFor(meta)
-    : ({ 'task-prepare': '准备任务', 'task-collect': '收集成果' }[String(n.config.name)] ?? '模块');
+    : String(n.type) === 'context'
+      ? '上下文池'
+      : ({ 'task-prepare': '准备任务', 'task-collect': '收集成果' }[String(n.config.name)] ?? '模块');
 }
 
 export function nodeTitle(n: Node, types: NodeCatalog) {
+  if (String(n.type) === 'context') {
+    const name = typeof n.config.name === 'string' ? n.config.name.trim() : '';
+    if (name) return name;
+  }
   if (n.label) return n.label;
   if (n.type === 'agent') {
     const definition = resolveAgentDefinition(n.config, types.agents);

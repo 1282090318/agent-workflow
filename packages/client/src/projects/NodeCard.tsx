@@ -1,12 +1,15 @@
-import { useState, type RefObject } from 'react';
+import { useMemo, useState, type RefObject } from 'react';
 import type { Catalog, ProjectInfo } from '@weave/core/public';
 import { status, type NodeCatalog } from '../api/index';
+import type { ContextResource } from '../api/projects';
 import type { EditorActions, EditorState } from '../workflow/Editor';
 import { LinkForm } from '../workflow/LinkForm';
 import { Properties } from '../workflow/Properties';
 import { titleFor } from '../workflow/graph';
 import Icon from '../primitives/Icon';
 import PanelResize from '../layout/PanelResize';
+import ContextPage from './ContextPage';
+import { contextResources } from './contextLogic';
 import { formatOpenedAt, modelOptionLabel, type ProjectPageView } from './logic';
 
 export type CardTab = 'nodes' | 'properties' | 'context' | 'resources' | 'run';
@@ -19,7 +22,7 @@ export const cardTabs: {
 }[] = [
   { id: 'nodes', label: '节点', title: '添加节点与连线', icon: 'boxes' },
   { id: 'properties', label: '属性', title: '节点属性', icon: 'sliders' },
-  { id: 'context', label: '上下文', title: '工程上下文', icon: 'collection' },
+  { id: 'context', label: '上下文', title: '上下文池与共享记忆', icon: 'collection' },
   { id: 'resources', label: '资源', title: '工程资源与依赖', icon: 'cpu' },
   { id: 'run', label: '运行', title: '最近运行', icon: 'play-fill' },
 ];
@@ -30,6 +33,8 @@ type Props = {
   project: ProjectInfo;
   catalog?: Catalog;
   types?: NodeCatalog;
+  contexts?: readonly ContextResource[];
+  workflowId?: string;
   state?: EditorState;
   actions?: EditorActions;
   panelRef: RefObject<HTMLElement | null>;
@@ -39,6 +44,7 @@ type Props = {
   onOpenPage: (view: ProjectPageView) => void;
   onRun: () => void;
   onOpenRun: (runId: string) => void;
+  onReloadProject?: () => Promise<unknown> | unknown;
 };
 
 function NodesTab({
@@ -119,11 +125,13 @@ function NodesTab({
 function PropertiesTab({
   catalog,
   types,
+  contexts,
   state,
   actions,
 }: {
   catalog?: Catalog;
   types?: NodeCatalog;
+  contexts?: readonly ContextResource[];
   state?: EditorState;
   actions?: EditorActions;
 }) {
@@ -151,6 +159,7 @@ function PropertiesTab({
             node={state.node}
             types={types}
             catalog={catalog}
+            contexts={contexts}
             connected={connected}
             edges={state.graph.edges}
             enter={() => actions.enter(state.node!.id)}
@@ -166,38 +175,6 @@ function PropertiesTab({
           删除节点
         </button>
       </div>
-    </div>
-  );
-}
-
-const contextScopes: Record<string, string> = {
-  project: '工程',
-  workflow: '工作流',
-  run: '运行',
-  subgraph: '子图',
-};
-
-function ContextTab({ project }: { project: ProjectInfo }) {
-  if (!project.contexts.length)
-    return (
-      <div className="studio-empty">
-        <Icon name="collection" size={20} />
-        <p>这个工程还没有上下文池。后续可在资源页创建和管理共享上下文。</p>
-      </div>
-    );
-  return (
-    <div className="studio-card-stack">
-      {project.contexts.map((context) => (
-        <article className="studio-context" key={context.id}>
-          <header>
-            <strong>{context.value.name}</strong>
-            <span className="proj-badge">{contextScopes[context.value.scope] ?? context.value.scope}</span>
-          </header>
-          {context.value.description && <p>{context.value.description}</p>}
-          {context.value.content && <pre>{context.value.content}</pre>}
-          <small>v{context.version}</small>
-        </article>
-      ))}
     </div>
   );
 }
@@ -315,6 +292,8 @@ export default function NodeCard({
   project,
   catalog,
   types,
+  contexts,
+  workflowId,
   state,
   actions,
   panelRef,
@@ -324,7 +303,11 @@ export default function NodeCard({
   onOpenPage,
   onRun,
   onOpenRun,
+  onReloadProject,
 }: Props) {
+  const contextList = useMemo(() => contexts ?? contextResources(project), [contexts, project]);
+  const preferredPoolId =
+    String(state?.node?.type) === 'context' ? String(state?.node?.config.poolId ?? '') : undefined;
   return (
     <aside className="studio-card" id="studio-card" aria-label="节点与资源卡片" ref={panelRef}>
       <PanelResize
@@ -383,9 +366,26 @@ export default function NodeCard({
       >
         {tab === 'nodes' && <NodesTab types={types} state={state} actions={actions} />}
         {tab === 'properties' && (
-          <PropertiesTab catalog={catalog} types={types} state={state} actions={actions} />
+          <PropertiesTab
+            catalog={catalog}
+            types={types}
+            contexts={contextList}
+            state={state}
+            actions={actions}
+          />
         )}
-        {tab === 'context' && <ContextTab project={project} />}
+        {tab === 'context' && (
+          <ContextPage
+            projectId={project.id}
+            contexts={contextList}
+            workflow={state?.draft}
+            workflowId={workflowId}
+            catalog={catalog}
+            preferredPoolId={preferredPoolId}
+            onReloadProject={onReloadProject}
+            onOpenRun={onOpenRun}
+          />
+        )}
         {tab === 'resources' && (
           <ResourcesTab project={project} catalog={catalog} onOpenPage={onOpenPage} />
         )}

@@ -1,4 +1,14 @@
 import type {
+  ContextCompression,
+  ContextEntry,
+  ContextEntrySource,
+  ContextInjection,
+  ContextPreview,
+  ContextReadRule,
+  ContextRules,
+  ContextRunPool,
+  ContextScope,
+  ContextWriteTrigger,
   Graph,
   MovePreview,
   ProjectCreate,
@@ -6,6 +16,8 @@ import type {
   ProjectOpen,
   ProjectRun,
   ProjectRunStart,
+  ContextCompressResult,
+  ProjectContext,
   ProjectTemplateSummary,
   ProjectUpdate,
   RecentProject,
@@ -29,6 +41,40 @@ export type RunStartResult = Summary & { runId: string };
 export type ProjectMove = { path: string; expectedVersion: number };
 export type AgentCreate = { value: AgentDefinition; id?: string; note?: string };
 export type AgentSave = { value: AgentDefinition; expectedVersion: number; note?: string };
+
+export type {
+  ContextCompression,
+  ContextCompressResult,
+  ContextEntry,
+  ContextEntrySource,
+  ContextInjection,
+  ContextPreview,
+  ContextReadRule,
+  ContextRules,
+  ContextRunPool,
+  ContextScope,
+  ContextWriteTrigger,
+  ProjectContext,
+};
+
+export type ContextResource = Resource<ProjectContext>;
+
+/** Settings saves omit entries so the server keeps the existing entry stream. */
+export type ContextSaveValue = Omit<ProjectContext, 'entries'> & { entries?: ContextEntry[] };
+export type ContextSave = { value: ContextSaveValue; expectedVersion?: number };
+export type ContextEntryAdd = {
+  text: string;
+  pinned?: boolean;
+  key?: string;
+  writer?: string;
+  source?: ContextEntrySource;
+};
+export type ContextEntryUpdate = { text: string; pinned?: boolean; expectedVersion: number };
+export type ContextEntryMutation = { context: ContextResource; entry: ContextEntry };
+export type ContextEntryRemove = { context: ContextResource; removed: string };
+export type ContextClear = { confirm: true; scope: ContextScope };
+
+export type ContextRunSnapshot = Snapshot & { live: boolean };
 
 export const projects = {
   templates: (signal?: AbortSignal) =>
@@ -105,8 +151,93 @@ export const projects = {
   testAgent: (projectId: string, body: AgentTestRequest, signal?: AbortSignal) =>
     // Trial runs can span several model steps; allow more time than ordinary requests.
     request<AgentTestResult>(project(projectId) + '/agents/test', body, 'POST', signal, 180000),
+  contexts: (projectId: string, signal?: AbortSignal) =>
+    request<ContextResource[]>(project(projectId) + '/contexts', undefined, 'GET', signal),
+  context: (projectId: string, contextId: string, signal?: AbortSignal) =>
+    request<ContextResource>(
+      project(projectId) + '/contexts/' + encodeURIComponent(contextId),
+      undefined,
+      'GET',
+      signal,
+    ),
+  saveContext: (projectId: string, contextId: string, body: ContextSave, signal?: AbortSignal) =>
+    request<ContextResource>(
+      project(projectId) + '/contexts/' + encodeURIComponent(contextId),
+      body,
+      'PUT',
+      signal,
+    ),
+  contextAddEntry: (projectId: string, contextId: string, body: ContextEntryAdd, signal?: AbortSignal) =>
+    request<ContextEntryMutation>(
+      project(projectId) + '/contexts/' + encodeURIComponent(contextId) + '/entries',
+      body,
+      'POST',
+      signal,
+    ),
+  contextUpdateEntry: (
+    projectId: string,
+    contextId: string,
+    entryId: string,
+    body: ContextEntryUpdate,
+    signal?: AbortSignal,
+  ) =>
+    request<ContextEntryMutation>(
+      project(projectId) +
+        '/contexts/' +
+        encodeURIComponent(contextId) +
+        '/entries/' +
+        encodeURIComponent(entryId),
+      body,
+      'PUT',
+      signal,
+    ),
+  contextDeleteEntry: (
+    projectId: string,
+    contextId: string,
+    entryId: string,
+    expectedVersion?: number,
+    signal?: AbortSignal,
+  ) =>
+    request<ContextEntryRemove>(
+      project(projectId) +
+        '/contexts/' +
+        encodeURIComponent(contextId) +
+        '/entries/' +
+        encodeURIComponent(entryId) +
+        (expectedVersion != null ? '?expectedVersion=' + encodeURIComponent(String(expectedVersion)) : ''),
+      undefined,
+      'DELETE',
+      signal,
+    ),
+  clearContext: (projectId: string, contextId: string, body: ContextClear, signal?: AbortSignal) =>
+    request<{ context: ContextResource }>(
+      project(projectId) + '/contexts/' + encodeURIComponent(contextId) + '/clear',
+      body,
+      'POST',
+      signal,
+    ),
+  contextPreview: (projectId: string, contextId: string, signal?: AbortSignal) =>
+    request<ContextPreview>(
+      project(projectId) + '/contexts/' + encodeURIComponent(contextId) + '/preview',
+      undefined,
+      'GET',
+      signal,
+    ),
+  contextCompress: (
+    projectId: string,
+    contextId: string,
+    body: { model?: string; prompt?: string } = {},
+    signal?: AbortSignal,
+  ) =>
+    request<ContextCompressResult>(
+      project(projectId) + '/contexts/' + encodeURIComponent(contextId) + '/compress',
+      body,
+      'POST',
+      signal,
+      180000,
+    ),
   run: (projectId: string, runId: string, signal?: AbortSignal) =>
-    request<Snapshot & { live: boolean }>(
+    request<ContextRunSnapshot>(
       project(projectId) + '/runs/' + encodeURIComponent(runId),
       undefined,
       'GET',

@@ -20,7 +20,9 @@ import {
 } from '@xyflow/react';
 import type { Graph, Edge, Workflow, PublicFrame, NodeType } from '@weave/core/public';
 import { status, type NodeCatalog } from '../api/index';
+import type { ContextResource } from '../api/projects';
 import PanelResize from '../layout/PanelResize';
+import { contextNodeStats } from '../projects/contextLogic';
 import { from, to, checkEdge, ports, place, nodeKind, nodeTitle, titleFor } from './graph';
 export { layerLayout } from './graph';
 import { PortCard, portColor, type Card } from './PortCard';
@@ -165,11 +167,9 @@ type Props = {
   onLink?: (e: Edge) => void;
   onAdd?: (i: number, pos: { x: number; y: number }) => void;
   onError?: (message: string) => void;
-  onNodeAction?: (
-    action: 'edit' | 'duplicate' | 'remove' | 'toggleDisabled',
-    id: string,
-  ) => void;
+  onNodeAction?: (action: 'edit' | 'duplicate' | 'remove' | 'toggleDisabled', id: string) => void;
   onEdgeAction?: (action: 'edit' | 'reconnect' | 'insert' | 'remove', index: number) => void;
+  contexts?: readonly ContextResource[];
   onConnectCreate?: (
     typeIndex: number,
     position: { x: number; y: number },
@@ -180,7 +180,7 @@ type Props = {
   children?: ReactNode;
 };
 function View(props: Props) {
-  const { types, graph: g, layout, frame, selected, onSelect, onMove, onLink, onAdd } = props;
+  const { types, graph: g, layout, frame, selected, onSelect, onMove, onLink, onAdd, contexts } = props;
   const { memory, remember } = useCanvasMemory(frame?.id, props.memory, props.layer);
   const narrow = matchMedia('(max-width:700px)').matches;
   const [list, setList] = useState(memory.narrow === narrow ? (memory.list ?? narrow) : narrow);
@@ -313,16 +313,18 @@ function View(props: Props) {
   const nodes = g.nodes.map((n) => {
     const slot = frame?.slots.find((s) => s.node === n.id);
     const state = slot?.status;
+    const contextStats = String(n.type) === 'context' ? contextNodeStats(n.config, contexts) : undefined;
     const data: Card = {
       id: n.id,
       round: slot?.round,
       reason: slot?.reason,
       label: nodeKind(n, types),
-      name: nodeTitle(n, types),
+      name: contextStats?.name || nodeTitle(n, types),
       activeInput: chosen?.kind === 'data' && to(chosen) === n.id ? chosen.to[1] : undefined,
       activeOutput: chosen?.kind === 'data' && from(chosen) === n.id ? chosen.from[1] : undefined,
       kind: n.type,
       state,
+      contextStats,
       shape: ports(n, types),
       compatible: source
         ? Object.keys(ports(n, types).inputs ?? {}).filter((port) => {
@@ -380,11 +382,7 @@ function View(props: Props) {
     const label =
       e.kind === 'data' && e.when === undefined && selectedCase === undefined
         ? ''
-        : (e.kind === 'data'
-            ? e.from[1]
-            : e.kind === 'feedback'
-              ? '反馈'
-              : '控制') +
+        : (e.kind === 'data' ? e.from[1] : e.kind === 'feedback' ? '反馈' : '控制') +
           (e.when === undefined ? '' : e.when ? ' · 是' : ' · 否') +
           (selectedCase === undefined ? '' : ' · ' + selectedCase) +
           (e.kind === 'feedback' && e.limit !== undefined ? ' · 上限 ' + e.limit : '');
@@ -445,16 +443,13 @@ function View(props: Props) {
   }
   function connectEnd(event: MouseEvent | TouchEvent, state: FinalConnectionState) {
     connecting(undefined);
-    if (frame || !props.onConnectCreate || !state.fromNode || !state.fromHandle || state.toNode)
-      return;
+    if (frame || !props.onConnectCreate || !state.fromNode || !state.fromHandle || state.toNode) return;
     const sourceId = state.fromNode.id;
     const sourceNode = g.nodes.find((n) => n.id === sourceId);
     if (!sourceNode) return;
     const handle = state.fromHandle.id ?? '';
     const control = handle === '$control';
-    const sourceType = control
-      ? undefined
-      : ports(sourceNode, types).outputs[handle]?.replace(/\?$/, '');
+    const sourceType = control ? undefined : ports(sourceNode, types).outputs[handle]?.replace(/\?$/, '');
     if (!control && !sourceType) return;
     const candidates: { typeIndex: number; title: string; port?: string }[] = [];
     types.nodes.forEach((type, typeIndex) => {
@@ -475,9 +470,7 @@ function View(props: Props) {
     });
     if (!candidates.length) return;
     const point =
-      'changedTouches' in event
-        ? (event.changedTouches[0] ?? { clientX: 0, clientY: 0 })
-        : event;
+      'changedTouches' in event ? (event.changedTouches[0] ?? { clientX: 0, clientY: 0 }) : event;
     const rect = surface.current?.getBoundingClientRect();
     const flowPosition = flow.screenToFlowPosition({ x: point.clientX, y: point.clientY });
     setMenu({

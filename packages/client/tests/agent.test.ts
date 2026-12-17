@@ -96,7 +96,7 @@ test('Agent 节点按定义推导端口：默认回退、自定义输入输出�
       diff: 'String?',
       budget: 'Number?',
       source: 'File',
-      project: 'Context?',
+      project: 'ContextRead?',
     },
     outputs: {
       text: 'String',

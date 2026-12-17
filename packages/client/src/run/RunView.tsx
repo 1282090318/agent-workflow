@@ -1,8 +1,9 @@
 import { useCallback, useEffect, useState } from 'react';
-import type { PublicFrame, PublicSlot, Snapshot } from '@weave/core/public';
+import type { PublicFrame, PublicSlot } from '@weave/core/public';
 import { status } from '../api/index';
-import { projects } from '../api/projects';
+import { projects, type ContextRunSnapshot } from '../api/projects';
 import { Todo } from '../approval/Todo';
+import { contextEntryStats, contextScopeLabel, contextWarningText } from '../projects/contextLogic';
 import { nodeKind } from '../workflow/graph';
 import type { NodeCatalog } from '../api/index';
 import Icon from '../primitives/Icon';
@@ -10,7 +11,7 @@ import { toText } from '../api/index';
 import '../approval/queue.css';
 import './run.css';
 
-type Run = Snapshot & { live?: boolean };
+type Run = ContextRunSnapshot;
 const finished = ['completed', 'failed', 'cancelled', 'blocked'];
 
 function slotsOf(frame: PublicFrame) {
@@ -70,8 +71,7 @@ export default function RunView({
         inputs.push({ label: String(node.config.name ?? node.label ?? node.id), value });
     }
     if (node.type === 'start') {
-      for (const [port, value] of Object.entries(slot.output ?? {}))
-        inputs.push({ label: port, value });
+      for (const [port, value] of Object.entries(slot.output ?? {})) inputs.push({ label: port, value });
     }
   }
   const results: { label: string; text: string }[] = [];
@@ -95,6 +95,7 @@ export default function RunView({
       results.push({ label: key, text: typeof value === 'string' ? value : toText(value) });
   }
   const pending = view?.interactions.filter((item) => item.status === 'Pending') ?? [];
+  const contextPools = Array.isArray(view?.contexts) ? view.contexts : [];
 
   return (
     <div className="run-view">
@@ -172,6 +173,31 @@ export default function RunView({
                     onEdit={() => {}}
                   />
                 ))}
+            </section>
+          )}
+          {contextPools.length > 0 && (
+            <section className="run-section">
+              <h3>上下文池</h3>
+              <div className="run-results">
+                {contextPools.map((pool) => {
+                  const stats = contextEntryStats(pool.entries, pool.capacity);
+                  return (
+                    <article key={pool.id}>
+                      <h4>
+                        {pool.name || pool.id}{' '}
+                        <span className="proj-badge">{contextScopeLabel(pool.scope)}</span>
+                      </h4>
+                      <pre>
+                        条目 {stats.entries} · 字符 {stats.chars}/{pool.capacity}
+                        {pool.warning ? `\n告警：${contextWarningText(pool.warning) ?? pool.warning}` : ''}
+                      </pre>
+                    </article>
+                  );
+                })}
+              </div>
+              <p className="run-hint">
+                以上为本次运行快照中的上下文池摘要；条目与注入管理请到工作流右侧“上下文”页查看。
+              </p>
             </section>
           )}
           <section className="run-section">

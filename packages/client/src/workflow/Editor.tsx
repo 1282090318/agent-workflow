@@ -1,6 +1,8 @@
 import { useEffect, useRef, useState } from 'react';
 import type { Catalog, Workflow, Node, Edge, Graph, Resource, NodeType, Values } from '@weave/core/public';
 import { request, type NodeCatalog } from '../api/index';
+import type { ContextResource } from '../api/projects';
+import { newContextPoolConfig } from '../projects/contextLogic';
 import Canvas, { type CanvasMemory } from './Canvas';
 import {
   from,
@@ -90,7 +92,9 @@ function newNode(t: NodeType, c: Catalog): Node {
   ].includes(type);
   const config: Values = builtinBase && t.defaults
     ? structuredClone(t.defaults)
-    : type === 'agent'
+    : String(type) === 'context'
+      ? newContextPoolConfig()
+      : type === 'agent'
       ? {
           definition: { name: '分析员', systemPrompt: '根据输入给出分析结论。' },
           model: c.models[0]?.id,
@@ -113,6 +117,7 @@ export default function Editor({
   initial,
   catalog,
   types,
+  contexts,
   done,
   project,
   onDirty,
@@ -127,6 +132,7 @@ export default function Editor({
   initial: Resource<Workflow>;
   catalog: Catalog;
   types: NodeCatalog;
+  contexts?: readonly ContextResource[];
   done?: () => void;
   project?: EditorProject;
   onDirty?: (dirty: boolean) => void;
@@ -700,6 +706,7 @@ export default function Editor({
         revision={draft}
         layout={layerLayout(draft.layout, path)}
         types={types}
+        contexts={contexts}
         selected={selected}
         memory={views.current}
         layer={path.join('/')}
@@ -777,6 +784,7 @@ export default function Editor({
                     node={node}
                     types={types}
                     catalog={catalog}
+                    contexts={contexts}
                     connected={Object.fromEntries(
                       g.edges
                         .filter((e) => e.kind === 'data' && e.to[0] === node.id)

@@ -622,7 +622,8 @@ export default function AgentEditorDialog({
               </header>
               <p className="proj-hint">
                 有自定义输入时不再提供默认 task 端口；未定义任何输入时默认暴露 task（String
-                必填）。可选输入（非必填或带默认值）端口以 ? 标记。上下文接口会追加为 Context? 输入。
+                必填）。可选输入（非必填或带默认值）端口以 ? 标记。上下文接口会按访问权限追加为 ContextRead?
+                / ContextWrite? / ContextReadWrite? 输入端口。
               </p>
               {form.inputs.map((row, index) => (
                 <div className="agent-row" key={row.key}>
@@ -713,8 +714,8 @@ export default function AgentEditorDialog({
                 </button>
               </header>
               <p className="proj-hint">
-                每个上下文接口生成一个 Context?
-                输入端口；当前作为访问声明保留，不参与试运行输入，也不要求连接。
+                每个上下文接口按访问权限生成 ContextRead? / ContextWrite? / ContextReadWrite?
+                输入端口；在节点上连接“上下文池”的对应访问端口后生效，不连接时该接口不参与运行。
               </p>
               {form.contexts.map((row, index) => (
                 <div className="agent-row" key={row.key}>
