@@ -35,6 +35,7 @@ export function summary(j: Job): Summary {
     title: j.title,
     workspaceId: j.workspaceId,
     workflowId: j.workflowId,
+    workflowVersion: j.workflowVersion,
     createdAt: j.createdAt,
     updatedAt: j.updatedAt,
     pending: Object.values(j.interactions).filter((i) => i.status === 'Pending').length,

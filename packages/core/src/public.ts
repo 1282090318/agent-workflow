@@ -114,6 +114,7 @@ export type Summary = {
   title: string;
   workspaceId: string;
   workflowId: string;
+  workflowVersion?: number;
   createdAt: string;
   updatedAt: string;
   pending: number;

@@ -110,6 +110,8 @@
 
 运行快照的公开帧带可选的 `policy` 与 `edits`：`policy` 是该帧从模块或父帧继承的管理限制，`edits` 是运行时图编辑的记录列表（编辑者、节点槽、前后数量、增删改节点与边）。轨迹包含 `graph.edit` 与 `team.created`、`team.assigned`、`team.running`、`team.waiting`、`team.completed`、`team.stopped`、`team.failed`、`team.removed` 事件。Agent 执行模块的确认交互 `execution_preview` 在 `details` 中提供 `summary`、可选 `taskDocument`、`members`、`agents`、`tools`、`dependencies` 与 `confirmations`；通过普通交互回答提交“批准”或“取消”，见[Agent 执行](../../packages/workflow-modules/docs/agent-execution.md#3-执行前预览与确认)。
 
+运行摘要的 `version` 表示快照版本，`workflowVersion` 表示启动时的工作流版本。历史摘要缺少后者时，运行历史只显示工作流名称。
+
 运行轨迹接口 `GET /projects/:id/runs/:runId/trace` 支持 `after`、`limit`、`node`（节点槽 ID）、`invocation` 与 `evidence` 查询，返回 `{entries, more, next}`；单页最多 500 条，客户端以 `next` 作为下一页 `after` 增量读取全部记录。实时运行沿用 `/runs/:id/events` 事件流并按 `lastEventSeq` 补读；只存在于 `.weave/runs` 的历史运行没有事件流，只能读取快照与轨迹。
 
 局部重跑接口 `POST /projects/:id/runs/:runId/rerun-preview`（body `{slotId, only?, inputs?}`）与 `POST /projects/:id/runs/:runId/rerun`（body 另加 `expectedVersion`）。两者共同规划：`slotId` 定位根帧节点槽，`only` 只试跑目标并跳过后代。预览返回 `reusable`、`reset`、`skipped`、`upstream`、`inputs`、`input`、`issues`、`changes`、`operations` 与 `executable`；阻塞问题包括 `RUN_ACTIVE`、`MISSING_INPUT`、`INVALID_INPUTS`、`MISSING_FILE`、`UNRESOLVED_OPERATION`、`FEEDBACK_PARTIAL_RERUN`、`WORKSPACE_REVOKED` 与 `INVALID_DIRECTORY`，`changes` 与 `operations.repeated` 只作提示。执行成功返回 `Summary & {runId}`，新运行的 `rerunOf` 记录原运行与目标槽，标题和 `rerun.created` 轨迹标明重跑来源；版本不匹配返回 409，存在阻塞问题时以首个问题的 `CODE: message` 失败且不创建运行。完整规则见[局部重跑决策](../../.agents/notes/implemented/feature/2026-12-18-run-node-rerun.md)。

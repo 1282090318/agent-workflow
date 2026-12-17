@@ -142,6 +142,7 @@ try {
   await page.locator('.lib-page').waitFor();
   await page.locator('.lib-run-list .lib-row').first().waitFor();
   assert.equal(await page.locator('.lib-run-list .lib-row').count(), 2);
+  assert.equal(await page.locator('.lib-run-list .lib-row').filter({ hasText: '主流程 · v2' }).count(), 2);
   await page.locator('.lib-run-list .lib-row').first().locator('.lib-run-open').click();
   await page.waitForURL(/#project\/[^/]+\/run\/[^/]+/);
   await page.locator('.run-view').waitFor();
