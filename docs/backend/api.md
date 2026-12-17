@@ -96,4 +96,8 @@
 
 `POST /projects/:id/agents/test` 接收 `{definition?, agentId?, version?, inputs?}`，优先使用未保存的 `definition`，否则读取工程或本机/内置角色。响应包含 `ok`、`status`、`text`、`outputs`、`missing`、`errors`、`input`、`tools`、`replies`、`steps`、`model` 和 `agent`。试运行使用独立实例，不产生项目运行记录；缺少凭据或引用不到资源时返回错误码；需要审批或用户回答的调用不会等待。模型未指定时依次取工程默认模型和本机默认模型。
 
+上下文池接口位于 `/projects/:id/contexts`。`GET` 列出资源，`PUT /:contextId` 可创建或更新配置（body `{value, expectedVersion?}`；缺 `entries` 时保留现有条目，已有资源版本不符返回 `VERSION_CONFLICT`）。`POST .../entries`、`PUT .../entries/:entryId`、`DELETE .../entries/:entryId` 管理条目，`key` 相同不重复追加，更新与删除携带 `expectedVersion`。`POST .../clear` 要求 `{confirm: true, scope}` 且 `scope` 与池范围一致，否则返回 `CLEAR_CONFIRMATION_REQUIRED` 或 `SCOPE_MISMATCH`；确认后移除全部条目。`GET .../preview` 返回字符、容量、估算 Token、固定条目与可压缩数；`POST .../compress` 可带 `{model?, prompt?}` 覆盖压缩设置，成功返回 `{context, compressed: true, removed, summary}`，失败返回 `{context, compressed: false, removed: [], warning: 'COMPRESSION_FAILED', message}` 并保留原文。
+
+上下文作用范围、自动注入/写入规则、工具权限和快照字段见 [Core 上下文池段落](../../packages/core/README.md#上下文池与共享记忆)。运行快照中的 `contexts` 与 `contextInjections` 供运行详情与上下文页展示，不改变仍可写的池。
+
 `POST /api/v1/providers/:id/test` 对指定模型发送一次最小请求。缺少凭据返回 HTTP 200 的 `{ok:false, code:'MISSING_CREDENTIAL', requestSent:false}`；失败码包括 `AUTH_FAILED`、`MODEL_OR_ADDRESS_NOT_FOUND`、`ADDRESS_UNREACHABLE`、`CAPABILITY_MISMATCH` 和 `PROVIDER_ERROR`。响应只包含固定中文说明，不含上游错误正文或凭据。

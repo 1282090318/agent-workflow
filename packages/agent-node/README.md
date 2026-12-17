@@ -67,12 +67,14 @@ await dispose(agent, 'review');
 | `context` | [上下文策略](../context/README.md)，可调整窗口、压缩触发比和总结重点 |
 | `inputs` | 外部输入端口声明：名称、类型（String/Number/Boolean/JSON/File/Directory）、必填、说明和默认值；名称唯一 |
 | `outputs` | 命名输出声明：名称、类型、必填、说明和种类（reply/text/json/files/plan/worktree）；不能使用保留名 `text`/`data` |
-| `contexts` | 上下文接口声明：名称、访问权限（read/write/readwrite）和说明，生成 `Context?` 输入端口；名称与 inputs 不冲突 |
+| `contexts` | 上下文接口声明：名称、访问权限（read/write/readwrite）和说明，按权限生成 `ContextRead?`/`ContextWrite?`/`ContextReadWrite?` 输入端口；名称与 inputs 不冲突 |
 | `agentManage` | 是否声明 Agent 管理能力；当前只校验和保存，不绑定管理工具 |
 
 `createInstance` 复制定义和模型。独立宿主可预先调用 `binding(definition, model, tools)` 验证。`advance` 在运行时重新绑定，并检查模型来源。`Bindings.additionalTools` 是宿主为当前调用注入的工具名称，也必须在注册表内。显式空工具列表不移除这些协作工具或内置完成工具。
 
 声明 `outputs` 的角色必须有可用的 `finish_task`（模型支持工具且 `enableFinishTask` 未关闭），否则绑定报 `OUTPUTS_REQUIRE_FINISH_TASK` 或 `TOOLS_NOT_SUPPORTED`。`agentPorts(definition)` 给出节点端口：有自定义输入时不再提供默认 `task` 输入；有自定义输出时输出为 `text` 加各命名输出，未声明输出时保留 `text`/`data`。自定义输入的必填/默认值规则与图端口一致；默认 `task` 输入在缺少任务文本时由宿主报 `MISSING_REQUIRED_INPUT`。
+
+宿主可在 `Bindings.beforePrepare` 中在每次新模型请求前注入外部事件（共享上下文池即用此入口），`prepare` 只消费本次携带的事件；`Step.injections` 保存当次实际注入的事件副本（含可选 `poolId` 归属），供宿主写入运行快照。
 
 -----
 
