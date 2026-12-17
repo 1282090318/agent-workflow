@@ -136,6 +136,12 @@ flowchart LR
 
 静态子图直接发布出口。动态模块返回 `expand`，一次交付整张图、输入、递增版本和可选的 `limit`。父节点让出名额，子图稳定后由父处理器读取 `slot.child`。旧图未稳定时禁止替换。换版后旧图标为 `superseded` 并存入 `past`，旧等待不能驱动新版。
 
+### 帧策略与运行时图编辑
+
+`expand` 结果可携带 `policy`，子帧保存为 `Frame.policy`，缺省时继承父帧；宿主据此在帧内限制成员管理范围、成员数、嵌套深度、模板与模型。`Frame.edits` 保存运行时图编辑记录，随运行快照持久化。
+
+引擎返回的 `editGraph(run, frameId, operations, info)` 原子提交 `addNodes`、`updateNodes`、`removeNodes`、`addEdges` 与 `removeEdges`。`removeNodes` 只接受未执行或已跳过的节点，`updateNodes` 与增删连线的目标只接受未执行节点（或本次新增节点）；运行中、等待中、已展开、已完成节点和处于 `draining` 的帧都拒绝修改。候选图完成整图 `validate` 后才替换帧图：新增节点建立新槽位，移除节点删除槽位，已完成槽位保持不变，因此不会重放。每次成功编辑追加一条 `GraphEditRecord`（编辑者、节点槽、前后数量、增删改的节点与边）到 `Frame.edits`；失败不产生记录也不改变原图。编辑 API 只做引擎侧的结构与校验约束，节点/工具能力边界由宿主在调用前检查。
+
 ### 冻结后的收尾
 
 子图阻塞后，父处理器可以返回 `drain` 并列出允许继续的已启动节点及收集节点。其他等待保持不可唤醒。集合终结后，父处理器再次看到阻塞状态。参见[任务执行](../workflow-modules/README.md)对独立任务的处理。

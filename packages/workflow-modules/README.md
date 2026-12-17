@@ -1,5 +1,5 @@
 ---
-description: "提供主持式讨论、需求审查、规格发布、任务编排与 Git 执行模块。"
+description: "提供主持式讨论、群聊、需求审查、规格发布、任务编排、动态 Agent 执行与 Git 执行模块。"
 kind: "package-reference"
 ---
 
@@ -7,7 +7,7 @@ kind: "package-reference"
 
 ## 概述
 
-本包为 [Workflow](../workflow/README.md) 提供六个业务模块，覆盖主持式讨论、需求审查、设计编写、任务编排、Git 基线检查和执行交付。图中保存模块名称、实现版本和公开配置。角色实例、工作树及交互等待由运行时管理。
+本包为 [Workflow](../workflow/README.md) 提供讨论、群聊、需求审查、设计编写、任务编排、动态 Agent 执行、Git 基线和执行交付等业务模块。图中保存模块名称、实现版本和公开配置。角色实例、成员作用域、工作树及交互等待由运行时管理。
 
 ## 目录
 
@@ -32,13 +32,15 @@ const service = new Service({ templates: resolve('templates') });
 await service.close();
 ```
 
-[需求模板](../../templates/workflows/requirement-analysis/workflow.json)以非空 `brief` 为输入，交付获准的 `requirement` 和 `design`。[执行模板](../../templates/workflows/task-execution/workflow.json)接收当前工作区的固定设计引用，依次核对 Git 基线、编排任务、执行并审查。`base` 和 `plan` 由前置模块生成。
+[群聊模板](../../templates/workflows/group-chat/workflow.json)以讨论目标和可选材料为输入，交付公开记录与结论。[动态执行模板](../../templates/workflows/agent-execution/workflow.json)接收任务与可选上下文，由编排 Agent 组建成员并交付任务文档、总结和可执行子图，经确认后执行。[需求模板](../../templates/workflows/requirement-analysis/workflow.json)以非空 `brief` 为输入，交付获准的 `requirement` 和 `design`。[执行模板](../../templates/workflows/task-execution/workflow.json)接收当前工作区的固定设计引用，依次核对 Git 基线、编排任务、执行并审查。`base` 和 `plan` 由前置模块生成。
 
 ## 模块目录
 
 | 模块 | 输入 | 输出 | 关键状态 |
 | --- | --- | --- | --- |
 | [multi-agent-debate](docs/multi-agent-debate.md) | `goal: String`、`material: JSON?` | `discussion: JSON` | 议题、成员、发言游标和裁决 |
+| [group-chat](docs/group-chat.md) | `goal: String`、`material: JSON?` | `record: JSON`、`conclusion: JSON` | 预置议题、成员、发言、轮次和用户决定 |
+| [agent-execution](docs/agent-execution.md) | `task: String`、`context: JSON?`、`graph: Subgraph?` | `delivery: JSON` | 编排交付、执行预览、成员作用域、执行子图与图编辑历史 |
 | [requirement-analysis](docs/requirement-analysis.md) | `brief: String` | `requirement: RequirementSpec` | 需求主持人、待审版本和退回次数 |
 | [design-spec](docs/spec.md) | `requirement: RequirementSpec` | `design: DesignSpec` | 章节、验收条件和需求引用 |
 | [git-baseline](docs/task-execution.md#基线和工作树归属) | `design: DesignSpec` | `base: RepositoryBase`、`design: DesignSpec` | 工作区、仓库公共目录和固定提交 |
@@ -56,7 +58,13 @@ await service.close();
 
 ### 讨论与实例
 
-[主持人](src/multi-agent-debate/index.ts)每次点名一人。`members`、`topics`、`rounds` 分别限制成员数、议题数和每题发言次数，默认值为 8、20、12。仅非空的正式发言计轮。末轮仍有分歧时，裁决绑定具体议题、版本和轮次。[点名恢复示例](docs/multi-agent-debate.md#点名后的恢复与公开展示)说明如何避免重复发言。
+[主持人](src/multi-agent-debate/index.ts)可预置议题，并按 `host` 规则逐一点名或按 `round` 规则让当前全部成员依次发言。`members`、`topics`（群聊模块为 `maxTopics`）、`rounds` 分别限制成员数、议题数和每题轮次，默认值为 8、20、12。仅非空的正式发言计轮，`round` 规则下完整一轮才计一轮。末轮仍有分歧时，裁决默认绑定具体议题、版本和轮次，也可由配置关闭并直接采用主持人结论。[点名恢复示例](docs/multi-agent-debate.md#点名后的恢复与公开展示)说明如何避免重复发言。
+
+[群聊模块](src/group-chat/index.ts)复用同一套讨论逻辑，把讨论结果投影为公开的 `record` 和交付用的 `conclusion`，不发布规格或创建 Git 工作树。预置议题、两种发言规则和裁决开关见[群聊说明](docs/group-chat.md)。
+
+### 动态 Agent 执行
+
+[Agent 执行模块](src/agent-execution/index.ts)在编排阶段以 `module:<节点槽 ID>` 作用域运行编排 Agent，通过 `deliver_task_document` 与 `deliver_execution_plan` 收集任务文档、总结和可执行子图；模块校验子图后生成执行前预览，经 `execution_preview` 交互确认再展开执行帧。成员管理工具由运行时按 `agentManage` 绑定到当前帧或模块作用域，图编辑工具按 `graphEdit` 绑定到当前子图；管理限制、嵌套深度、模型与工具约束由 [Core 运行时](../core/README.md#成员管理动态执行与图编辑)实现。子帧完成后交付任务文档、总结、最终图、出口结果、成员视图、全部作用域与图变更记录；`GET/POST` 运行接口之外，`POST /projects/:id/runs/:runId/save-module` 可把根图或节点槽子帧另存为工程模块。详见[Agent 执行说明](docs/agent-execution.md)。
 
 ### 需求和设计
 
@@ -106,7 +114,7 @@ await service.close();
 在仓库根目录运行以下命令。测试使用临时工作区、实际 Git 仓库、SQLite 和固定模型响应。
 
 ```sh
-node --import tsx --test tests/integration/{public-speech,requirements,documents,planner,git,execution}.test.ts
+node --import tsx --test tests/integration/{public-speech,group-chat,requirements,documents,planner,git,execution}.test.ts
 ```
 
-[需求恢复](../../tests/integration/requirements.test.ts)覆盖点名、正文和修订中断。[编排测试](../../tests/integration/planner.test.ts)检查任务依赖与发布。[执行测试](../../tests/integration/execution.test.ts)覆盖模板交接、旧审批、手改任务文件、过期证据、审查一致性、冻结恢复和成果复用。
+[群聊测试](../../tests/integration/group-chat.test.ts)覆盖预置议题、两种发言规则、轮次上限裁决、关闭裁决和重启恢复。[需求恢复](../../tests/integration/requirements.test.ts)覆盖点名、正文和修订中断。[编排测试](../../tests/integration/planner.test.ts)检查任务依赖与发布。[执行测试](../../tests/integration/execution.test.ts)覆盖模板交接、旧审批、手改任务文件、过期证据、审查一致性、冻结恢复和成果复用。

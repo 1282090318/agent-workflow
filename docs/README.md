@@ -15,6 +15,7 @@
 | 创建、打开和迁移新版工程 | [工程与欢迎页](projects.md)负责目录、模板、本机状态和迁移；交互见[工程工作台](frontend/projects.md) |
 | 通过本机目录建立任务并运行图 | [核心工作流](core-workflows.md)负责用户操作，故障定位见[前端接入](frontend/api-integration.md) |
 | 在旧版工作区界面运行审批与交付流程 | 浏览器地址后加 `#legacy` 进入；操作步骤见[核心工作流](core-workflows.md) |
+| 在群聊模板中按议题发言并裁决，或让编排 Agent 组建成员、确认并执行动态子图 | [群聊模块](../packages/workflow-modules/docs/group-chat.md) · [Agent 执行模块](../packages/workflow-modules/docs/agent-execution.md)；运行图变更与另存见[工程与欢迎页](projects.md) |
 | 采集桌面与窄屏视觉样本 | [浏览器回归](../tests/e2e/README.md)说明浏览器条件与交互测试边界 |
 
 ## 3. 接口和架构参考
@@ -39,4 +40,6 @@
 | 工作流 | 业务规则 | 输出与交付 |
 | --- | --- | --- |
 | [需求分析](../templates/workflows/requirement-analysis/workflow.json) | [主持式讨论](../packages/workflow-modules/docs/multi-agent-debate.md) · [审查与退回](../packages/workflow-modules/docs/requirement-analysis.md) | [规格版本与 Markdown](../packages/workflow-modules/docs/spec.md) |
+| [群聊](../templates/workflows/group-chat/workflow.json) | [群聊](../packages/workflow-modules/docs/group-chat.md) · [主持式讨论](../packages/workflow-modules/docs/multi-agent-debate.md) | 公开记录与汇总结论 |
+| [Agent 动态执行](../templates/workflows/agent-execution/workflow.json) | [Agent 执行](../packages/workflow-modules/docs/agent-execution.md) | 任务文档、总结、可执行子图、成员与图变更 |
 | [任务执行](../templates/workflows/task-execution/workflow.json) | [任务计划](../packages/workflow-modules/docs/task-planning.md) · [工作树与独立审查](../packages/workflow-modules/docs/task-execution.md) | [受审文件](backend/api.md#10-仓库和受审文件) · [应用到当前分支](backend/api.md#11-应用到当前分支) |

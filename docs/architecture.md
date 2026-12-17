@@ -6,7 +6,7 @@
 
 [Web](../apps/web/README.md) 挂载工作台。[Server](../apps/server/README.md) 在回环地址提供页面和 API。浏览器可以在任务执行期间关闭，运行服务负责调度与恢复。
 
-工作流引擎按连线调度节点。主持人点名、审查退回等流程由 `workflow-modules` 管理，模块和普通节点共用同一套 Agent 运行机制。
+工作流引擎按连线调度节点。主持人点名、审查退回等流程由 `workflow-modules` 管理，模块和普通节点共用同一套 Agent 运行机制。群聊复用主持式讨论；动态执行由编排 Agent 组建成员并交付可执行子图，运行中的成员管理与图编辑由 Core 绑定到普通 Agent 的工具完成。
 
 ```mermaid
 flowchart TD
@@ -51,6 +51,7 @@ flowchart TD
 - 固定执行一次操作，使用 `tool`。挂载给 Agent 的工具仅供模型选择。
 - 用户需要改动阶段顺序或连线，使用可编辑的 `subgraph`。编排后才能确定的任务依赖也用子图，按轮次生成。
 - 内部控制依赖运行中的业务状态，使用 `module`。主持人可以换人发言，用户在画布上只需配置参与者和轮次。普通辅助函数直接留在所属模块。
+- 需要 Agent 在运行中按授权组建成员或修改当前子图，使用声明 `agentManage` 或 `graphEdit` 的普通 `agent` 节点，或 `agent-execution` 模块；两项能力单独授予，范围与限制由当前帧策略决定。
 
 [图引擎](../packages/workflow/README.md)还提供开始、结束和条件节点。工作流定义只使用注册的节点类型。角色、模型和工具在启动时绑定，运行中的权限仍由宿主核对。编辑模板不改写运行快照。暂停和取消作用于整次运行，等待用户只阻塞相关调用。
 
@@ -90,9 +91,9 @@ flowchart TD
 | 包 | 维护的能力 | 可引用的项目包 |
 | --- | --- | --- |
 | [client](../packages/client/README.md) | 欢迎页、工程外壳、画布、群聊、审批和交付 | 仅以 `import type` 引用 `@weave/core/public` |
-| [core](../packages/core/README.md) | 工程目录、HTTP、资源绑定、事件、调度与宿主适配器 | 下列包中除 tool-agent-manage 以外的运行组件 |
+| [core](../packages/core/README.md) | 工程目录、HTTP、资源绑定、事件、调度、成员管理作用域与宿主适配器 | 下列包中的运行组件（含 tool-agent-manage） |
 | [workflow](../packages/workflow/README.md) | 图定义、依赖、节点执行与存储接口 | 无 |
-| [workflow-modules](../packages/workflow-modules/README.md) | 主持讨论、规格、任务计划和 Git 工作树 | workflow、agent-node、tool、tool-file |
+| [workflow-modules](../packages/workflow-modules/README.md) | 主持讨论、群聊、规格、任务计划、动态 Agent 执行和 Git 工作树 | workflow、agent-node、tool、tool-file |
 | [agent-node](../packages/agent-node/README.md) | 实例、调用与模型步骤 | context、llm-api、tool |
 | [context](../packages/context/README.md) | 消息估算、压缩和历史切分 | llm-api |
 | [llm-api](../packages/llm-api/README.md) | 模型请求与协议转换 | 无 |
@@ -100,11 +101,11 @@ flowchart TD
 | [tool-file](../packages/tool-file/README.md) | 搜索、读取、写入和补丁 | tool |
 | [tool-shell](../packages/tool-shell/README.md) | 本机命令和进程管理 | tool |
 | [tool-ask-user](../packages/tool-ask-user/README.md) | 业务提问和答案结算 | tool |
-| [tool-agent-manage](../packages/tool-agent-manage/README.md) | 宿主可注入的角色管理操作 | tool |
+| [tool-agent-manage](../packages/tool-agent-manage/README.md) | 宿主可注入的角色管理与成员管理操作 | tool |
 | [dao](../packages/dao/README.md) | SQLite 事务、回执和检查点 | 无 |
 | [log](../packages/log/README.md) | 轨迹、脱敏与诊断 | 无 |
 
-通用工具包定义调用与等待。具体工具通过工厂接收宿主能力。议题、任务草稿等操作依赖业务状态，由所属模块提供。讨论主持人使用模块内的 `create_participant`，默认工具目录不挂载角色管理包。
+通用工具包定义调用与等待。具体工具通过工厂接收宿主能力。议题、任务草稿等操作依赖业务状态，由所属模块提供。讨论主持人使用模块内的 `create_participant`，默认工具目录不挂载角色管理包；声明 `agentManage` 的 Agent 在正式运行的成员管理作用域内由 Core 绑定 `agentTeam`，声明 `graphEdit` 的 Agent 绑定图编辑工具，试运行不绑定。
 
 ## 5. 跨包问题从哪里查
 

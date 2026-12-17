@@ -44,7 +44,7 @@ if ((await dispatch(step, tools)) === 'completed') {
 | [createFileTools](../tool-file/README.md) | 工作目录、额外授权根、写入协调器 | 文本读写和搜索 |
 | [createShellTools](../tool-shell/README.md) | 解释器、输出过滤器、可选的实例所有者 | 本机进程及其退出通知 |
 | [askUser](../tool-ask-user/README.md) | 问题数量与选项限制 | 一组业务问题 |
-| [agentManagement](../tool-agent-manage/README.md) | 成员列表、模板范围、生命周期回调 | 当前模块的角色 |
+| [agentManagement / agentTeam](../tool-agent-manage/README.md) | 成员列表、模板范围、生命周期回调；成员分派与收集 | 当前模块的角色或当前管理作用域的成员 |
 | [工作流模块](../workflow-modules/README.md) | 当前议题、参与者或任务草稿 | 点名、创建任务、提交计划等业务操作 |
 
 `ToolContext` 提供原始调用 ID、操作键、取消信号、工作目录、进度回调和外部效果登记接口。工具自行检查所属模块的业务状态。例如 `create_task` 修改当前计划草稿，只有正式提交及校验成功后才产生可供下游使用的计划。
