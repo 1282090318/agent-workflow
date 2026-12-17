@@ -251,6 +251,18 @@ export default function ProjectShell({ projectId, workflowId, view, runId, onNav
     () => (resources && project ? mergeProjectCatalog(resources.catalog, project) : resources?.catalog),
     [resources, project],
   );
+  // Agent nodes derive their ports from merged role definitions; keep the node catalog
+  // in sync whenever the project or role library reloads.
+  const nodeTypes = useMemo(
+    () =>
+      resources
+        ? {
+            ...resources.types,
+            agents: catalog?.['agent-templates'] ?? [],
+          }
+        : undefined,
+    [resources, catalog],
+  );
   const activeId =
     workflowId && openTabs.includes(workflowId)
       ? workflowId
@@ -955,7 +967,7 @@ export default function ProjectShell({ projectId, workflowId, view, runId, onNav
                                 key={id + ':' + (reloads[id] ?? 0)}
                                 initial={workflow}
                                 catalog={catalog!}
-                                types={resources.types}
+                                types={nodeTypes!}
                                 project={editorProjectFor(workflow)}
                                 embedded
                                 visible={active}
@@ -1004,7 +1016,7 @@ export default function ProjectShell({ projectId, workflowId, view, runId, onNav
                         locked={cardLocked}
                         project={project}
                         catalog={catalog}
-                        types={resources?.types}
+                        types={nodeTypes}
                         state={activeState}
                         actions={activeId ? actionsRef.current.get(activeId) : undefined}
                         panelRef={card}
@@ -1062,7 +1074,9 @@ export default function ProjectShell({ projectId, workflowId, view, runId, onNav
                   onProjectUpdate={(next) => setProject(next)}
                 />
               )}
-              {view === 'agents' && <AgentLibrary project={project} onReloadProject={reloadProject} />}
+              {view === 'agents' && (
+                <AgentLibrary project={project} catalog={catalog} onReloadProject={reloadProject} />
+              )}
               {view === 'modules' && <ModuleLibrary project={project} />}
               {view === 'runs' && (
                 <RunHistory projectId={projectId} onOpenRun={openRun} onOpenWorkflow={goWorkflow} />
@@ -1085,7 +1099,7 @@ export default function ProjectShell({ projectId, workflowId, view, runId, onNav
                   <RunView
                     projectId={projectId}
                     runId={runId}
-                    nodes={resources?.types}
+                    nodes={nodeTypes}
                     onBack={() => goPage('runs')}
                     onOpenHistory={() => goPage('runs')}
                   />

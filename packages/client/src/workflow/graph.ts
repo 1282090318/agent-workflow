@@ -1,5 +1,6 @@
 import type { Graph, Node, Edge, Workflow, Shape, Ports } from '@weave/core/public';
 import type { NodeCatalog } from '../api/index';
+import { agentPortsFromConfig, resolveAgentDefinition } from '../library/agentLogic';
 const placeholder = /\{\{\s*([\p{L}\p{N}_:.-]+)(\?)?\s*\}\}/gu;
 function configuredInputs(n: Node, fallback: Ports): Ports {
   const value = n.config.inputs;
@@ -37,6 +38,11 @@ export function ports(n: Node, types: NodeCatalog): Shape {
   const config = n.config;
   if (n.type === 'agent' && config.execution)
     return { inputs: { work: 'JSON' }, outputs: { submission: 'JSON' } };
+  if (n.type === 'agent') {
+    const derived = agentPortsFromConfig(config, types.agents);
+    if (derived) return derived;
+    return { inputs: { task: 'String' }, outputs: { text: 'String', data: 'JSON' } };
+  }
   if (n.type === 'module' && config.name === 'task-prepare')
     return {
       inputs: {
@@ -56,12 +62,15 @@ export function ports(n: Node, types: NodeCatalog): Shape {
     };
   if (n.type === 'input' || n.type === 'file' || n.type === 'directory') {
     const type =
-      n.type === 'file' ? 'File' : n.type === 'directory' ? 'Directory' : String(config.inputType ?? 'String');
+      n.type === 'file'
+        ? 'File'
+        : n.type === 'directory'
+          ? 'Directory'
+          : String(config.inputType ?? 'String');
     return { inputs: {}, outputs: { value: type + (optionalInput(n) ? '?' : '') } };
   }
   if (n.type === 'text') return { inputs: {}, outputs: { text: 'String' } };
-  if (n.type === 'template')
-    return { inputs: templatePorts(n), outputs: { text: 'String' } };
+  if (n.type === 'template') return { inputs: templatePorts(n), outputs: { text: 'String' } };
   if (n.type === 'result')
     return { inputs: configuredInputs(n, { text: 'String?', data: 'JSON?' }), outputs: {} };
   if (n.type === 'concat')
@@ -80,8 +89,7 @@ export function ports(n: Node, types: NodeCatalog): Shape {
     return { inputs, outputs: inputs };
   }
   if (n.type === 'question') return { inputs: {}, outputs: { answer: 'String' } };
-  if (n.type === 'confirm')
-    return { inputs: {}, outputs: { confirmed: 'Boolean', answer: 'String' } };
+  if (n.type === 'confirm') return { inputs: {}, outputs: { confirmed: 'Boolean', answer: 'String' } };
   if (n.type === 'subgraph') {
     const g = config.graph as Graph;
     return {
@@ -107,7 +115,9 @@ export function checkEdge(g: Graph, e: Edge, types: NodeCatalog) {
     if (e.kind === 'feedback' || a.type !== 'branch') throw Error('仅分支节点可以按分支出口连接。');
     if (e.when !== undefined) throw Error('分支出口不能同时设置条件分支。');
     const cases = Array.isArray(a.config.cases)
-      ? (a.config.cases as { name?: unknown }[]).map((c) => c?.name).filter((n): n is string => typeof n === 'string')
+      ? (a.config.cases as { name?: unknown }[])
+          .map((c) => c?.name)
+          .filter((n): n is string => typeof n === 'string')
       : [];
     if (!cases.includes(choice) && choice !== String(a.config.fallback ?? 'none'))
       throw Error('分支出口“' + choice + '”不存在。');
@@ -265,5 +275,10 @@ export function nodeKind(n: Node, types: NodeCatalog) {
 }
 
 export function nodeTitle(n: Node, types: NodeCatalog) {
-  return n.label || String((n.config.definition as Record<string, unknown>)?.name || nodeKind(n, types));
+  if (n.label) return n.label;
+  if (n.type === 'agent') {
+    const definition = resolveAgentDefinition(n.config, types.agents);
+    if (definition && typeof definition.name === 'string' && definition.name) return definition.name;
+  }
+  return String((n.config.definition as Record<string, unknown>)?.name || nodeKind(n, types));
 }

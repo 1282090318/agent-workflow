@@ -1,4 +1,5 @@
 import type {
+  AgentDefinition,
   Resource,
   Workspace as WorkspaceData,
   Catalog,
@@ -35,6 +36,7 @@ export async function request<T>(
   body?: unknown,
   method = body ? 'POST' : 'GET',
   signal?: AbortSignal,
+  timeoutMs = 30000,
 ): Promise<T> {
   const payload = body === undefined ? undefined : JSON.stringify(body);
   // Retain only an opaque key and digest while the server result is uncertain.
@@ -57,7 +59,9 @@ export async function request<T>(
       response = await fetch(prefix + path, {
         method,
         headers: { 'Content-Type': 'application/json', 'X-Weave-CSRF': csrf, 'Idempotency-Key': key },
-        signal: signal ? AbortSignal.any([signal, AbortSignal.timeout(30000)]) : AbortSignal.timeout(30000),
+        signal: signal
+          ? AbortSignal.any([signal, AbortSignal.timeout(timeoutMs)])
+          : AbortSignal.timeout(timeoutMs),
         body: payload,
       });
       result = await response.json();
@@ -129,7 +133,10 @@ export const api = {
         encodeURIComponent(evidence),
     ),
 };
-export type NodeCatalog = Awaited<ReturnType<typeof api.nodes>>;
+export type NodeCatalog = Awaited<ReturnType<typeof api.nodes>> & {
+  /** Latest merged agent definitions, used to derive Agent node ports in the editor. */
+  agents?: Resource<AgentDefinition>[];
+};
 export function status(value: string) {
   return (
     (

@@ -1,5 +1,6 @@
 import type { Catalog, Edge, Node, Values } from '@weave/core/public';
 import type { NodeCatalog } from '../api/index';
+import { isResourcePortType, resolveAgentDefinition } from '../library/agentLogic';
 import { JsonField } from '../primitives/JsonField';
 import { from, ports, to } from './graph';
 
@@ -25,10 +26,24 @@ export function Properties({
   const meta = types.nodes.find((t) => t.name === c.name && t.type === n.type);
   const typeInfo = types.nodes.find((t) => t.type === n.type)?.portInfo;
   const shape = ports(n, types);
-  const constants = (c.constants && typeof c.constants === 'object' && !Array.isArray(c.constants)
-    ? c.constants
-    : {}) as Values;
+  const agentDefinition = n.type === 'agent' ? resolveAgentDefinition(c, types.agents) : undefined;
+  const portDescription = (direction: 'inputs' | 'outputs', key: string): string | undefined => {
+    if (agentDefinition) {
+      if (direction === 'inputs')
+        return (
+          agentDefinition.inputs?.find((item) => item.name === key)?.description ??
+          agentDefinition.contexts?.find((item) => item.name === key)?.description
+        );
+      return agentDefinition.outputs?.find((item) => item.name === key)?.description;
+    }
+    return typeInfo?.[direction]?.[key]?.description;
+  };
+  const constants = (
+    c.constants && typeof c.constants === 'object' && !Array.isArray(c.constants) ? c.constants : {}
+  ) as Values;
   const base = (type: string) => type.replace(/\?$/, '');
+  // Resource ports are supplied by connections; only literal-capable inputs get constants.
+  const constantInputs = Object.entries(shape.inputs).filter(([, type]) => !isResourcePortType(type));
   const setConstant = (key: string, value: unknown) => {
     const next = { ...constants };
     if (value === undefined) delete next[key];
@@ -84,6 +99,31 @@ export function Properties({
               ))}
             </select>
           </label>
+          <fieldset className="agent-ports">
+            <legend>当前角色端口</legend>
+            {(['inputs', 'outputs'] as const).map((direction) => (
+              <div className="agent-port-group" key={direction}>
+                <small>{direction === 'inputs' ? '输入' : '输出'}：</small>
+                <ul className="agent-port-list">
+                  {Object.entries(shape[direction]).map(([key, type]) => {
+                    const description = portDescription(direction, key);
+                    return (
+                      <li key={key}>
+                        <code>{key}</code>
+                        <span>{type}</span>
+                        {description && <small>{description}</small>}
+                      </li>
+                    );
+                  })}
+                  {!Object.keys(shape[direction]).length && <li className="lib-muted">无</li>}
+                </ul>
+              </div>
+            ))}
+            <small>
+              最终回复固定为 text；正式成果由 Agent 用 finish_task 提交，未提交的必填输出会显示缺项。
+              上下文端口需连接到上下文池。
+            </small>
+          </fieldset>
           {!c.template && (
             <label>
               系统提示词
@@ -244,10 +284,7 @@ export function Properties({
         <>
           <label>
             输入名称
-            <input
-              value={String(c.name ?? '')}
-              onChange={(e) => patch({ name: e.target.value })}
-            />
+            <input value={String(c.name ?? '')} onChange={(e) => patch({ name: e.target.value })} />
           </label>
           <label>
             说明
@@ -272,7 +309,12 @@ export function Properties({
           )}
           <label>
             默认值
-            {base(String(c.inputType ?? (n.type === 'file' ? 'File' : n.type === 'directory' ? 'Directory' : 'String'))) === 'Boolean' ? (
+            {base(
+              String(
+                c.inputType ??
+                  (n.type === 'file' ? 'File' : n.type === 'directory' ? 'Directory' : 'String'),
+              ),
+            ) === 'Boolean' ? (
               <input
                 type="checkbox"
                 checked={c.defaultValue === true}
@@ -343,16 +385,11 @@ export function Properties({
           </small>
         </>
       )}
-      {n.type === 'result' && (
-        <small>运行时显示连入的文本或 JSON 值；未连线的可选输入被忽略。</small>
-      )}
+      {n.type === 'result' && <small>运行时显示连入的文本或 JSON 值；未连线的可选输入被忽略。</small>}
       {n.type === 'concat' && (
         <label>
           分隔符
-          <input
-            value={String(c.separator ?? '')}
-            onChange={(e) => patch({ separator: e.target.value })}
-          />
+          <input value={String(c.separator ?? '')} onChange={(e) => patch({ separator: e.target.value })} />
         </label>
       )}
       {n.type === 'extract' && (
@@ -402,10 +439,7 @@ export function Properties({
           </label>
           <label>
             回答类型
-            <select
-              value={String(c.type ?? 'text')}
-              onChange={(e) => patch({ type: e.target.value })}
-            >
+            <select value={String(c.type ?? 'text')} onChange={(e) => patch({ type: e.target.value })}>
               <option value="text">文本</option>
               <option value="single_select">单选</option>
               <option value="multi_select">多选</option>
@@ -481,12 +515,12 @@ export function Properties({
           </label>
         </>
       )}
-      {!['start', 'end', 'agent', 'tool', 'module', 'condition', 'subgraph'].includes(n.type) &&
-        Object.keys(shape.inputs).length > 0 && (
+      {!['start', 'end', 'tool', 'module', 'condition', 'subgraph'].includes(n.type) &&
+        constantInputs.length > 0 && (
           <fieldset>
             <legend>输入常量</legend>
             <small>连线优先于常量；未连接的必填输入可以在这里提供固定值。</small>
-            {Object.entries(shape.inputs).map(([key, type]) => {
+            {constantInputs.map(([key, type]) => {
               const isConnected = connected[key] === true;
               if (isConnected)
                 return (
@@ -543,63 +577,61 @@ export function Properties({
         <button onClick={enter}>进入子图</button>
       ) : (
         <>
-          {!['start', 'end', 'module', 'subgraph'].includes(n.type) && (
+          {!['start', 'end', 'agent', 'module', 'subgraph'].includes(n.type) && (
             <small className="port-summary">
               输入：
               {Object.entries(shape.inputs)
                 .map(([k, t]) => {
-                  const description = typeInfo?.inputs?.[k]?.description;
+                  const description = portDescription('inputs', k);
                   return k + ' · ' + t + (description ? '（' + description + '）' : '');
                 })
                 .join('，') || '无'}
               ；输出：
               {Object.entries(shape.outputs)
                 .map(([k, t]) => {
-                  const description = typeInfo?.outputs?.[k]?.description;
+                  const description = portDescription('outputs', k);
                   return k + ' · ' + t + (description ? '（' + description + '）' : '');
                 })
                 .join('，') || '无'}
             </small>
           )}
           <details className="advanced">
-          <summary>高级设置</summary>
-          <JsonField
-            label="节点配置 JSON"
-            value={c}
-            change={(v) => {
-              if (!v || typeof v !== 'object' || Array.isArray(v)) throw Error();
-              for (const p of [v.inputs, v.outputs])
-                if (
-                  p != null &&
-                  (!p ||
-                    typeof p !== 'object' ||
-                    Array.isArray(p) ||
-                    Object.values(p).some((t) => typeof t !== 'string'))
-                )
-                  throw Error();
-              if (v.tools !== undefined && !Array.isArray(v.tools)) throw Error();
-              const nextShape = ports({ ...n, config: v }, types);
-              const affected = edges.filter((edge) => {
-                if (from(edge) === n.id) {
-                  const port = edge.kind === 'data' ? edge.from[1] : undefined;
-                  return port !== undefined && !Object.hasOwn(nextShape.outputs, port);
-                }
-                if (to(edge) === n.id) {
-                  const port = edge.kind === 'data' ? edge.to[1] : undefined;
-                  return port !== undefined && !Object.hasOwn(nextShape.inputs, port);
-                }
-                return false;
-              });
-              if (affected.length)
-                throw Error(
-                  '修改端口会影响以下连线，请先移除后再改：' +
-                    affected
-                      .map((edge) => from(edge) + ' → ' + to(edge))
-                      .join('、'),
-                );
-              change({ ...n, config: v });
-            }}
-          />
+            <summary>高级设置</summary>
+            <JsonField
+              label="节点配置 JSON"
+              value={c}
+              change={(v) => {
+                if (!v || typeof v !== 'object' || Array.isArray(v)) throw Error();
+                for (const p of [v.inputs, v.outputs])
+                  if (
+                    p != null &&
+                    (!p ||
+                      typeof p !== 'object' ||
+                      Array.isArray(p) ||
+                      Object.values(p).some((t) => typeof t !== 'string'))
+                  )
+                    throw Error();
+                if (v.tools !== undefined && !Array.isArray(v.tools)) throw Error();
+                const nextShape = ports({ ...n, config: v }, types);
+                const affected = edges.filter((edge) => {
+                  if (from(edge) === n.id) {
+                    const port = edge.kind === 'data' ? edge.from[1] : undefined;
+                    return port !== undefined && !Object.hasOwn(nextShape.outputs, port);
+                  }
+                  if (to(edge) === n.id) {
+                    const port = edge.kind === 'data' ? edge.to[1] : undefined;
+                    return port !== undefined && !Object.hasOwn(nextShape.inputs, port);
+                  }
+                  return false;
+                });
+                if (affected.length)
+                  throw Error(
+                    '修改端口会影响以下连线，请先移除后再改：' +
+                      affected.map((edge) => from(edge) + ' → ' + to(edge)).join('、'),
+                  );
+                change({ ...n, config: v });
+              }}
+            />
           </details>
         </>
       )}
