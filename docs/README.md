@@ -16,6 +16,7 @@
 | 通过本机目录建立任务并运行图 | [核心工作流](core-workflows.md)负责用户操作，故障定位见[前端接入](frontend/api-integration.md) |
 | 在旧版工作区界面运行审批与交付流程 | 浏览器地址后加 `#legacy` 进入；操作步骤见[核心工作流](core-workflows.md) |
 | 在群聊模板中按议题发言并裁决，或让编排 Agent 组建成员、确认并执行动态子图 | [群聊模块](../packages/workflow-modules/docs/group-chat.md) · [Agent 执行模块](../packages/workflow-modules/docs/agent-execution.md)；运行图变更与另存见[工程与欢迎页](projects.md) |
+| 在运行视图中定位节点与边、过滤日志、处理待办与审批、局部重跑并核对交付 | [工程工作台](frontend/projects.md#52-运行视图与调试) · [接口参考](backend/api.md#12-工程资源库与连接测试) |
 | 采集桌面与窄屏视觉样本 | [浏览器回归](../tests/e2e/README.md)说明浏览器条件与交互测试边界 |
 
 ## 3. 接口和架构参考

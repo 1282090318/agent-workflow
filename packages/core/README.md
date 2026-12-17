@@ -73,6 +73,7 @@ try {
 | `GET /projects/:id/runs`、`POST /projects/:id/runs` | 工程运行列表与启动 |
 | `GET /projects/:id/runs/:runId`、`GET .../trace`、`DELETE .../:runId` | 快照、报告与历史删除；无本机数据库记录时读取 `.weave/runs/` |
 | `POST /projects/:id/runs/:runId/save-module` | 把根图或带子帧的节点槽当前图另存为工程模块，原工作流不变 |
+| `POST /projects/:id/runs/:runId/rerun-preview`、`POST .../rerun` | 局部重跑或单节点试跑的预览与执行；新运行带 `rerunOf` 来源，原运行不变 |
 
 运行检查点提交后，服务把最新 Job 与摘要写入 `.weave/runs/<runId>.json`；镜像写入失败只记日志，不中断运行。工程运行沿用 `/runs/:id/events`、运行控制和交互回答路由。`Service.start` 与 `validate` 仍接受显式目录参数，旧版工作区和模板接口保持原有行为。
 
@@ -119,6 +120,14 @@ Agent 运行前，`beforePrepare` 按池的读取规则注入：`first` 只在�
 图引擎提供 `editGraph(run, frameId, operations, info)`：一次提交 `addNodes`、`updateNodes`、`removeNodes`、`addEdges`、`removeEdges`，只允许修改未执行节点与指向未执行节点的边；操作应用到候选图后执行整图 run 校验，失败时原图与槽位不变，成功后替换帧图、为新增节点建立槽位并记录 `GraphEditRecord` 到 `frame.edits`。`PublicFrame.edits` 与交付暴露变更；端点节点、`module`/`call`/`subgraph` 节点的增改以及超出编辑者自身能力的写入、Shell、管理授权由运行时能力检查拒绝（`ENDPOINT_NODE_FORBIDDEN`、`NODE_EDIT_FORBIDDEN`、`CAPABILITY_ESCALATION`）。`Service.saveRunModule(projectId, runId, {name, description?, nodeInvocationId?})` 读取传入节点槽的子帧当前图（省略时根图），经工程模块创建校验后新增模块资源，不修改原工作流或模板。
 
 `agent-execution` 模块（见 [Workflow Modules](../workflow-modules/docs/agent-execution.md)）在编排阶段以 `module:<槽 ID>` 作用域运行编排 Agent，通过 `deliver_task_document` 与 `deliver_execution_plan` 收集任务文档、总结与可执行子图；模块生成 `ExecutionPreview` 并以 `execution_preview` 交互请求确认，随后以帧策略展开子图，完成后交付总结、文档、最终图、出口输出、成员视图、全部作用域与 `edits`。预览交互与结果字段见[接口参考](../../docs/backend/api.md#12-工程资源库与连接测试)。
+
+### 局部重跑、单节点试跑与运行轨迹
+
+`rerunPreview(projectId, runId, {slotId, only?, inputs?})` 与 `rerunFrom(projectId, runId, {slotId, only?, inputs?, expectedVersion})` 共用规划逻辑：目标只接受根帧节点槽，重置目标及沿所有边可达的后代，`only` 只重置目标并把后代记为 `skipped`。非重置槽必须为终态：`completed`/`skipped` 原样保留（含 slot id、输出与子帧），`failed`/`blocked`/`cancelled` 转为 `skipped`，其余非终态报 `RUN_ACTIVE`。目标输入优先取原槽输入，否则合并常量与已完成上游的数据边（遵循 `when`/`case`），再合并 `inputs` 覆盖并用 `shape`/`checkValues` 校验；缺失必填端口报 `MISSING_INPUT`，类型非法报 `INVALID_INPUTS`。预览还检查根帧输入与可复用槽输出中的 `File`/`Directory` 路径是否可读（`MISSING_FILE`）、重置集合内外部操作是否仍未确认（`UNRESOLVED_OPERATION`，已确认操作列入 `operations.repeated`）、反馈边是否只覆盖部分节点（`FEEDBACK_PARTIAL_RERUN`），并提示工作流版本、工作区路径/设置与授权变化；工作区失效报 `WORKSPACE_REVOKED` 或 `INVALID_DIRECTORY`。规划复用原运行的固定工作流、图与目录，只把工作区条目刷新为当前工程授权，使新节点按当前 grants 执行。
+
+`rerunFrom` 校验 `expectedVersion`（不符返回 409 `VERSION_CONFLICT`），存在阻塞问题时抛出首个 `CODE: message` 且不创建运行。新运行使用新运行 ID 与根槽 ID，`Summary.rerunOf = {runId, slotId, node, label?, only?}`，标题追加“从「节点」重跑”或“试跑「节点」”，`trace` 首条为 `rerun.created`；沿用原运行的 `startInputs`、`handoff`、`shellPolicy` 与固定版本资源，不复制交互、实例、成员作用域、上下文与清理状态（运行/子图池重新初始化），保留槽的子帧与 `past` 保留。原运行在数据库不存在时可从 `.weave/runs` 读取，只接受属于当前工程的运行；格式不兼容报 `INCOMPATIBLE_CHECKPOINT`。模型内部调用不是根帧节点槽，不能单独重跑。预览与执行字段见[接口参考](../../docs/backend/api.md#12-工程资源库与连接测试)，完整取舍见[局部重跑决策](../../.agents/notes/implemented/feature/2026-12-18-run-node-rerun.md)。
+
+工程运行快照路由返回 `{...snapshot, live}`；`GET /projects/:id/runs/:runId/trace` 返回 `{entries, more, next}` 并支持 `after/limit/node/invocation/evidence`。本机数据库中的运行可继续使用 `/runs/:id/events` 事件流与运行控制接口；只存在于 `.weave/runs` 的历史运行只能读取快照与轨迹。运行视图与调试面板的行为见[运行视图决策](../../.agents/notes/implemented/feature/2026-12-18-run-view-debugging.md)。
 
 ## 运行与恢复
 
