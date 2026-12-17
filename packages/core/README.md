@@ -127,7 +127,7 @@ Agent 运行前，`beforePrepare` 按池的读取规则注入：`first` 只在�
 
 `rerunFrom` 校验 `expectedVersion`（不符返回 409 `VERSION_CONFLICT`），存在阻塞问题时抛出首个 `CODE: message` 且不创建运行。新运行使用新运行 ID 与根槽 ID，`Summary.rerunOf = {runId, slotId, node, label?, only?}`，标题追加“从「节点」重跑”或“试跑「节点」”，`trace` 首条为 `rerun.created`；沿用原运行的 `startInputs`、`handoff`、`shellPolicy` 与固定版本资源，不复制交互、实例、成员作用域、上下文与清理状态（运行/子图池重新初始化），保留槽的子帧与 `past` 保留。原运行在数据库不存在时可从 `.weave/runs` 读取，只接受属于当前工程的运行；格式不兼容报 `INCOMPATIBLE_CHECKPOINT`。模型内部调用不是根帧节点槽，不能单独重跑。预览与执行字段见[接口参考](../../docs/backend/api.md#12-工程资源库与连接测试)，完整取舍见[局部重跑决策](../../.agents/notes/implemented/feature/2026-12-18-run-node-rerun.md)。
 
-工程运行快照路由返回 `{...snapshot, live}`；`GET /projects/:id/runs/:runId/trace` 返回 `{entries, more, next}` 并支持 `after/limit/node/invocation/evidence`。本机数据库中的运行可继续使用 `/runs/:id/events` 事件流与运行控制接口；只存在于 `.weave/runs` 的历史运行只能读取快照与轨迹。运行视图与调试面板的行为见[运行视图决策](../../.agents/notes/implemented/feature/2026-12-18-run-view-debugging.md)。
+工程运行快照路由返回 `{...snapshot, live}`；`GET /projects/:id/runs/:runId/trace` 返回 `{entries, more, next}` 并支持 `after/limit/node/invocation/evidence`，单页最多 500 条，可继续翻页。本机数据库中的运行可继续使用 `/runs/:id/events` 事件流与运行控制接口；只存在于 `.weave/runs` 的历史运行只能读取快照与轨迹，但交付/仓库接口会按已知工程工作区的外部清单定位运行文件，读取受审文件、差异、下载与预览（应用仍遵守当前工作区与 Git 状态检查）。运行视图与调试面板的行为见[运行视图决策](../../.agents/notes/implemented/feature/2026-12-18-run-view-debugging.md)。
 
 ## 运行与恢复
 

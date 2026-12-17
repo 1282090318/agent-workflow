@@ -1,6 +1,6 @@
 # 工作区与工作流
 
-本文引导用户绑定工作区、运行自定义图和内置模板，并核对交付成果。资源结构与命令参数分别见[后端设计](backend/backend-design.md)和[接口参考](backend/api.md)。
+本文说明旧版工作区（浏览器地址后加 `#legacy`）中绑定工作区、运行自定义图和内置模板、核对交付成果的操作。新版工程工作台的创建、编辑、运行与调试见[工程工作台](frontend/projects.md)和[工程与欢迎页](projects.md)；资源结构与命令参数分别见[后端设计](backend/backend-design.md)和[接口参考](backend/api.md)。
 
 ## 1. 建立工作区
 
