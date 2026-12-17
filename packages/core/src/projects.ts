@@ -9,6 +9,13 @@ import { builtins, defaultGrants, type Library } from './catalog';
 import { handlers, type Extensions } from './handlers';
 import type {
   Catalog,
+  LibraryAgent,
+  LibraryAgentImport,
+  LibraryAgentPublish,
+  LibraryAgentRemove,
+  LibraryAgentRemoveResult,
+  LibraryModule,
+  LibraryReference,
   MissingDependency,
   MovePreview,
   ProjectContext,
@@ -78,6 +85,49 @@ export type AgentUpdate = { value: AgentDefinition; expectedVersion: number; not
 type Role = { id: string; version: number; value: AgentDefinition; project: boolean };
 
 const bundledTemplates = fileURLToPath(new URL('../../../templates', import.meta.url));
+const agentDefinitionKeys = [
+  'name',
+  'description',
+  'tags',
+  'systemPrompt',
+  'model',
+  'tools',
+  'optionalTools',
+  'maxSteps',
+  'enableFinishTask',
+  'maxOutput',
+  'temperature',
+  'context',
+  'resultBudget',
+  'parallel',
+] as const;
+
+/** Keep only portable AgentDefinition fields; local bookkeeping never leaves a project. */
+function portableAgent(value: AgentDefinition): AgentDefinition {
+  const source = value as unknown as Record<string, unknown>;
+  const out: Record<string, unknown> = {};
+  for (const key of agentDefinitionKeys)
+    if (Object.hasOwn(source, key)) out[key] = structuredClone(source[key]);
+  return out as unknown as AgentDefinition;
+}
+
+function rewriteAgentReferences(
+  graph: Graph | undefined,
+  from: string,
+  to: string,
+  projectVersion?: number,
+) {
+  if (!Array.isArray(graph?.nodes)) return;
+  for (const node of graph.nodes) {
+    if (node?.type === 'subgraph' && node.config?.graph)
+      rewriteAgentReferences(node.config.graph as Graph, from, to, projectVersion);
+    if (node?.type !== 'agent' || node.config?.template !== from) continue;
+    const config: Record<string, unknown> = { ...node.config, template: to };
+    if (projectVersion !== undefined) config.version = projectVersion;
+    else delete config.version;
+    node.config = config;
+  }
+}
 
 /**
  * Owns project directories: `.weave/` manifests, versioned resources, run mirrors, template
@@ -692,7 +742,7 @@ export class Projects {
   createWorkflow(projectId: string, input: WorkflowCreate): Resource<Workflow> {
     const { path } = this.locate(projectId);
     const value = this.workflowValue(input?.value);
-    this.deps.validate(projectId, value.graph, 'draft');
+    this.validateDraft(projectId, value.graph);
     return this.saveResource<Workflow>(path, 'workflow', {
       id: input?.id,
       value,
@@ -703,7 +753,7 @@ export class Projects {
   updateWorkflow(projectId: string, workflowId: string, input: WorkflowUpdate): Resource<Workflow> {
     const { path } = this.locate(projectId);
     const value = this.workflowValue(input?.value);
-    this.deps.validate(projectId, value.graph, 'draft');
+    this.validateDraft(projectId, value.graph);
     this.versionNumber(input?.expectedVersion);
     return this.saveResource<Workflow>(path, 'workflow', {
       id: safeId(workflowId),
@@ -747,9 +797,331 @@ export class Projects {
     return this.deleteResource(path, 'agent', agentId, expectedVersion);
   }
 
+  // ---------------------------------------------------------------------------
+  // Project library: merged agents/modules, copy/publish, references and removal
+  // ---------------------------------------------------------------------------
+
+  private libraryAgentHistory() {
+    const latest = this.deps.db.list<AgentDefinition>('agent-templates');
+    return latest.map((row) => {
+      const versions: number[] = [];
+      const rows: { version: number; value: AgentDefinition }[] = [];
+      for (let version = 1; version <= row.version; version++) {
+        const entry = this.deps.db.resource<AgentDefinition>('agent-templates', row.id, version);
+        if (!entry || entry.deleted) continue;
+        versions.push(entry.version);
+        rows.push({ version: entry.version, value: entry.value });
+      }
+      return {
+        id: row.id,
+        builtIn: rows.some((entry) => !!(entry.value as { builtIn?: unknown })?.builtIn),
+        versions,
+        rows,
+      };
+    });
+  }
+
+  private workflowReferences(path: string) {
+    const agents = new Map<string, LibraryReference[]>();
+    const modules = new Map<string, LibraryReference[]>();
+    const add = (target: Map<string, LibraryReference[]>, id: string, reference: LibraryReference) => {
+      const list = target.get(id) ?? [];
+      list.push(reference);
+      target.set(id, list);
+    };
+    for (const workflow of this.resources<Workflow>(path, 'workflow')) {
+      const workflowName = workflow.value.name || workflow.id;
+      const visit = (graph: Graph | undefined) => {
+        if (!Array.isArray(graph?.nodes)) return;
+        for (const node of graph.nodes) {
+          if (node?.type === 'subgraph' && node.config?.graph) visit(node.config.graph as Graph);
+          if (node?.type === 'agent') {
+            const template = node.config?.template;
+            if (typeof template !== 'string' || !template) continue;
+            const rawVersion = node.config?.version;
+            const version =
+              rawVersion != null && Number.isSafeInteger(Number(rawVersion))
+                ? Number(rawVersion)
+                : undefined;
+            add(agents, template, {
+              workflowId: workflow.id,
+              workflowName,
+              nodeId: node.id,
+              ...(typeof node.label === 'string' && node.label ? { label: node.label } : {}),
+              ...(version !== undefined ? { version } : {}),
+            });
+          } else if (node?.type === 'module') {
+            const name = node.config?.name;
+            if (typeof name !== 'string' || !name.trim()) continue;
+            const rawVersion = node.config?.implementation;
+            const version =
+              rawVersion != null && Number.isSafeInteger(Number(rawVersion))
+                ? Number(rawVersion)
+                : undefined;
+            add(modules, name.trim(), {
+              workflowId: workflow.id,
+              workflowName,
+              nodeId: node.id,
+              ...(typeof node.label === 'string' && node.label ? { label: node.label } : {}),
+              ...(version !== undefined ? { version } : {}),
+            });
+          }
+        }
+      };
+      visit(workflow.value?.graph);
+    }
+    return { agents, modules };
+  }
+
+  libraryAgents(projectId: string): { agents: LibraryAgent[] } {
+    const { path } = this.locate(projectId);
+    const references = this.workflowReferences(path).agents;
+    const projectFiles = listResourceFiles<AgentDefinition>(path, 'agent');
+    const projectIds = new Set(projectFiles.map((file) => file.id));
+    const agents: LibraryAgent[] = [];
+    for (const file of projectFiles) {
+      const latest = latestVersion(file);
+      const value = latest.value;
+      agents.push({
+        id: file.id,
+        name: value.name || file.name || file.id,
+        scope: 'project',
+        version: latest.version,
+        versions: file.versions.map((entry) => entry.version).sort((a, b) => a - b),
+        ...(typeof value.model === 'string' && value.model ? { modelId: value.model } : {}),
+        references: references.get(file.id) ?? [],
+      });
+    }
+    for (const history of this.libraryAgentHistory()) {
+      if (!history.rows.length) continue;
+      const latest = history.rows[history.rows.length - 1];
+      const overridden = projectIds.has(history.id);
+      agents.push({
+        id: history.id,
+        name: latest.value.name || history.id,
+        scope: history.builtIn ? 'builtin' : 'global',
+        version: latest.version,
+        versions: history.versions,
+        ...(history.builtIn ? { builtIn: true } : {}),
+        ...(typeof latest.value.model === 'string' && latest.value.model
+          ? { modelId: latest.value.model }
+          : {}),
+        references: overridden ? [] : (references.get(history.id) ?? []),
+      });
+    }
+    return { agents };
+  }
+
+  importAgent(projectId: string, input: LibraryAgentImport): Resource<AgentDefinition> {
+    if (!input || typeof input !== 'object' || Array.isArray(input)) throw Error('INVALID_AGENT_TEMPLATE');
+    const sourceId = safeId(input.id);
+    if (input.scope !== 'builtin' && input.scope !== 'global') throw Error('INVALID_SCOPE');
+    const { path } = this.locate(projectId);
+    const history = this.libraryAgentHistory().find((row) => row.id === sourceId);
+    if (!history) throw Error('RESOURCE_NOT_FOUND agent-templates/' + sourceId);
+    if ((input.scope === 'builtin') !== history.builtIn)
+      throw Error('RESOURCE_NOT_FOUND agent-templates/' + sourceId);
+    let source: { version: number; value: AgentDefinition } | undefined;
+    if (input.version !== undefined) {
+      const version = this.versionNumber(input.version);
+      source = history.rows.find((entry) => entry.version === version);
+    } else {
+      source = history.rows[history.rows.length - 1];
+    }
+    if (!source)
+      throw Error(
+        'RESOURCE_NOT_FOUND agent-templates/' +
+          sourceId +
+          (input.version !== undefined ? '@' + String(input.version) : ''),
+      );
+    const targetId = input.targetId !== undefined ? safeId(input.targetId) : sourceId;
+    const existing = readResourceFile<AgentDefinition>(path, 'agent', targetId);
+    if (existing) throw new Conflict('AGENT_EXISTS', latestVersion(existing).version);
+    const explicitName = input.name !== undefined;
+    let name = source.value.name;
+    if (explicitName) {
+      if (typeof input.name !== 'string' || !input.name.trim()) throw Error('INVALID_RESOURCE');
+      name = input.name.trim();
+    }
+    if (!explicitName) {
+      const clash = listResourceFiles<AgentDefinition>(path, 'agent').some(
+        (file) => (latestVersion(file).value.name ?? '').trim() === (name ?? '').trim(),
+      );
+      if (clash) throw new Conflict('NAME_CONFLICT');
+    }
+    const value = portableAgent({ ...source.value, name });
+    return this.saveResource<AgentDefinition>(path, 'agent', {
+      id: targetId,
+      value,
+      note: `从${input.scope === 'builtin' ? '内置' : '全局'}角色 ${sourceId} v${source.version} 复制`,
+    });
+  }
+
+  publishAgent(projectId: string, input: LibraryAgentPublish): Resource<AgentDefinition> {
+    if (!input || typeof input !== 'object' || Array.isArray(input)) throw Error('INVALID_AGENT_TEMPLATE');
+    this.locate(projectId);
+    const agentId = safeId(input.agentId);
+    const source =
+      input.version !== undefined
+        ? this.resource<AgentDefinition>(projectId, 'agent', agentId, this.versionNumber(input.version))
+        : this.resource<AgentDefinition>(projectId, 'agent', agentId);
+    const globalId = input.globalId !== undefined ? safeId(input.globalId) : agentId;
+    let expectedVersion: number | undefined;
+    if (input.expectedVersion !== undefined) expectedVersion = this.versionNumber(input.expectedVersion);
+    const current = this.deps.db.resource<AgentDefinition>('agent-templates', globalId);
+    if (current && !current.deleted && (current.value as { builtIn?: unknown })?.builtIn)
+      throw Error('BUILTIN_READ_ONLY');
+    let expected: number;
+    if (!current) {
+      expected = 0;
+    } else if (current.deleted) {
+      throw new Conflict('GLOBAL_EXISTS ' + globalId, current.version);
+    } else {
+      if (expectedVersion === undefined)
+        throw new Conflict('GLOBAL_EXISTS ' + (current.value.name || globalId), current.version);
+      if (expectedVersion !== current.version) throw new Conflict('VERSION_CONFLICT', current.version);
+      expected = expectedVersion;
+    }
+    const value = portableAgent(source.value);
+    if (input.name !== undefined) {
+      if (typeof input.name !== 'string' || !input.name.trim()) throw Error('INVALID_RESOURCE');
+      value.name = input.name.trim();
+    }
+    const published = this.deps.library.publish(
+      'agent-templates',
+      value,
+      globalId,
+      expected,
+    ) as unknown as Versioned<AgentDefinition>;
+    return { id: published.id, version: published.version, value: published.value };
+  }
+
+  agentReferences(projectId: string, agentIdInput: string) {
+    const { path } = this.locate(projectId);
+    const agentId = safeId(agentIdInput);
+    const project = readResourceFile<AgentDefinition>(path, 'agent', agentId);
+    const global = this.deps.db.resource<AgentDefinition>('agent-templates', agentId);
+    if (!project && (!global || global.deleted)) throw Error('RESOURCE_NOT_FOUND agent/' + agentId);
+    return {
+      agentId,
+      references: this.workflowReferences(path).agents.get(agentId) ?? [],
+    };
+  }
+
+  removeAgent(
+    projectId: string,
+    agentIdInput: string,
+    input: LibraryAgentRemove = {},
+  ): LibraryAgentRemoveResult {
+    const { path } = this.locate(projectId);
+    const agentId = safeId(agentIdInput);
+    const file = readResourceFile<AgentDefinition>(path, 'agent', agentId);
+    if (!file) throw Error('RESOURCE_NOT_FOUND agent/' + agentId);
+    const latest = latestVersion(file);
+    let expected: number | undefined;
+    if (input?.expectedVersion !== undefined) expected = this.versionNumber(input.expectedVersion);
+    if (expected !== undefined && latest.version !== expected)
+      throw new Conflict('VERSION_CONFLICT', latest.version);
+    const references = this.workflowReferences(path).agents.get(agentId) ?? [];
+    let replacementId: string | undefined;
+    if (input?.replacementId !== undefined) {
+      if (typeof input.replacementId !== 'string' || !input.replacementId.trim())
+        throw Error('INVALID_REPLACEMENT');
+      replacementId = safeId(input.replacementId);
+      if (replacementId === agentId) throw Error('INVALID_REPLACEMENT');
+    }
+    let replacementVersion: number | undefined;
+    if (replacementId) {
+      const projectReplacement = readResourceFile<AgentDefinition>(path, 'agent', replacementId);
+      if (projectReplacement) {
+        replacementVersion = latestVersion(projectReplacement).version;
+      } else {
+        const global = this.deps.db.resource<AgentDefinition>('agent-templates', replacementId);
+        if (!global || global.deleted) throw Error('RESOURCE_NOT_FOUND agent-templates/' + replacementId);
+      }
+    }
+    const updated: { id: string; version: number }[] = [];
+    if (references.length) {
+      if (!replacementId) {
+        const affected = references
+          .map((reference) => reference.workflowId + ':' + reference.nodeId)
+          .join(', ');
+        throw new Conflict('AGENT_REFERENCED ' + affected);
+      }
+      const affected = new Set(references.map((reference) => reference.workflowId));
+      for (const workflow of this.resources<Workflow>(path, 'workflow')) {
+        if (!affected.has(workflow.id)) continue;
+        const next = structuredClone(workflow.value);
+        rewriteAgentReferences(next.graph, agentId, replacementId, replacementVersion);
+        const saved = this.saveResource<Workflow>(path, 'workflow', {
+          id: workflow.id,
+          value: next,
+          expectedVersion: workflow.version,
+          note: `将角色 ${agentId} 的引用替换为 ${replacementId}`,
+        });
+        updated.push({ id: workflow.id, version: saved.version });
+      }
+    }
+    this.deleteResource(path, 'agent', agentId, expected);
+    return { id: agentId, deleted: true, workflows: updated };
+  }
+
+  libraryModules(projectId: string): { modules: LibraryModule[] } {
+    const { path } = this.locate(projectId);
+    const references = this.workflowReferences(path).modules;
+    const projectFiles = listResourceFiles<ProjectModule>(path, 'module');
+    const projectById = new Map(projectFiles.map((file) => [file.id, file]));
+    const modules: LibraryModule[] = [];
+    const addProject = (file: ProjectResourceFile<ProjectModule>) => {
+      const latest = latestVersion(file);
+      modules.push({
+        id: file.id,
+        name: typeof latest.value?.name === 'string' && latest.value.name ? latest.value.name : file.id,
+        scope: 'project',
+        version: latest.version,
+        references: references.get(file.id) ?? [],
+      });
+    };
+    for (const [id, handler] of Object.entries(this.deps.extensions?.modules?.() ?? {}) as [
+      string,
+      { title?: string; version: number },
+    ][]) {
+      const project = projectById.get(id);
+      modules.push({
+        id,
+        name: typeof handler.title === 'string' && handler.title ? handler.title : id,
+        scope: 'builtin',
+        version: Number.isSafeInteger(handler.version) ? handler.version : 1,
+        references: project ? [] : (references.get(id) ?? []),
+      });
+    }
+    for (const file of projectFiles) addProject(file);
+    return { modules };
+  }
+
   private versionNumber(value: unknown) {
     if (!Number.isSafeInteger(value) || (value as number) < 0) throw Error('INVALID_VERSION');
     return value as number;
+  }
+
+  /**
+   * Draft saves validate structure but must not block editing a project whose dependencies are
+   * currently missing. Missing resources/models are reported by `ProjectInfo.missing` and are
+   * rejected again when the run starts.
+   */
+  private validateDraft(projectId: string, graph: Graph) {
+    try {
+      this.deps.validate(projectId, graph, 'draft');
+    } catch (error) {
+      const message = error instanceof Error ? error.message : String(error);
+      if (
+        /RESOURCE_NOT_FOUND|MISSING_AGENT|VERSION_UNAVAILABLE|UNKNOWN_HANDLER|TOOLS_NOT_SUPPORTED|INVALID_TEMPLATE|MODEL_NOT_FOUND|PROVIDER_NOT_FOUND|MISSING_CREDENTIAL/.test(
+          message,
+        )
+      )
+        return;
+      throw error;
+    }
   }
 
   private saveResource<T extends { name: string }>(
@@ -932,18 +1304,46 @@ export class Projects {
     const projectsAgents = new Map(
       listResourceFiles<AgentDefinition>(path, 'agent').map((file) => [file.id, file]),
     );
+    const moduleHandlers = this.deps.extensions?.modules?.() ?? {};
     const referenced: { id: string; version?: number }[] = [];
+    const moduleReferenced: string[] = [];
+    const inlineRoles: { id: string; value: AgentDefinition }[] = [];
     const visit = (graph: Graph | undefined) => {
       if (!Array.isArray(graph?.nodes)) return;
       for (const node of graph.nodes) {
         if (node?.type === 'subgraph' && node.config?.graph) visit(node.config.graph as Graph);
+        if (node?.type === 'module') {
+          const name = node.config?.name;
+          if (typeof name === 'string' && name.trim()) {
+            const moduleName = name.trim();
+            moduleReferenced.push(moduleName);
+            const form = Object.hasOwn(moduleHandlers, moduleName)
+              ? moduleHandlers[moduleName]?.form
+              : undefined;
+            if (form && typeof form === 'object') {
+              for (const [key, raw] of Object.entries(form as Record<string, unknown>)) {
+                const field = raw as { resource?: unknown; default?: unknown } | null;
+                if (field?.resource !== 'agent-templates') continue;
+                const value = Object.hasOwn(node.config ?? {}, key) ? node.config?.[key] : field.default;
+                for (const template of Array.isArray(value) ? value : [value])
+                  if (typeof template === 'string' && template.trim())
+                    referenced.push({ id: template.trim() });
+              }
+            }
+          }
+          continue;
+        }
         if (node?.type !== 'agent') continue;
         const template = node.config?.template;
-        if (typeof template !== 'string' || !template) continue;
-        const rawVersion = node.config?.version;
-        const version =
-          rawVersion != null && Number.isSafeInteger(Number(rawVersion)) ? Number(rawVersion) : undefined;
-        referenced.push({ id: template, version });
+        if (typeof template === 'string' && template) {
+          const rawVersion = node.config?.version;
+          const version =
+            rawVersion != null && Number.isSafeInteger(Number(rawVersion)) ? Number(rawVersion) : undefined;
+          referenced.push({ id: template, version });
+        } else if (node.config?.definition && typeof node.config.definition === 'object') {
+          const definition = node.config.definition as AgentDefinition;
+          inlineRoles.push({ id: node.id, value: definition });
+        }
       }
     };
     for (const workflow of this.resources<Workflow>(path, 'workflow')) visit(workflow.value?.graph);
@@ -1003,21 +1403,30 @@ export class Projects {
       const found = projectRole(file);
       if (found) roles.set(`p|${found.id}|${found.version}`, found);
     }
-    for (const role of roles.values()) {
-      const modelId = role.value.model ?? (role.project ? manifest.defaultModelId : undefined) ?? 'default';
+    const checkRole = (roleId: string, value: AgentDefinition, project: boolean) => {
+      const modelId = value.model ?? (project ? manifest.defaultModelId : undefined) ?? 'default';
       const model = models.get(modelId);
       if (!model) {
-        add('model', modelId, `MODEL_NOT_FOUND ${role.id}`);
-        continue;
+        add('model', modelId, `MODEL_NOT_FOUND ${roleId}`);
+        return;
       }
+      if (model.value.tools === false && value.tools?.length)
+        add('model', modelId, `MODEL_TOOLS_UNSUPPORTED ${roleId}`);
       const provider = providers.get(model.value.providerId);
       if (!provider) {
-        add('model', modelId, `PROVIDER_NOT_FOUND ${role.id}`);
-        continue;
+        add('model', modelId, `PROVIDER_NOT_FOUND ${roleId}`);
+        return;
       }
       if (!this.deps.hasClientFixture() && !this.deps.library.credential(provider.id, provider.value))
         add('credential', provider.id, `MISSING_CREDENTIAL ${modelId}`);
-    }
+    };
+    for (const role of roles.values()) checkRole(role.id, role.value, role.project);
+    for (const role of inlineRoles) checkRole(role.id, role.value, false);
+    const availableModules = new Set<string>();
+    for (const id of Object.keys(moduleHandlers)) availableModules.add(id);
+    for (const file of listResourceFiles<ProjectModule>(path, 'module')) availableModules.add(file.id);
+    for (const name of moduleReferenced)
+      if (!availableModules.has(name)) add('module', name, 'MODULE_NOT_FOUND');
     return out;
   }
 

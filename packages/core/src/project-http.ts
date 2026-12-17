@@ -122,6 +122,29 @@ export function projectRoutes(api: Router, service: Service) {
     ),
   );
 
+  api.get('/projects/:id/library/agents', (req, res) =>
+    send(res, projects.libraryAgents(String(req.params.id))),
+  );
+  api.post('/projects/:id/library/agents/import', (req, res) =>
+    send(res, projects.importAgent(String(req.params.id), req.body ?? {})),
+  );
+  api.post('/projects/:id/library/agents/publish', (req, res) =>
+    send(res, projects.publishAgent(String(req.params.id), req.body ?? {})),
+  );
+  api.get('/projects/:id/library/agents/:agentId/references', (req, res) =>
+    send(res, projects.agentReferences(String(req.params.id), String(req.params.agentId))),
+  );
+  api.post('/projects/:id/library/agents/:agentId/remove', (req, res) =>
+    send(res, projects.removeAgent(String(req.params.id), String(req.params.agentId), req.body ?? {})),
+  );
+  api.get('/projects/:id/library/modules', (req, res) =>
+    send(res, projects.libraryModules(String(req.params.id))),
+  );
+
+  api.post('/providers/:id/test', async (req, res) => {
+    send(res, await service.testProvider(String(req.params.id), req.body ?? {}));
+  });
+
   api.post('/projects/:id/validate', (req, res) =>
     send(res, service.validateProject(String(req.params.id), req.body?.graph)),
   );
