@@ -85,3 +85,11 @@
 | `FAST_FORWARD_REQUIRED` | 当前 HEAD 不是受审提交的祖先 |
 
 应用只允许快进，不会自动暂存、贮藏或推送。若返回 `GIT_RESULT_UNKNOWN`，先核对现场，再按[仓库写入边界](backend-design.md#4-执行目录)处理。
+
+## 12. 工程、资源库与连接测试
+
+工程路由以 `/api/v1/projects` 开头。创建、打开、最近记录、目录迁移、工作流/角色资源、运行表单、运行启动与历史由 [Core 工程层](../../packages/core/README.md#工程目录与工程-api)维护，路径和请求形状以该表为准。工程目录、本机状态和迁移行为见[工程与欢迎页](../projects.md)。
+
+资源库接口 `GET /projects/:id/library/agents` 和 `/modules` 合并工程、用户全局与内置资源，返回作用域、版本和引用位置。`import` 把内置/全局角色复制到工程，`publish` 把工程角色发布为全局或追加版本；`id`、名称与版本冲突分别返回 `AGENT_EXISTS`、`NAME_CONFLICT`、`GLOBAL_EXISTS`、`VERSION_CONFLICT` 或 `BUILTIN_READ_ONLY`。删除被引用工程角色返回 `AGENT_REFERENCED`，带 `replacementId` 时重写受影响工作流后再删除。`ProjectInfo.missing` 每次读取重新计算角色、模型、凭据、模块和模型工具能力问题；依赖缺失允许保存为草稿，启动运行前严格校验。
+
+`POST /api/v1/providers/:id/test` 对指定模型发送一次最小请求。缺少凭据返回 HTTP 200 的 `{ok:false, code:'MISSING_CREDENTIAL', requestSent:false}`；失败码包括 `AUTH_FAILED`、`MODEL_OR_ADDRESS_NOT_FOUND`、`ADDRESS_UNREACHABLE`、`CAPABILITY_MISMATCH` 和 `PROVIDER_ERROR`。响应只包含固定中文说明，不含上游错误正文或凭据。
