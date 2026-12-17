@@ -25,6 +25,8 @@ Weave 的 React 工作台。公开入口是 [ProjectApp](src/projects/ProjectApp
 
 无 hash 时挂载 `ProjectApp` 的欢迎页；`#project/<工程 ID>/workflow/<工作流 ID>` 进入工程编辑外壳。工程标识和当前工作流保存在 hash 中，刷新后重新读取工程。首次进入 `#legacy` 时记录本机偏好，之后旧工作区路由（`#home`、`#run/...`、`#library` 等）继续显示旧版 `App`；打开欢迎页或工程路由会退出旧入口。工程外壳由[工程组件](src/projects/)和[工程 API 封装](src/api/projects.ts)组成；旧版任务、讨论、审批和交付视图仍在 [workspace](src/workspace/)、[approval](src/approval/)、[delivery](src/delivery/)、[conversation](src/conversation/) 中。
 
+Agent 节点库提供新建、复制、编辑、试运行、发布全局、查看引用和删除。编辑器包含模型、系统提示词、工具组、外部输入、上下文接口、命名输出和完整 JSON；工作流中的 Agent 节点按角色定义显示自定义端口，最终回复与命名输出可分别连线。试运行在独立实例中调用真实模型和当前工程授权的工具，展示回复、工具调用、命名输出与缺项，不产生工程运行记录。
+
 ### 从哪里开始
 
 欢迎页提供新建工程、打开已有工程、最近工程和模板预览。创建工程后进入工作台：左侧切换工作流、模型库、Agent 节点库、模块库、运行历史、工程设置和全局设置；右侧卡片提供节点、属性、上下文、资源和运行五页；底部面板提供运行日志、待处理、Agent 对话、输出与交付和问题。详细交互见[工程工作台](../../docs/frontend/projects.md)。

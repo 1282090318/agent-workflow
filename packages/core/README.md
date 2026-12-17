@@ -60,7 +60,8 @@ try {
 | `GET /projects/:id/workflows/:id/form` | 运行表单字段，包含入口端口与公开输入节点 |
 | `POST /projects/:id/validate` | 整图校验；保存时由服务端做 draft 校验 |
 | `GET/POST/PUT/DELETE /projects/:id/agents[/:id]` | 工程角色定义与版本 |
-| `GET /projects/:id/library/agents` | 合并工程、全局与内置角色，返回作用域、版本、引用位置 |
+| `POST /projects/:id/agents/test` | 用当前定义或已保存角色试运行，返回工具、回复、命名输出与缺项；不写运行记录 |
+| `GET /projects/:id/library/agents` | 合并工程、全局与内置角色，返回作用域、版本、引用位置和最新定义 |
 | `POST /projects/:id/library/agents/import`、`publish` | 从内置/全局复制到工程，或把工程角色发布到全局；处理 id、名称与版本冲突 |
 | `GET /projects/:id/library/agents/:id/references`、`POST .../remove` | 查看引用；被引用时要求替换角色或取消，替换后重写工作流版本 |
 | `GET /projects/:id/library/modules` | 内置与工程模块及工作流引用位置 |
@@ -75,6 +76,12 @@ try {
 工程角色保存在 `.weave/agents/`，全局与内置角色保存在本机 `agent-templates`。`projects.libraryAgents` 同时返回两类条目：工程与全局同 id 时两者都列出，引用位置归实际生效的工程副本；`import` 复制时接受 `targetId` 与 `name` 用于解决 id 或同名冲突，`publish` 以 `expectedVersion` 区分新建与追加版本，内置资源只读。删除工程角色前先查看引用；`remove` 没有替换角色时拒绝被引用的删除，带替换角色时为每个受影响工作流发布新版本并更新引用。`ProjectInfo.missing` 每次读取都重新计算角色、模型、凭据、模块和模型工具能力等问题；保存工作流时依赖缺失允许作为草稿保存，运行前严格校验。
 
 `POST /providers/:id/test` 接收 `modelId` 或候选 `model`。缺少凭据时不发送请求并返回 `requestSent:false`；有 fixture 客户端时优先检查凭据，凭据存在才使用 fixture 或真实客户端，请求只发送一条 `ping` 和 16 Token 输出上限。失败码分为 `AUTH_FAILED`、`MODEL_OR_ADDRESS_NOT_FOUND`、`ADDRESS_UNREACHABLE`、`CAPABILITY_MISMATCH` 与 `PROVIDER_ERROR`；响应、日志和错误详情不包含上游错误正文或凭据。
+
+### Agent 定义、节点端口与试运行
+
+`AgentDefinition` 可声明 `inputs`（外部输入）、`outputs`（命名输出）、`contexts`（上下文接口）和 `agentManage`。Agent 节点端口由当前角色定义推导：有自定义输入时不再提供默认 `task` 输入，否则使用 `{task: 'String'}`；上下文接口追加为 `Context?`。有自定义输出时输出为 `text` 加各命名输出，否则保留 `{text, data}`。默认 `task` 和自定义必填输入在缺少值时由 `agentTask` 报 `MISSING_REQUIRED_INPUT`；多个输入以 `task` 为主任务，其余输入以 JSON 附在任务末尾。
+
+Agent 通过结束工具 `finish_task({outputs})` 提交命名输出；`outputs` 的键必须已声明，未提交的必填输出由节点输出校验报 `MISSING_REQUIRED_OUTPUT`。`Service.testAgent(projectId, {definition?, agentId?, version?, inputs?})` 使用独立实例和真实工具授权试运行：definition 优先于保存角色；模型优先取角色模型，否则取工程默认模型，再取本机 `default`。试运行按当前工程 grants 判定工具；需要审批的调用不自动批准，用户提问与核对不等待，均以工具错误返回模型。试运行不创建 Run/Job、不写 `.weave/runs`，文件与已允许的 Shell 仍产生真实效果；结束后关闭 Shell 进程。
 
 ## 运行与恢复
 

@@ -10,7 +10,7 @@ Status: implemented
 
 资源库按作用域合并展示，工程文件只保存可移植字段，本机连接和授权留在机器级存储。
 
-- `GET /projects/:id/library/agents` 合并工程、用户全局和内置角色，返回作用域、全部版本、模型和引用位置。工程与全局同 ID 时两者都保留；工程副本在实际运行中覆盖全局，引用位置归工程，被覆盖的全局条目引用为空。模块库按同样方式合并内置模块和工程模块。
+- `GET /projects/:id/library/agents` 合并工程、用户全局和内置角色，返回作用域、全部版本、模型、引用位置和当前定义 `value`。工程与全局同 ID 时两者都保留；工程副本在实际运行中覆盖全局，引用位置归工程，被覆盖的全局条目引用为空。模块库按同样方式合并内置模块和工程模块。
 - `import` 把内置/全局角色复制到工程，`targetId` 与 `name` 用于解决 ID 或同名冲突；`publish` 把工程角色发布到全局，按 `expectedVersion` 新建或追加版本，内置资源只读，冲突返回 `AGENT_EXISTS`、`NAME_CONFLICT`、`GLOBAL_EXISTS` 或 `VERSION_CONFLICT`。复制和发布只写入 `AgentDefinition` 可移植字段，凭据字段被拒绝。
 - 删除工程角色前先检查引用；没有替换角色时返回 `AGENT_REFERENCED` 并列出位置，带 `replacementId` 时为每个受影响工作流发布新版本并把引用改到替换角色，再删除原角色。替换为工程角色时写入当前版本，替换为全局/内置角色时去掉固定版本。工作流改写不做草稿校验以免阻塞修复。
 - 模型和供应商保存在本机；工程只保存默认模型 ID。凭据保存在本机状态目录，权限 0600，不进入工程文件、资源导出、运行记录或错误详情。`POST /providers/:id/test` 发送一次 `ping` 最小请求，缺凭据时返回 `requestSent:false` 且不调用客户端；失败按 `AUTH_FAILED`、`MODEL_OR_ADDRESS_NOT_FOUND`、`ADDRESS_UNREACHABLE`、`CAPABILITY_MISMATCH` 与 `PROVIDER_ERROR` 分类，响应只带固定中文说明。
