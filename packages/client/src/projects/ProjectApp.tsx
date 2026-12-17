@@ -3,6 +3,7 @@ import 'bootstrap-icons/font/bootstrap-icons.css';
 import '@xyflow/react/dist/style.css';
 import '../theme/tokens.css';
 import '../theme/base.css';
+import '../theme/views.css';
 import '../layout/responsive.css';
 import '../workflow/canvas.css';
 import '../primitives/markdown-text.css';

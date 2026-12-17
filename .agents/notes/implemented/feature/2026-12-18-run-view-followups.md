@@ -8,10 +8,12 @@ Status: implemented
 
 ## Decision
 
+受审文件读取不依赖 SSE。文件历史直接读取仓库接口，实时运行断线时暂停刷新。导出重试仍要求运行在本机数据库中且连接正常。
+
 - **文件历史交付回退**：[Projects.readRunAnywhere](../../../../packages/core/src/projects.ts)按运行 ID 遍历本机已知工作区，读取 `.weave/runs/<runId>.json`，并以工程目录清单为外部事实来源校验 `manifest.id`、工作区 ID、文件 `id/projectId` 与快照 `workspaceId`；缺失、失效、解析失败或伪造的跨工程文件被忽略。[Service](../../../../packages/core/src/service.ts) 构造仓库加载器时先查 SQLite，查不到再惰性回退到该查找；只有仓库/交付读取与应用使用回退，运行快照、控制、交互回答与恢复仍要求 SQLite 记录，避免文件历史运行被误认为可控制。
 - **弹窗内改选重跑目标**：[RerunDialog](../../../../packages/client/src/run/RerunDialog.tsx)在预览后列出上游节点与根帧节点选择，可直接切换目标并重新预览；目标槽从根帧 `slots` 按节点解析，缺少根帧槽的条目标记禁用原因。切换保留单节点试跑勾选、清空未提交的输入与 JSON、用旧令牌使在途预览失效；`onTargetChange` 可选通知调用方，既有 `target` 与 `onStarted` 不变。预览后的新目标使用同一 `expectedVersion`，输入覆盖仍按后端语义合并。
 - **轨迹增量分页**：[useRunTrace](../../../../packages/client/src/run/useRunTrace.ts)改为按游标分页：首次取 100 条，`loadMore` 用服务端 `next` 作为 `after` 追加下一页，单页不超过服务端上限 500，直到 `more=false`；手动刷新、筛选变化与切换运行重置到第一页；实时刷新只重载已加载窗口并按 ID 去重，避免每次快照更新丢失分页进度。加载更多失败保留已加载记录并显示错误，页脚显示已加载数量与剩余状态。
-- **讨论工具使用项目轨迹**：[Discussion](../../../../packages/client/src/conversation/Discussion.tsx)增加可选 `fetchTrace` 回调，工具展开通过 `loadDiscussionTools` 取数；未传入时仍调用全局 `api.trace`，旧版运行页调用方式不变。运行视图传入基于 `projects.trace(projectId, runId, {node, invocation})` 的实现，使只读历史运行也能查看每次发言的工具调用。
+- 讨论组件通过必填的 `fetchTrace` 回调读取工程轨迹，文件历史与实时运行共用同一路径。
 - **工作区授权设置**单独记录在[工程设置授权](2026-12-18-workspace-grants-settings.md)，与上述运行视图收尾互不依赖。
 
 ## Alternatives considered
@@ -21,7 +23,7 @@ Status: implemented
 - 为交付文件新增项目路由前缀：语义清楚，但客户端交付组件、旧运行页与测试都会分叉；改为在仓库加载器处回退，沿用既有全局交付路由。
 - 保留“关闭弹窗后在画布改选节点”：代码最少，但缺少输入/文件的用户需要多次往返；改为弹窗内直接改选，输入清空并重新预览。
 - 把 500 条上限直接放大并用一次请求取回：服务端单页仍限 500 且大结果解析/渲染成本高；改为游标分页与显式“加载更多”，保留当前已加载内容。
-- 为讨论工具另写项目轨迹组件：会复制讨论渲染、草稿与局部工具状态；改为注入可选取数函数，旧调用保持兼容。
+- 为讨论工具另写项目轨迹组件：会复制讨论渲染、草稿与局部工具状态；改为注入工程取数函数。
 
 ## Consequences
 
@@ -29,4 +31,4 @@ Status: implemented
 
 ## Testing
 
-[file-delivery.test.ts](../../../../tests/integration/file-delivery.test.ts)覆盖 `readRunAnywhere` 对伪造/跨工程/失效路径的拒绝，以及无 DB 记录的历史运行经交付路由读取差异、文件、下载、预览并按确认应用；[acceptance.test.ts](../../../../tests/integration/acceptance.test.ts)覆盖任务 12 的双工程隔离、无模型/无 Git 文本流程迁移重跑、模板工程资源与项目级等待恢复。[runLogic.test.ts](../../../../packages/client/tests/runLogic.test.ts)覆盖上游槽解析/缺失槽禁用/切换草稿、650 条轨迹分页与刷新窗口合并；[runView.test.ts](../../../../packages/client/tests/runView.test.ts)覆盖上游选择列表渲染；[runDiscussion.test.ts](../../../../packages/client/tests/runDiscussion.test.ts)覆盖 `fetchTrace` 与旧全局调用两条路径；[projectSettings.test.ts](../../../../packages/client/tests/projectSettings.test.ts)覆盖授权设置字段。
+[file-delivery.test.ts](../../../../tests/integration/file-delivery.test.ts)覆盖 `readRunAnywhere` 对伪造/跨工程/失效路径的拒绝，以及无 DB 记录的历史运行经交付路由读取差异、文件、下载、预览并按确认应用；[acceptance.test.ts](../../../../tests/integration/acceptance.test.ts)覆盖任务 12 的双工程隔离、无模型/无 Git 文本流程迁移重跑、模板工程资源与项目级等待恢复。[runLogic.test.ts](../../../../packages/client/tests/runLogic.test.ts)覆盖上游槽解析/缺失槽禁用/切换草稿、650 条轨迹分页与刷新窗口合并；[runView.test.ts](../../../../packages/client/tests/runView.test.ts)覆盖上游选择列表渲染；[projectSettings.test.ts](../../../../packages/client/tests/projectSettings.test.ts)覆盖授权设置字段。

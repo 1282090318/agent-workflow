@@ -44,7 +44,7 @@ function decode(value: string) {
 
 export function parseHash(hash: string): ProjectRoute {
   const raw = (hash.startsWith('#') ? hash.slice(1) : hash).replace(/^\/+/, '');
-  if (!raw || raw === 'welcome' || raw.startsWith('legacy')) return { screen: 'welcome' };
+  if (!raw || raw === 'welcome') return { screen: 'welcome' };
   const parts = raw.split('/');
   if (parts[0] !== 'project' || !parts[1]) return { screen: 'welcome' };
   const projectId = decode(parts[1]);

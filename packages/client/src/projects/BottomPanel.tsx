@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
-import type { ProjectInfo, Snapshot, Trace, Values } from '@weave/core/public';
+import type { ProjectInfo, Trace, Values } from '@weave/core/public';
 import { request, status, toText, type NodeCatalog } from '../api/index';
 import { projects } from '../api/projects';
 import Icon from '../primitives/Icon';

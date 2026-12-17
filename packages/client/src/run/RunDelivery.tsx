@@ -140,9 +140,8 @@ export default function RunDelivery({
         {hasStructured && (
           <Delivery
             v={view}
-            targets={[]}
-            handoff={() => undefined}
-            online={live}
+            online={!live || online}
+            canExport={live && online}
             refresh={refresh}
             inspect={inspect}
             revision={deliveryRevision}

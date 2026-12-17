@@ -3,13 +3,7 @@ import { useState } from 'react';
 import { ReviewedFiles } from './ReviewedFiles';
 import type { Snapshot, Values } from '@weave/core/public';
 import { request, toText } from '../api/index';
-import type { targets } from './Specifications';
 import MarkdownText from '../primitives/MarkdownText';
-type Target = ReturnType<typeof targets>[number];
-export type Transfer = {
-  targets: Target[];
-  handoff: (target: Target, workspace: string, document: { id: string; version: number }) => void;
-};
 type Paper = {
   kind: string;
   id: string;
@@ -44,9 +38,8 @@ const state: Record<string, string> = {
 };
 export function Delivery({
   v,
-  targets,
-  handoff,
   online,
+  canExport,
   refresh,
   inspect,
   revision,
@@ -56,10 +49,10 @@ export function Delivery({
   inspect: (ref: string) => void;
   v: Snapshot;
   online: boolean;
+  canExport: boolean;
   refresh: () => void;
-  /** Project run views open another run in place; legacy workspace keeps hash links. */
   openRun?: (runId: string) => void;
-} & Transfer) {
+}) {
   const [busy, wait] = useState(false),
     [error, problem] = useState('');
   async function act(id: string, expectedVersion: number, action: string) {
@@ -138,31 +131,13 @@ export function Delivery({
                 <small>{a.requirementIds?.join(' · ')}</small>
               </p>
             ))}
-          {p.kind === 'design' && (
-            <div className="row">
-              {targets.map((t) => (
-                <button
-                  key={t.workflowId}
-                  disabled={!online}
-                  onClick={() => handoff(t, v.workspaceId, { id: p.id, version: p.version })}
-                >
-                  交接至{t.title}
-                </button>
-              ))}
-            </div>
-          )}
         </article>
       ))}
-      {v.handoff?.runId &&
-        (openRun ? (
-          <button type="button" className="notice" onClick={() => openRun(v.handoff!.runId!)}>
-            打开自动交接的执行任务
-          </button>
-        ) : (
-          <a className="notice" href={'#run/' + v.handoff.runId}>
-            打开自动交接的执行任务
-          </a>
-        ))}
+      {v.handoff?.runId && openRun && (
+        <button type="button" className="notice" onClick={() => openRun(v.handoff!.runId!)}>
+          打开自动交接的执行任务
+        </button>
+      )}
       {v.handoff?.error && <p role="alert">自动交接失败 · {v.handoff.error}</p>}
       {v.output?.text != null && <MarkdownText text={String(v.output.text)} />}
       {!v.output && <p>{v.reason ?? '尚未产生正式交付，已发布的文件可单独核对。'}</p>}
@@ -192,7 +167,7 @@ export function Delivery({
               }).map(([action, label]) => (
                 <button
                   key={action}
-                  disabled={!online || busy || ['queued', 'writing'].includes(s)}
+                  disabled={!canExport || busy || ['queued', 'writing'].includes(s)}
                   className={action === 'overwrite' ? 'danger' : ''}
                   onClick={() => act(row.id, row.version, action)}
                 >

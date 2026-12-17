@@ -1,30 +1,3 @@
-.handoff {
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  gap: 10px;
-  margin-top: 16px;
-  color: var(--ink-2);
-  font-size: 13px;
-}
-.handoff select {
-  border: 1px solid var(--line);
-  background: var(--surface);
-  border-radius: 8px;
-  padding: 7px 10px;
-  max-width: 75%;
-}
-.spec-picker {
-  padding: 20px;
-}
-.spec-picker.stack textarea {
-  min-height: 70px;
-  font: inherit;
-  padding: 8px 12px;
-}
-.spec-picker .quiet {
-  align-self: start;
-}
 .topic {
   width: min(720px, 100%);
   margin: 0 auto;
@@ -85,15 +58,6 @@
 .todo-body code {
   overflow-wrap: anywhere;
 }
-.main button.new-messages {
-  position: sticky;
-  bottom: 12px;
-  display: block;
-  margin: 0 auto;
-  background: var(--accent);
-  color: var(--on-accent);
-}
-
 .node-card.compact {
   width: 216px;
   height: 110px;
@@ -148,25 +112,8 @@
   box-shadow: 0 0 0 5px #0f766e38;
 }
 
-.main .node-list button {
-  border: 1px solid var(--line);
-  border-radius: 9px;
-  color: var(--ink);
-  background: var(--surface);
-  align-items: center;
-  cursor: pointer;
-}
-.main .node-list button:hover,
-.main .node-list button.picked {
-  border-color: var(--accent);
-  background: var(--accent-soft);
-}
 .node-list button small {
   text-align: right;
-}
-.composer-foot select.chip {
-  min-width: 0;
-  text-overflow: ellipsis;
 }
 .graph-key {
   margin-left: auto;

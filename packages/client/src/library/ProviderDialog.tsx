@@ -1,5 +1,5 @@
 import { useRef, useState, type FormEvent, type RefObject } from 'react';
-import type { Catalog, Provider, Resource } from '@weave/core/public';
+import type { Provider, Resource } from '@weave/core/public';
 import { providerApi } from '../api/library';
 import Icon from '../primitives/Icon';
 import { describeProjectError } from '../projects/logic';

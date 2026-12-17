@@ -3,14 +3,9 @@ import type {
   ProjectModule,
   Resource,
   Workflow,
-  Workspace as WorkspaceData,
   Catalog,
   NodeType,
-  Summary,
-  Snapshot,
-  Trace,
 } from '@weave/core/public';
-export type Workspace = Resource<WorkspaceData>;
 export type DirectoryListing = {
   path: string;
   parentPath: string | null;
@@ -107,33 +102,11 @@ export const api = {
     }>('directories?path=' + encodeURIComponent(path), undefined, 'GET', signal);
     return { directories: data.entries, path: data.path, parentPath: data.parent };
   },
-  bindWorkspace: (path: string, signal: AbortSignal) =>
-    request<Workspace>(
-      'workspaces',
-      { value: { path, name: path.split(/[/\\]/).at(-1) || path } },
-      'POST',
-      signal,
-    ),
   async catalog(): Promise<Catalog> {
     const keys = ['providers', 'models', 'agent-templates', 'workspaces', 'workflows'];
     return Object.fromEntries(await Promise.all(keys.map(async (k) => [k, await request(k)]))) as Catalog;
   },
   nodes: () => request<{ nodes: NodeType[]; operators: string[]; tools: string[] }>('node-types'),
-  runs: () => request<Summary[]>('runs'),
-  snapshot: (id: string) => request<Snapshot>('runs/' + id),
-  trace: (id: string, after = 0, node = '', invocation = '', evidence = '') =>
-    request<{ entries: Trace[]; more: boolean; next: number }>(
-      'runs/' +
-        id +
-        '/trace?after=' +
-        after +
-        '&node=' +
-        encodeURIComponent(node) +
-        '&invocation=' +
-        encodeURIComponent(invocation) +
-        '&evidence=' +
-        encodeURIComponent(evidence),
-    ),
 };
 export type NodeCatalog = Awaited<ReturnType<typeof api.nodes>> & {
   /** Latest merged agent definitions, used to derive Agent node ports in the editor. */

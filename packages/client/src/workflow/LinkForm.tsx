@@ -2,7 +2,7 @@ import { useState } from 'react';
 import type { Edge, Graph } from '@weave/core/public';
 import type { NodeCatalog } from '../api/index';
 import { JsonField } from '../primitives/JsonField';
-import { checkEdge, ports } from './graph';
+import { ports } from './graph';
 
 export function LinkForm({
   graph,

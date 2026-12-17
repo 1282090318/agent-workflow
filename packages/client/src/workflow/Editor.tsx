@@ -10,7 +10,7 @@ import type {
   ProjectModule,
   Values,
 } from '@weave/core/public';
-import { request, type NodeCatalog } from '../api/index';
+import type { NodeCatalog } from '../api/index';
 import type { ContextResource } from '../api/projects';
 import { newContextPoolConfig } from '../projects/contextLogic';
 import Canvas, { type CanvasMemory } from './Canvas';
@@ -146,8 +146,6 @@ export default function Editor({
   contexts,
   done,
   project,
-  onDirty,
-  bindSave,
   embedded,
   visible = true,
   active = true,
@@ -160,9 +158,7 @@ export default function Editor({
   types: NodeCatalog;
   contexts?: readonly ContextResource[];
   done?: () => void;
-  project?: EditorProject;
-  onDirty?: (dirty: boolean) => void;
-  bindSave?: (save: () => Promise<boolean>) => void;
+  project: EditorProject;
   embedded?: boolean;
   visible?: boolean;
   active?: boolean;
@@ -194,18 +190,6 @@ export default function Editor({
     nestedLayout: Record<string, Point>;
   }>();
   const dirty = JSON.stringify(draft) !== JSON.stringify(initial.value);
-  const saveRef = useRef<() => Promise<boolean>>(async () => false);
-  saveRef.current = () => save('save');
-  useEffect(() => {
-    onDirty?.(dirty);
-  }, [dirty, onDirty]);
-  useEffect(() => {
-    if (!bindSave) return;
-    bindSave(() => saveRef.current());
-    return () => {
-      bindSave(async () => false);
-    };
-  }, [bindSave]);
   const stateRef = useRef(onState);
   stateRef.current = onState;
   useEffect(() => {
@@ -392,7 +376,7 @@ export default function Editor({
     return id;
   }
   function openEncapsulate() {
-    if (!project?.createModule) {
+    if (!project.createModule) {
       problem('当前环境不支持创建工程模块。');
       return;
     }
@@ -417,7 +401,7 @@ export default function Editor({
     setEncapsulation({ plan, labels, path: [...path], nestedLayout });
   }
   async function confirmEncapsulate(values: EncapsulateConfirm) {
-    if (!encapsulation || !project?.createModule)
+    if (!encapsulation || !project.createModule)
       throw Error('当前环境不支持创建工程模块。');
     const { plan, path: targetPath, nestedLayout } = encapsulation;
     const target = subgraph(draft, targetPath);
@@ -641,38 +625,25 @@ export default function Editor({
         : document.querySelector('.code-field + [role=alert]');
       if (fieldError) throw Error('请先修正配置格式。');
       if (action === 'check') {
-        if (project) await project.validate(draft.graph);
-        else await request('workflows/validate', { graph: draft.graph });
+        await project.validate(draft.graph);
         info('定义校验通过');
         return true;
       }
       // 工程保存使用 draft 校验，允许暂缺必填输入和未完成连线；运行前再严格校验。
-      if (!project) await request('workflows/validate', { graph: draft.graph });
-      if (project) {
-        if (action === 'save') {
-          const saved = await project.save(projectWorkflow(draft), initial.version);
-          project.saved(saved, 'save');
-          info('已保存版本 v' + saved.version);
-          return true;
-        }
-        const name = prompt('副本名称', draft.name + ' 副本');
-        if (!name) return false;
-        const saved = await project.copy(projectWorkflow({ ...draft, name }));
-        project.saved(saved, 'copy');
+      if (action === 'save') {
+        const saved = await project.save(projectWorkflow(draft), initial.version);
+        project.saved(saved, 'save');
+        info('已保存版本 v' + saved.version);
         return true;
       }
-      const copy = action === 'copy' || initial.value.builtIn || !initial.id;
-      const name = action === 'copy' ? prompt('副本名称', draft.name + ' 副本') : draft.name;
+      const name = prompt('副本名称', draft.name + ' 副本');
       if (!name) return false;
-      await request('workflows', {
-        value: { ...draft, name, builtIn: false },
-        ...(copy ? {} : { id: initial.id, expectedVersion: initial.version }),
-      });
-      done?.();
+      const saved = await project.copy(projectWorkflow({ ...draft, name }));
+      project.saved(saved, 'copy');
       return true;
     } catch (e) {
       const failure = e as Error & { code?: string; currentVersion?: number };
-      if (project && failure.code === 'VERSION_CONFLICT') {
+      if (failure.code === 'VERSION_CONFLICT') {
         setConflict(
           '版本已发生变化，另一处保存了更新的内容。' +
             (failure.currentVersion != null ? `最新版本为 v${failure.currentVersion}。` : '') +
@@ -687,7 +658,6 @@ export default function Editor({
     }
   }
   async function reload() {
-    if (!project) return;
     if (!confirm('重新载入会放弃本地未保存的更改，继续？')) return;
     pending(true);
     problem('');
@@ -745,7 +715,7 @@ export default function Editor({
         <button onClick={() => show('link')}>连线</button>
         <button onClick={exportJson}>导出 JSON</button>
         <button onClick={() => void save('check')}>校验</button>
-        {project?.createModule && (
+        {project.createModule && (
           <button
             disabled={busy || !canEncapsulateSelection(g, selection)}
             title="选中至少一个非开始/结束节点后可封装为模块"
@@ -754,13 +724,11 @@ export default function Editor({
             封装为模块
           </button>
         )}
-        {(project || (initial.id && !initial.value.builtIn)) && (
-          <button disabled={busy} onClick={() => void save('copy')}>
-            另存副本
-          </button>
-        )}
+        <button disabled={busy} onClick={() => void save('copy')}>
+          另存副本
+        </button>
         <button className="primary" disabled={busy} onClick={() => void save('save')}>
-          {!project && initial.value.builtIn ? '保存副本' : '保存版本'}
+          保存版本
         </button>
       </div>
       )}

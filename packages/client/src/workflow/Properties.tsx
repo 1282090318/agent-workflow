@@ -74,8 +74,6 @@ export function Properties({
     else next[key] = value;
     patch({ constants: Object.keys(next).length ? next : undefined });
   };
-  const defaultValue = <T,>(key: string): T | undefined =>
-    Object.hasOwn(c, key) ? (c[key] as T) : undefined;
   return (
     <>
       <label>

@@ -2,7 +2,7 @@ import Icon from '../primitives/Icon';
 import { useState, useLayoutEffect, useRef, useMemo } from 'react';
 import type { Values, Trace } from '@weave/core/public';
 import MarkdownText from '../primitives/MarkdownText';
-import { api, status } from '../api/index';
+import { status } from '../api/index';
 import { discussionGroups, type Live } from './discussionRows';
 
 const names: Record<string, string> = {
@@ -20,33 +20,16 @@ export type DiscussionTraceFetcher = (
   invocation: string,
 ) => Promise<{ entries: Trace[]; more: boolean }>;
 
-/**
- * Load tool rows for one discussion speech. Project run views pass a project-trace fetcher so
- * file-only historical runs work; legacy callers keep the global run trace call.
- */
-export async function loadDiscussionTools(
-  id: string,
-  node: string,
-  invocation: string,
-  fetchTrace?: DiscussionTraceFetcher,
-): Promise<{ entries: Trace[]; more: boolean }> {
-  if (fetchTrace) return fetchTrace(node, invocation);
-  const page = await api.trace(id, 0, node, invocation);
-  return { entries: page.entries, more: page.more };
-}
-
 function Tools({
-  id,
   node,
   invocation,
   open,
   fetchTrace,
 }: {
-  id: string;
   node: string;
   invocation: string;
   open: () => void;
-  fetchTrace?: DiscussionTraceFetcher;
+  fetchTrace: DiscussionTraceFetcher;
 }) {
   const [tools, set] = useState<Values[]>();
   const [more, next] = useState(false);
@@ -60,7 +43,7 @@ function Tools({
         wait(true);
         fail('');
         try {
-          const result = await loadDiscussionTools(id, node, invocation, fetchTrace);
+          const result = await fetchTrace(node, invocation);
           set(result.entries.flatMap((r) => (r.detail as { tools?: Values[] }).tools ?? []));
           next(result.more);
         } catch (e) {
@@ -102,7 +85,7 @@ export function Discussion({
   live: Live;
   phase: string;
   running: boolean;
-  fetchTrace?: DiscussionTraceFetcher;
+  fetchTrace: DiscussionTraceFetcher;
 }) {
   const key = 'weave.discussion.' + id;
   const [memory] = useState<Reading>(() => {
@@ -217,7 +200,6 @@ export function Discussion({
                   {invocation &&
                     (row.type === 'discussion.speech' || row.type === 'discussion.summary') && (
                       <Tools
-                        id={id}
                         node={row.nodeInvocationId}
                         invocation={invocation}
                         open={report}
