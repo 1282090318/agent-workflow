@@ -94,9 +94,11 @@ try {
   assert.match((await readdir(join(projA, '.weave'))).join(','), /project\.json/);
 
   // 重命名并保存新版本，检查工程文件与标签同步。
-  page.once('dialog', (dialog) => dialog.accept('主流程（已编辑）'));
   await button('工作流').click();
   await page.getByRole('menuitem', { name: '重命名当前工作流' }).click();
+  const rename = page.getByRole('dialog', { name: '重命名工作流' });
+  await rename.getByRole('textbox').fill('主流程（已编辑）');
+  await rename.getByRole('button', { name: '确认重命名' }).click();
   await page.locator('.studio-tab').filter({ hasText: '主流程（已编辑）' }).waitFor();
   await page.locator('button[title="保存当前工作流版本"]').click();
   await page.getByText(/已保存版本 v2/).waitFor();

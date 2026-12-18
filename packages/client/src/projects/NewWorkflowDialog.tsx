@@ -4,13 +4,37 @@ import { simpleError, workflowNameProblem } from './logic';
 import { useModalDialog } from './useModalDialog';
 
 type Props = {
-  trigger: RefObject<HTMLElement | null>;
+  mode?: 'create' | 'copy' | 'rename';
+  trigger?: RefObject<HTMLElement | null>;
   defaultName: string;
   onClose: () => void;
-  onCreate: (name: string) => Promise<void>;
+  onSubmitName: (name: string) => Promise<void>;
 };
 
-export default function NewWorkflowDialog({ trigger, defaultName, onClose, onCreate }: Props) {
+export default function NewWorkflowDialog({
+  mode = 'create',
+  trigger,
+  defaultName,
+  onClose,
+  onSubmitName,
+}: Props) {
+  const { title, description, submitLabel } = {
+    create: {
+      title: '新建工作流',
+      description: '新工作流使用空白图（开始 → 结束），创建后可在画布上编辑并保存版本。',
+      submitLabel: '创建工作流',
+    },
+    copy: {
+      title: '另存为副本',
+      description: '将当前草稿保存为独立工作流，原工作流保持不变。',
+      submitLabel: '保存副本',
+    },
+    rename: {
+      title: '重命名工作流',
+      description: '名称会更新到当前草稿，保存工作流后生效。',
+      submitLabel: '确认重命名',
+    },
+  }[mode];
   const dialog = useRef<HTMLDialogElement>(null);
   const input = useRef<HTMLInputElement>(null);
   const [name, setName] = useState(defaultName);
@@ -35,9 +59,9 @@ export default function NewWorkflowDialog({ trigger, defaultName, onClose, onCre
     setBusy(true);
     setProblem('');
     try {
-      await onCreate(name.trim());
+      await onSubmitName(name.trim());
     } catch (error) {
-      setProblem(simpleError(error, '无法新建工作流，请重试。'));
+      setProblem(simpleError(error, title + '失败，请重试。'));
     } finally {
       setBusy(false);
     }
@@ -53,10 +77,8 @@ export default function NewWorkflowDialog({ trigger, defaultName, onClose, onCre
     >
       <form className="proj-dialog-layout" onSubmit={submit} noValidate>
         <header className="proj-dialog-head">
-          <h2 id="proj-new-workflow-title">新建工作流</h2>
-          <p id="proj-new-workflow-description">
-            新工作流使用空白图（开始 → 结束），创建后可在画布上编辑并保存版本。
-          </p>
+          <h2 id="proj-new-workflow-title">{title}</h2>
+          <p id="proj-new-workflow-description">{description}</p>
         </header>
         <div className="proj-dialog-body">
           {problem && (
@@ -85,7 +107,7 @@ export default function NewWorkflowDialog({ trigger, defaultName, onClose, onCre
         </div>
         <footer className="proj-dialog-foot">
           <p className="proj-foot-status" role="status">
-            {busy ? '正在创建工作流…' : ''}
+            {busy ? '正在处理…' : ''}
           </p>
           <button
             type="button"
@@ -101,8 +123,8 @@ export default function NewWorkflowDialog({ trigger, defaultName, onClose, onCre
             disabled={busy}
             aria-disabled={busy || undefined}
           >
-            <Icon name="plus-lg" size={14} />
-            {busy ? '正在创建…' : '创建工作流'}
+            <Icon name={mode === 'create' ? 'plus-lg' : 'check-lg'} size={14} />
+            {busy ? '正在处理…' : submitLabel}
           </button>
         </footer>
       </form>

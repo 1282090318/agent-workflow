@@ -500,6 +500,7 @@
   background: var(--paper);
   overflow: hidden;
 }
+.studio-card[hidden],
 .studio-workspace[hidden],
 .studio-tab-pane[hidden] {
   display: none !important;
@@ -1293,8 +1294,8 @@
   }
 }
 
-/* On desktop reserve the card's width so canvas nodes and toolbars stay outside the card. */
-@media (min-width: 1101px) {
+/* Reserve card space whenever the canvas is shown alongside the card. */
+@media (min-width: 721px) {
   .studio-card {
     position: relative;
     top: auto;

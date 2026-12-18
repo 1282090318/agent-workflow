@@ -105,7 +105,7 @@ export default function ProjectShell({ projectId, workflowId, view, runId, onNav
   const [reloads, setReloads] = useState<Record<string, number>>({});
   const [guard, setGuard] = useState<Guard>();
   const [closing, setClosing] = useState(false);
-  const [newWorkflowOpen, setNewWorkflowOpen] = useState(false);
+  const [nameDialog, setNameDialog] = useState<'create' | 'rename'>();
   const [newWorkflowDefault, setNewWorkflowDefault] = useState('新工作流');
   const [runOpen, setRunOpen] = useState(false);
   const [runSnapshot, setRunSnapshot] = useState<{ runId: string; snapshot: RunSnapshot }>();
@@ -398,6 +398,7 @@ export default function ProjectShell({ projectId, workflowId, view, runId, onNav
       const old = previous[id];
       if (
         old &&
+        old.validation === next.validation &&
         old.draft === next.draft &&
         old.graph === next.graph &&
         old.node === next.node &&
@@ -439,7 +440,7 @@ export default function ProjectShell({ projectId, workflowId, view, runId, onNav
   function openNewWorkflow(trigger?: HTMLElement | null) {
     if (trigger) newWorkflowTrigger.current = trigger;
     setNewWorkflowDefault(nextWorkflowName(project?.workflows.map((item) => item.value.name) ?? []));
-    setNewWorkflowOpen(true);
+    setNameDialog('create');
   }
 
   function handleNewWorkflow(event: ReactMouseEvent<HTMLButtonElement>, trigger?: HTMLElement | null) {
@@ -452,7 +453,7 @@ export default function ProjectShell({ projectId, workflowId, view, runId, onNav
       current ? { ...current, workflows: [...current.workflows, resource] } : current,
     );
     setOpenTabs((previous) => (previous.includes(resource.id) ? previous : [...previous, resource.id]));
-    setNewWorkflowOpen(false);
+    setNameDialog(undefined);
     onNavigate(projectHash(projectId, resource.id));
   }
 
@@ -572,9 +573,9 @@ export default function ProjectShell({ projectId, workflowId, view, runId, onNav
   function renameActive() {
     if (!activeWorkflow) return;
     const current = activeState?.draft.name ?? activeWorkflow.value.name;
-    const name = prompt('工作流名称', current);
-    if (!name || !name.trim() || name.trim() === current) return;
-    actionsRef.current.get(activeWorkflow.id)?.rename(name.trim());
+    newWorkflowTrigger.current = menuButton.current;
+    setNewWorkflowDefault(current);
+    setNameDialog('rename');
   }
 
   function openRunDialog(trigger?: HTMLElement | null) {
@@ -928,7 +929,7 @@ export default function ProjectShell({ projectId, workflowId, view, runId, onNav
                       disabled={!activeWorkflow}
                       onClick={() => {
                         setMenuOpen(false);
-                        void actionsRef.current.get(activeId ?? '')?.save('copy');
+                        actionsRef.current.get(activeId ?? '')?.openCopy();
                       }}
                     >
                       <Icon name="copy" size={13} /> 另存当前工作流为副本
@@ -1160,27 +1161,26 @@ export default function ProjectShell({ projectId, workflowId, view, runId, onNav
                         </div>
                       </div>
                     )}
-                    {!cardCollapsed && (
-                      <NodeCard
-                        tab={cardTab}
-                        locked={cardLocked}
-                        project={project}
-                        catalog={catalog}
-                        types={nodeTypes}
-                        contexts={contextList}
-                        workflowId={activeWorkflow?.id}
-                        state={activeState}
-                        actions={activeId ? actionsRef.current.get(activeId) : undefined}
-                        panelRef={card}
-                        onTab={updateCardTab}
-                        onLock={updateCardLocked}
-                        onCollapse={() => updateCardCollapsed(true)}
-                        onOpenPage={goPage}
-                        onRun={() => openRunDialog()}
-                        onOpenRun={openRun}
-                        onReloadProject={reloadProject}
-                      />
-                    )}
+                    <NodeCard
+                      collapsed={cardCollapsed}
+                      tab={cardTab}
+                      locked={cardLocked}
+                      project={project}
+                      catalog={catalog}
+                      types={nodeTypes}
+                      contexts={contextList}
+                      workflowId={activeWorkflow?.id}
+                      state={activeState}
+                      actions={activeId ? actionsRef.current.get(activeId) : undefined}
+                      panelRef={card}
+                      onTab={updateCardTab}
+                      onLock={updateCardLocked}
+                      onCollapse={() => updateCardCollapsed(true)}
+                      onOpenPage={goPage}
+                      onRun={() => openRunDialog()}
+                      onOpenRun={openRun}
+                      onReloadProject={reloadProject}
+                    />
                     {cardCollapsed && (
                       <button
                         type="button"
@@ -1241,6 +1241,7 @@ export default function ProjectShell({ projectId, workflowId, view, runId, onNav
                     onCollapse={() => updateBottomCollapsed(true)}
                     onOpenPage={goPage}
                     run={currentRunSnapshot}
+                    validation={view === 'workflow' ? activeState?.validation : undefined}
                     onFocusRun={focusRun}
                   />
                 )}
@@ -1335,12 +1336,16 @@ export default function ProjectShell({ projectId, workflowId, view, runId, onNav
           onCancel={() => setGuard(undefined)}
         />
       )}
-      {newWorkflowOpen && (
+      {nameDialog && (
         <NewWorkflowDialog
           trigger={newWorkflowTrigger}
           defaultName={newWorkflowDefault}
-          onClose={() => setNewWorkflowOpen(false)}
-          onCreate={createWorkflow}
+          onClose={() => setNameDialog(undefined)}
+          mode={nameDialog}
+          onSubmitName={nameDialog === 'create' ? createWorkflow : async (name) => {
+            if (activeId && name !== newWorkflowDefault) actionsRef.current.get(activeId)?.rename(name);
+            setNameDialog(undefined);
+          }}
         />
       )}
       {runOpen && activeWorkflow && (
@@ -1349,6 +1354,10 @@ export default function ProjectShell({ projectId, workflowId, view, runId, onNav
           workflow={activeWorkflow}
           trigger={runTrigger}
           onClose={() => setRunOpen(false)}
+          onLocate={(message) => {
+            setRunOpen(false);
+            actionsRef.current.get(activeWorkflow.id)?.locate(message);
+          }}
           onStarted={(started) => {
             setRunOpen(false);
             setRunFocus(null);

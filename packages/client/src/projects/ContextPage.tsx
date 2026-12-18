@@ -396,7 +396,7 @@ export default function ContextPage({
   }, [poolItems, selectedId]);
 
   useEffect(() => {
-    if (!preferredPoolId) return;
+    if (!preferredPoolId || dirty || newEntryText || editingId) return;
     if (poolItems.some((item) => item.id === preferredPoolId)) setSelectedId(preferredPoolId);
     // Switch only when the selected graph node changes, not when the user picks a pool manually.
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -903,7 +903,9 @@ export default function ContextPage({
             </header>
             {selectedItem.pending && (
               <p className="proj-hint">
-                这个上下文池来自当前工作流节点，尚未创建工程资源；保存设置或添加条目后会创建，已有资源不会被覆盖。
+                {selectedItem.local
+                  ? '保存设置或添加条目后，将创建工程上下文池。'
+                  : '这个上下文池来自当前工作流节点。保存设置或添加条目后将创建工程资源，已有资源不会被覆盖。'}
               </p>
             )}
             {(selectedItem.warning || selectedItem.over) && (

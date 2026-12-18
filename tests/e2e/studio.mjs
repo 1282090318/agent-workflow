@@ -244,9 +244,11 @@ try {
   await newWorkflow.getByRole('button', { name: '创建工作流', exact: true }).click();
   await newWorkflow.waitFor({ state: 'detached' });
   await page.locator('.studio-tab').filter({ hasText: '旁路流程' }).waitFor();
-  page.once('dialog', (dialog) => dialog.accept('旁路流程草稿'));
   await button('工作流').click();
   await page.getByRole('menuitem', { name: '重命名当前工作流' }).click();
+  const rename = page.getByRole('dialog', { name: '重命名工作流' });
+  await rename.getByRole('textbox').fill('旁路流程草稿');
+  await rename.getByRole('button', { name: '确认重命名' }).click();
   await page.locator('.studio-tab').filter({ hasText: '旁路流程草稿' }).waitFor();
   await page.locator('.studio-tab').filter({ hasText: '主流程' }).locator('.studio-tab-main').click();
   await page.locator('.studio-tab').filter({ hasText: '主流程' }).waitFor();
@@ -278,6 +280,94 @@ try {
   await page.getByRole('button', { name: '收起底部面板', exact: true }).click();
   await page.getByRole('button', { name: '展开底部面板', exact: true }).click();
   await page.locator('.studio-bottom').waitFor();
+
+  // 卡片切换、折叠与节点自动切页均保留未提交的池设置。
+  const cardTab = (name) => page.locator('.studio-card-tabs').getByRole('tab', { name, exact: true });
+  await cardTab('上下文').click();
+  await button('新建上下文池').first().click();
+  await page.getByText('保存设置或添加条目后，将创建工程上下文池。').waitFor();
+  const poolName = page.getByRole('textbox', { name: '名称', exact: true });
+  await poolName.fill('保留池草稿');
+  await page.getByRole('textbox', { name: '初始内容' }).fill('尚未提交');
+  await cardTab('资源').click();
+  await cardTab('上下文').click();
+  await button('收起卡片').click();
+  await button('展开右侧卡片').click();
+  assert.equal(await poolName.inputValue(), '保留池草稿');
+  await page.locator('.react-flow__node').filter({ hasText: '文本模板' }).first().click();
+  await cardTab('上下文').click();
+  assert.equal(await page.getByRole('textbox', { name: '初始内容' }).inputValue(), '尚未提交');
+
+  // 窄窗口中的卡片应给画布按钮留出实际点击空间。
+  await cardTab('节点').click();
+  for (const width of [1024, 768]) {
+    await page.setViewportSize({ width, height: 700 });
+    await button('适应').click();
+    await button('重新布局').click({ trial: true });
+  }
+  await page.setViewportSize({ width: 1463, height: 743 });
+  await page.locator('.studio-workflow-link').filter({ hasText: '旁路流程' }).click();
+  await page.getByRole('tab', { name: '输出与交付' }).click();
+  await page.getByText(/工程最近运行 · 主流程 · v2/).waitFor();
+
+  // 保存冲突时可先取消再另存，两页修改分别进入原工作流和独立副本。
+  const peer = await context.newPage();
+  await peer.goto(page.url());
+  await peer.getByRole('tab', { name: '旁路流程 v1' }).waitFor();
+  async function renameDraft(target, name) {
+    await target.getByRole('button', { name: '工作流', exact: true }).click();
+    await target.getByRole('menuitem', { name: '重命名当前工作流' }).click();
+    await target.getByRole('dialog', { name: '重命名工作流' }).getByRole('textbox').fill(name);
+    await target.getByRole('button', { name: '确认重命名' }).click();
+  }
+  await renameDraft(page, '待另存草稿');
+  await renameDraft(peer, '已保存旁路');
+  await peer.locator('button[title="保存当前工作流版本"]').click();
+  await peer.getByText('已保存版本 v2').waitFor();
+  await page.locator('button[title="保存当前工作流版本"]').click();
+  await button('另存为副本').click();
+  const copyDialog = page.getByRole('dialog', { name: '另存为副本' });
+  await copyDialog.getByRole('button', { name: '取消' }).click();
+  await page.getByText(/最新版本为 v2/).waitFor();
+  await button('另存为副本').click();
+  assert.equal(await copyDialog.getByRole('textbox').inputValue(), '待另存草稿 副本');
+  await copyDialog.getByRole('button', { name: '保存副本' }).click();
+  await page.getByRole('tab', { name: '待另存草稿 副本 v1' }).waitFor();
+  await peer.getByRole('tab', { name: '已保存旁路 v2' }).waitFor();
+  await peer.close();
+
+  // 同一错误在编辑器、问题页和运行弹窗分别标明草稿或保存版本。
+  await cardTab('节点').click();
+  await button('移除连线 1').click();
+  await button('工作流').click();
+  await page.getByRole('menuitem', { name: '校验当前工作流' }).click();
+  await page.getByRole('tab', { name: '问题', exact: true }).click();
+  await page.locator('.studio-bottom').getByText(/草稿校验.*出口.*task/).waitFor();
+  await page.locator('button[title="保存当前工作流版本"]').click();
+  await page.getByRole('tab', { name: '待另存草稿 副本 v2' }).waitFor();
+  const runForm = page.getByRole('dialog', { name: '运行工作流' });
+  await button('运行').click();
+  await runForm.getByRole('textbox').fill('测试断线');
+  await button('启动运行').click();
+  await runForm.getByText(/已保存版本 v2.*出口.*task/).waitFor();
+  await button('返回编辑并定位问题').click();
+  await button('撤销').click();
+  await page.locator('button[title="保存当前工作流版本"]').click();
+  await page.getByRole('tab', { name: '待另存草稿 副本 v3' }).waitFor();
+  const multiline = '甲行\n\n  乙行\n丙行';
+  await button('运行').click();
+  await runForm.getByRole('textbox').fill(multiline);
+  await button('启动运行').click();
+  await page.locator('.run-view').getByRole('tab', { name: '交付', exact: true }).click();
+  const result = page.locator('.run-view pre').first();
+  assert.equal(JSON.parse(await result.innerText()).task, multiline);
+  await page.getByRole('tab', { name: '执行画布' }).click();
+  await button('适应').click();
+  await page.waitForFunction(() => {
+    const end = document.querySelector('.run-view [aria-label="出口"]');
+    const panel = document.querySelector('.studio-bottom');
+    return end && panel && end.getBoundingClientRect().bottom <= panel.getBoundingClientRect().top;
+  });
 
   // 工程设置展示名称、路径与撤销不了的状态；重新检查依赖。
   await nav('工程设置').click();

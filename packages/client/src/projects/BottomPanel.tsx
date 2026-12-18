@@ -44,6 +44,7 @@ type Props = {
   onOpenPage: (view: ProjectPageView) => void;
   /** Snapshot of the run currently open in the run view, when any. */
   run?: RunSnapshot;
+  validation?: string;
   /** Open a run and focus a node or interaction; used for cross-tab pending jumps. */
   onFocusRun: (runId: string, focus?: RunFocus) => void;
 };
@@ -94,6 +95,7 @@ export default function BottomPanel({
   onCollapse,
   onOpenPage,
   run,
+  validation,
   onFocusRun,
 }: Props) {
   const panel = useRef<HTMLElement>(null);
@@ -215,6 +217,11 @@ export default function BottomPanel({
     onFocusRun(runId, { tab: next });
   }
 
+  const source = activeRun && (
+    <small>
+      {focusedRun ? '当前运行' : '工程最近运行'} · {activeRun.workflow.name} · v{activeRun.workflowVersion} · {activeRun.id.slice(0, 8)}
+    </small>
+  );
   const activeRefs: Map<string, BottomNodeRef> = activeRun
     ? nodeRefs(activeRun, nodes)
     : new Map<string, BottomNodeRef>();
@@ -283,8 +290,9 @@ export default function BottomPanel({
                 <div className="studio-bottom-title">
                   <span>
                     <strong>{activeRun.title}</strong>
+                    {source}
                     <small>
-                      {status(activeRun.status)} · v{activeRun.workflowVersion} ·{' '}
+                      {status(activeRun.status)} ·{' '}
                       {activeRun.live ? '本机可控制' : '历史只读'}
                     </small>
                   </span>
@@ -434,6 +442,7 @@ export default function BottomPanel({
                 <div className="studio-bottom-title">
                   <span>
                     <strong>{activeRun.title}</strong>
+                    {source}
                     <small>
                       讨论与审查记录 · {discussion.length} 条 · {status(activeRun.status)}
                     </small>
@@ -497,11 +506,13 @@ export default function BottomPanel({
         )}
         {tab === 'delivery' && (
           <>
+            {activeRun && !delivery?.has && <div className="studio-bottom-note">{source}</div>}
             {activeRun && delivery?.has ? (
               <>
                 <div className="studio-bottom-title">
                   <span>
                     <strong>{activeRun.title}</strong>
+                    {source}
                     <small>
                       {status(activeRun.status)} · 规格 {delivery.specifications} 项 · 导出文件{' '}
                       {delivery.artifacts.length} 项
@@ -515,7 +526,7 @@ export default function BottomPanel({
                     className="proj-btn primary"
                     onClick={() => openTab(activeRun.id, 'delivery')}
                   >
-                    打开完整交付
+                    {focusedRun ? '打开完整交付' : '打开“' + activeRun.workflow.name + '”的完整交付'}
                   </button>
                 </div>
                 {delivery.output !== undefined && (
@@ -586,11 +597,13 @@ export default function BottomPanel({
         )}
         {tab === 'issues' && (
           <>
+            {validation && <p className="proj-alert">草稿校验 · {validation}</p>}
             {activeRun && (
               <div className="studio-bottom-title">
                 <span>
                   <strong>{activeRun.title}</strong>
-                  <small>{issues.length ? issues.length + ' 项需要关注' : '没有需要关注的问题'}</small>
+                  {source}
+                  <small>{issues.length ? issues.length + ' 项需要关注' : '本次运行和工程依赖未发现问题'}</small>
                 </span>
                 {issues.some((issue) => issue.action === 'node') && (
                   <button
@@ -628,7 +641,7 @@ export default function BottomPanel({
             ) : (
               <Empty
                 icon="exclamation-triangle"
-                title="暂无问题"
+                title="暂无运行或工程依赖问题"
                 hint={
                   project.missing.length
                     ? `工程当前有 ${project.missing.length} 项依赖缺失，可在工程设置中查看。`

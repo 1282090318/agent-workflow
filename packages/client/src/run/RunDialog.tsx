@@ -5,6 +5,7 @@ import { projects } from '../api/projects';
 import Icon from '../primitives/Icon';
 import { toText } from '../api/index';
 import type { RunInputField } from './types';
+import { describeValidation } from '../workflow/validation';
 import './run.css';
 
 const base = (type: string) => type.replace(/\?$/, '');
@@ -14,12 +15,14 @@ export default function RunDialog({
   workflow,
   trigger,
   onClose,
+  onLocate,
   onStarted,
 }: {
   projectId: string;
   workflow: Resource<Workflow>;
   trigger?: RefObject<HTMLElement | null>;
   onClose: () => void;
+  onLocate: (message: string) => void;
   onStarted: (runId: string) => void;
 }) {
   const dialog = useRef<HTMLDialogElement>(null);
@@ -155,7 +158,12 @@ export default function RunDialog({
         )}
         {error && (
           <p className="proj-alert" role="alert">
-            {error}
+            {describeValidation(error, workflow.value.graph, workflow.version)}
+            {/^root[ /]/.test(error) && (
+              <button type="button" className="proj-btn" onClick={() => onLocate(error)}>
+                返回编辑并定位问题
+              </button>
+            )}
           </p>
         )}
         {form && !form.length && <p className="run-hint">该工作流没有需要填写的运行输入，可以直接启动。</p>}
@@ -186,7 +194,7 @@ export default function RunDialog({
                     {label}
                   </label>
                 );
-              if (type === 'JSON' || !['String', 'Number', 'File', 'Directory'].includes(type))
+              if (!['Number', 'File', 'Directory'].includes(type))
                 return (
                   <label className="run-field" key={field.key}>
                     {label}
@@ -195,7 +203,7 @@ export default function RunDialog({
                       rows={3}
                       spellCheck={false}
                       value={String(value)}
-                      placeholder={type === 'JSON' ? 'JSON 值' : 'JSON 引用或值'}
+                      placeholder={type === 'String' ? '' : type === 'JSON' ? 'JSON 值' : 'JSON 引用或值'}
                       onChange={(e) => setValues((old) => ({ ...old, [field.key]: e.target.value }))}
                     />
                   </label>
