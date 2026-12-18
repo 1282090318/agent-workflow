@@ -1,4 +1,4 @@
-import { useMemo, useState, type RefObject } from 'react';
+import { useEffect, useMemo, useState, type RefObject } from 'react';
 import type { Catalog, ProjectInfo } from '@weave/core/public';
 import { status, type NodeCatalog } from '../api/index';
 import type { ContextResource } from '../api/projects';
@@ -29,6 +29,7 @@ export const cardTabs: {
 ];
 
 type Props = {
+  collapsed: boolean;
   tab: CardTab;
   locked: boolean;
   project: ProjectInfo;
@@ -296,6 +297,7 @@ function RunTab({
 }
 
 export default function NodeCard({
+  collapsed,
   tab,
   locked,
   project,
@@ -314,11 +316,23 @@ export default function NodeCard({
   onOpenRun,
   onReloadProject,
 }: Props) {
+  // Mount on first visit and keep unsaved pool settings and entry text across card switches.
+  const [contextOpened, setContextOpened] = useState(false);
+  useEffect(() => {
+    if (tab === 'context' && !collapsed) setContextOpened(true);
+  }, [tab, collapsed]);
+  const contextVisible = tab === 'context' && !collapsed;
   const contextList = useMemo(() => contexts ?? contextResources(project), [contexts, project]);
   const preferredPoolId =
     String(state?.node?.type) === 'context' ? String(state?.node?.config.poolId ?? '') : undefined;
   return (
-    <aside className="studio-card" id="studio-card" aria-label="节点与资源卡片" ref={panelRef}>
+    <aside
+      hidden={collapsed}
+      className="studio-card"
+      id="studio-card"
+      aria-label="节点与资源卡片"
+      ref={panelRef}
+    >
       <PanelResize
         panel={panelRef}
         side="left"
@@ -383,17 +397,19 @@ export default function NodeCard({
             actions={actions}
           />
         )}
-        {tab === 'context' && (
-          <ContextPage
-            projectId={project.id}
-            contexts={contextList}
-            workflow={state?.draft}
-            workflowId={workflowId}
-            catalog={catalog}
-            preferredPoolId={preferredPoolId}
-            onReloadProject={onReloadProject}
-            onOpenRun={onOpenRun}
-          />
+        {(contextVisible || contextOpened) && (
+          <div hidden={!contextVisible}>
+            <ContextPage
+              projectId={project.id}
+              contexts={contextList}
+              workflow={state?.draft}
+              workflowId={workflowId}
+              catalog={catalog}
+              preferredPoolId={contextVisible ? preferredPoolId : undefined}
+              onReloadProject={onReloadProject}
+              onOpenRun={onOpenRun}
+            />
+          </div>
         )}
         {tab === 'resources' && (
           <ResourcesTab project={project} catalog={catalog} onOpenPage={onOpenPage} />

@@ -37,7 +37,7 @@
 .run-tab:hover { color: var(--ink-2); }
 .run-tab.is-active { color: var(--accent); font-weight: 600; }
 .run-tab.is-active::after { content: ''; position: absolute; left: 0; right: 0; bottom: -1px; height: 2px; border-radius: 2px; background: var(--accent); }
-.run-body { flex: 1; min-height: 360px; min-width: 0; display: flex; flex-direction: column; overflow: hidden; margin-top: 10px; }
+.run-body { flex: 1; min-height: 240px; min-width: 0; display: flex; flex-direction: column; overflow: hidden; margin-top: 10px; }
 .run-tab-pane { flex: 1; min-height: 0; min-width: 0; display: flex; flex-direction: column; overflow: hidden; }
 .run-panel { flex: 1; min-height: 0; overflow: auto; padding: 2px 2px 24px; }
 .run-panel-inner { max-width: 1120px; margin: 0 auto; display: grid; gap: 12px; min-width: 0; }

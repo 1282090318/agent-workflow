@@ -13,6 +13,8 @@ import type {
 import type { NodeCatalog } from '../api/index';
 import type { ContextResource } from '../api/projects';
 import { newContextPoolConfig } from '../projects/contextLogic';
+import NewWorkflowDialog from '../projects/NewWorkflowDialog';
+import { describeValidation } from './validation';
 import Canvas, { type CanvasMemory } from './Canvas';
 import EncapsulateDialog, { type EncapsulateConfirm } from './EncapsulateDialog';
 import {
@@ -62,7 +64,9 @@ export type EditorProject = {
   createModule?: (value: ProjectModule, id?: string) => Promise<Resource<ProjectModule>>;
 };
 export type EditorActions = {
-  save: (action: 'check' | 'copy' | 'save') => Promise<boolean>;
+  openCopy: () => void;
+  save: (action: 'check' | 'save') => Promise<boolean>;
+  locate: (message: string) => void;
   undo: () => void;
   redo: () => void;
   addNode: (index: number, position?: { x: number; y: number }) => void;
@@ -76,6 +80,7 @@ export type EditorActions = {
   encapsulate: () => void;
 };
 export type EditorState = {
+  validation?: string;
   draft: Workflow;
   graph: Graph;
   selected?: string;
@@ -182,6 +187,7 @@ export default function Editor({
     [conflict, setConflict] = useState(''),
     [query, filter] = useState(''),
     [panel, show] = useState<'add' | 'link' | 'edit'>('add');
+  const [copyOpen, setCopyOpen] = useState(false);
   const [busy, pending] = useState(false);
   const [encapsulation, setEncapsulation] = useState<{
     plan: EncapsulationPlan;
@@ -189,12 +195,14 @@ export default function Editor({
     path: string[];
     nestedLayout: Record<string, Point>;
   }>();
+  const validation = /^root[ /]/.test(error) ? describeValidation(error, draft.graph) : undefined;
   const dirty = JSON.stringify(draft) !== JSON.stringify(initial.value);
   const stateRef = useRef(onState);
   stateRef.current = onState;
   useEffect(() => {
     const graph = subgraph(draft, path);
     stateRef.current?.({
+      validation,
       draft,
       graph,
       selected,
@@ -206,10 +214,12 @@ export default function Editor({
       dirty,
       busy,
     });
-  }, [draft, path, selected, selection, canUndo, canRedo, dirty, busy]);
+  }, [draft, path, selected, selection, canUndo, canRedo, dirty, busy, validation]);
   const actionsRef = useRef<EditorActions | undefined>(undefined);
   actionsRef.current = {
+    openCopy: () => setCopyOpen(true),
     save: (action) => save(action),
+    locate,
     undo: () => restore(false),
     redo: () => restore(true),
     addNode: (index, position) => add(index, position),
@@ -232,7 +242,9 @@ export default function Editor({
   useEffect(() => {
     if (!bindActions) return;
     const stable: EditorActions = {
+      openCopy: () => actionsRef.current!.openCopy(),
       save: (action) => actionsRef.current!.save(action),
+      locate: (message) => actionsRef.current!.locate(message),
       undo: () => actionsRef.current!.undo(),
       redo: () => actionsRef.current!.redo(),
       addNode: (index, position) => actionsRef.current!.addNode(index, position),
@@ -259,8 +271,8 @@ export default function Editor({
   const g = nested(draft),
     node = g.nodes.find((n) => n.id === selected);
   const layoutKey = (id: string) => [...path, id].join('/');
-  function locate() {
-    const [root, ...tokens] = error.split(' ');
+  function locate(message: string) {
+    const [root, ...tokens] = message.split(' ');
     const ids = root.split('/').slice(1);
     let graph = draft.graph;
     for (const id of ids) {
@@ -612,11 +624,11 @@ export default function Editor({
       problem((err as Error).message);
     }
   }
-  async function save(action: 'check' | 'copy' | 'save'): Promise<boolean> {
+  async function save(action: 'check' | 'save' | { copyName: string }): Promise<boolean> {
     pending(true);
     problem('');
     info('');
-    setConflict('');
+    if (typeof action === 'string') setConflict('');
     try {
       const fieldError = pane
         ? document.querySelector(
@@ -636,12 +648,11 @@ export default function Editor({
         info('已保存版本 v' + saved.version);
         return true;
       }
-      const name = prompt('副本名称', draft.name + ' 副本');
-      if (!name) return false;
-      const saved = await project.copy(projectWorkflow({ ...draft, name }));
+      const saved = await project.copy(projectWorkflow({ ...draft, name: action.copyName }));
       project.saved(saved, 'copy');
       return true;
     } catch (e) {
+      if (typeof action !== 'string') throw e;
       const failure = e as Error & { code?: string; currentVersion?: number };
       if (failure.code === 'VERSION_CONFLICT') {
         setConflict(
@@ -679,6 +690,16 @@ export default function Editor({
   };
   return (
     <>
+      {copyOpen && (
+        <NewWorkflowDialog
+          mode="copy"
+          defaultName={draft.name + ' 副本'}
+          onClose={() => setCopyOpen(false)}
+          onSubmitName={async (name) => {
+            if (await save({ copyName: name })) setCopyOpen(false);
+          }}
+        />
+      )}
       {!embedded && (
       <div className="toolbar">
         {done && (
@@ -724,7 +745,7 @@ export default function Editor({
             封装为模块
           </button>
         )}
-        <button disabled={busy} onClick={() => void save('copy')}>
+        <button disabled={busy} onClick={() => setCopyOpen(true)}>
           另存副本
         </button>
         <button className="primary" disabled={busy} onClick={() => void save('save')}>
@@ -754,7 +775,7 @@ export default function Editor({
       )}
       {error && (
         <p className="notice" role="alert">
-          {error} {/^root[ /]/.test(error) && <button onClick={locate}>定位问题</button>}
+          {validation ?? error} {validation && <button onClick={() => locate(error)}>定位问题</button>}
         </p>
       )}
       {conflict && (
@@ -764,7 +785,7 @@ export default function Editor({
             <button disabled={busy} onClick={() => void reload()}>
               重新载入
             </button>
-            <button disabled={busy} onClick={() => void save('copy')}>
+            <button disabled={busy} onClick={() => setCopyOpen(true)}>
               另存为副本
             </button>
             <button disabled={busy} onClick={() => setConflict('')}>
