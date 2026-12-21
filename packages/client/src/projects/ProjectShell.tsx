@@ -17,6 +17,7 @@ import ToolLibrary from '../library/ToolLibrary';
 import BottomPanel, { type BottomTab } from './BottomPanel';
 import WorkflowTemplates from '../library/WorkflowTemplates';
 import ModelLibrary from '../library/ModelLibrary';
+import type { RepairTarget } from './dependencyRepair';
 import ModuleLibrary from '../library/ModuleLibrary';
 import ModuleEditor, { type ModuleEditorHandle, type ModuleSelection } from '../library/ModuleEditor';
 import SideCard, { cardTabs, type CardTab } from './SideCard';
@@ -210,6 +211,7 @@ export default function ProjectShell({
 }: Props) {
   const view = routeView === 'settings' ? 'workflow' : routeView;
   const [settings, setSettings] = useState<SettingsPage>();
+  const [repair, setRepair] = useState<RepairTarget>();
   const settingsTrigger = useRef<HTMLElement | null>(null);
   const [project, setProject] = useState<ProjectInfo>();
   const [projectError, setProjectError] = useState('');
@@ -1044,7 +1046,8 @@ export default function ProjectShell({
     onNavigate(projectHash(projectId, id));
   }
 
-  function goPage(target: ProjectPageView) {
+  function goPage(target: ProjectPageView, request?: RepairTarget) {
+    setRepair(request);
     if (narrow) setDrawer(false);
     setMenuOpen(false);
     if (target === 'settings') {
@@ -2607,6 +2610,7 @@ export default function ProjectShell({
                   </div>
                 </div>
                 <BottomPanel
+                  catalog={catalog}
                   git={git}
                   collapsed={bottomCollapsed}
                   project={project}
@@ -2645,6 +2649,8 @@ export default function ProjectShell({
               </section>
               {view === 'models' && (
                 <ModelLibrary
+                  providerToRepair={repair?.providerId}
+                  onRepairOpened={() => setRepair(undefined)}
                   project={project}
                   catalog={catalog}
                   resourcesError={resourcesError}
@@ -2671,7 +2677,13 @@ export default function ProjectShell({
               {view === 'agents' && (
                 <AgentLibrary project={project} catalog={catalog} onReloadProject={reloadProject} />
               )}
-              {view === 'tools' && <ToolLibrary projectId={projectId} />}
+              {view === 'tools' && (
+                <ToolLibrary
+                  projectId={projectId}
+                  requestedTab={repair?.toolTab}
+                  onRepairOpened={() => setRepair(undefined)}
+                />
+              )}
               {moduleSelection && catalog && nodeTypes && (
                 <ModuleEditor
                   selection={moduleSelection}
@@ -2720,6 +2732,7 @@ export default function ProjectShell({
           <PendingInteraction
             key={pendingInteraction.id + ':' + pendingInteraction.revision}
             item={pendingInteraction}
+            boards={activeStreamView?.boards}
             online={activeStream.online}
             onClose={() => setPendingTarget(undefined)}
             refresh={refreshActiveRun}

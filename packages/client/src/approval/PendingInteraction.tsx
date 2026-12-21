@@ -1,5 +1,5 @@
 import { useEffect, useRef } from 'react';
-import type { Interaction } from '@weave/contracts';
+import type { Interaction, TeamBoardView } from '@weave/contracts';
 import { Todo } from './Todo';
 
 /**
@@ -9,11 +9,13 @@ import { Todo } from './Todo';
  */
 export default function PendingInteraction({
   item,
+  boards,
   online,
   onClose,
   refresh,
 }: {
   item: Interaction;
+  boards?: TeamBoardView[];
   online: boolean;
   onClose: () => void;
   refresh: () => void;
@@ -44,7 +46,7 @@ export default function PendingInteraction({
         关闭只收起此控件，不会提交回答或表示许可。业务回答与命令审批彼此独立。
       </p>
       {!online && <p role="status">正在重新连接，恢复后可继续处理。</p>}
-      <Todo item={item} visible online={online} refresh={refresh} onEdit={() => undefined} />
+      <Todo item={item} boards={boards} visible online={online} refresh={refresh} onEdit={() => undefined} />
     </dialog>
   );
 }

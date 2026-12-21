@@ -1,6 +1,6 @@
 import { useSuccessToast } from '../primitives/SuccessToasts';
 import { useState } from 'react';
-import type { Answer, Interaction } from '@weave/contracts';
+import type { Answer, Interaction, TeamBoardView } from '@weave/contracts';
 import { request, toText } from '../api/index';
 import PromptDetails from './PromptDetails';
 
@@ -40,6 +40,7 @@ export function responses(item: Interaction, values: Answer) {
 export function Todo({
   onEdit,
   item,
+  boards,
   refresh,
   online,
   visible,
@@ -47,6 +48,7 @@ export function Todo({
   onEdit: (answer?: Answer) => void;
   visible: boolean;
   item: Interaction;
+  boards?: TeamBoardView[];
   refresh: () => void;
   online: boolean;
 }) {
@@ -117,7 +119,7 @@ export function Todo({
             </button>
           </div>
         )}
-        <PromptDetails item={item} />
+        <PromptDetails item={item} boards={boards} />
         {item.questions.map((q) => {
           const a = answers[q.id] ?? {};
           const change = (v: typeof a) => {

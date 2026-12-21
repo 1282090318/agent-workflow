@@ -1,5 +1,5 @@
 import { useSuccessToast } from '../primitives/SuccessToasts';
-import { useRef, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import type { Catalog, ModelResource, ProjectInfo, Provider, Resource } from '@weave/contracts';
 import { modelApi, providerApi } from '../api/library';
 import { projects } from '../api/projects';
@@ -10,6 +10,8 @@ import ProviderDialog from './ProviderDialog';
 import ProviderTestDialog from './ProviderTestDialog';
 
 type Props = {
+  providerToRepair?: string;
+  onRepairOpened?: () => void;
   project: ProjectInfo;
   catalog?: Catalog;
   resourcesError?: string;
@@ -23,6 +25,8 @@ type ModelTarget = { row?: Resource<ModelResource> };
 type TestTarget = { provider: Resource<Provider>; initialModelId?: string };
 
 export default function ModelLibrary({
+  providerToRepair,
+  onRepairOpened,
   project,
   catalog,
   resourcesError,
@@ -38,6 +42,16 @@ export default function ModelLibrary({
   const [problem, setProblem] = useState('');
   const [busyKey, setBusyKey] = useState('');
   const [defaultBusy, setDefaultBusy] = useState(false);
+
+  useEffect(() => {
+    if (!providerToRepair || !catalog) return;
+    const row = catalog.providers.find((p) => p.id === providerToRepair);
+    if (row && !row.value.available) {
+      trigger.current = document.getElementById('credential-' + row.id);
+      setProviderDialog({ row, credentialFirst: true });
+    } else if (!row) setProblem('找不到对应的供应商，请检查模型配置。');
+    onRepairOpened?.();
+  }, [providerToRepair, catalog, onRepairOpened]);
 
   async function refresh() {
     await Promise.resolve(onReloadResources());
@@ -243,6 +257,7 @@ export default function ModelLibrary({
                           <Icon name="play-fill" size={12} /> 测试连接
                         </button>
                         <button
+                          id={'credential-' + provider.id}
                           type="button"
                           className="proj-btn"
                           onClick={(event) => {
